@@ -57,4 +57,18 @@ public class TestDatanodeID {
     v4.setIpAddr("2001:db8:0:0:0:0:0:2");
     assertEquals("[2001:db8:0:0:0:0:0:2]:9866", v4.getXferAddr());
   }
+
+  @Test
+  public void testUpdateRegInfoUpdatesHostNameBytes() {
+    DatanodeID original = new DatanodeID("1.2.3.4", "host1-dc2",
+        "uuid-1", 9866, 9864, 9865, 9867);
+
+    DatanodeID updated = new DatanodeID("1.2.3.4", "host1-dc2.example.com",
+        "uuid-1", 9866, 9864, 9865, 9867);
+
+    original.updateRegInfo(updated);
+    assertEquals("host1-dc2.example.com", original.getHostName());
+    assertEquals("host1-dc2.example.com",
+        original.getHostNameBytes().toStringUtf8());
+  }
 }
