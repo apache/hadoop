@@ -188,7 +188,7 @@
 
     <!-- Plugin versions and config -->
     <maven-surefire-plugin.argLine>-Xmx4096m -Xss4m -XX:+HeapDumpOnOutOfMemoryError ${extraJavaTestArgs}</maven-surefire-plugin.argLine>
-    <maven-surefire-plugin.version>3.5.3</maven-surefire-plugin.version>
+    <maven-surefire-plugin.version>3.6.1</maven-surefire-plugin.version>
     <maven-surefire-report-plugin.version>${maven-surefire-plugin.version}</maven-surefire-report-plugin.version>
     <maven-failsafe-plugin.version>${maven-surefire-plugin.version}</maven-failsafe-plugin.version>
     <!-- Flag to stop surefire from shortening test stacks  -->
@@ -2313,6 +2313,14 @@
             <!-- @{argLine} injects the JaCoCo agent when coverage is enabled;
                  see the maven-surefire-plugin configuration below for details. -->
             <argLine>${maven-surefire-plugin.argLine} @{argLine}</argLine>
+            <!-- See the maven-surefire-plugin configuration below. -->
+            <stackTraceMaxFrames>0</stackTraceMaxFrames>
+            <!-- SUREFIRE-823 (3.6.0) dropped the ${skipTests} binding on
+                 failsafe's own skipTests parameter, so -DskipTests no longer
+                 skips integration tests. Bind it back, so -DskipTests means
+                 "no tests at all" as it did before. -DskipITs still skips only
+                 the integration tests. -->
+            <skipTests>${skipTests}</skipTests>
           </configuration>
         </plugin>
         <plugin>
@@ -2601,6 +2609,10 @@
                resolves to empty. ${maven-surefire-plugin.argLine} is our own
                static JVM args, kept separate. -->
           <argLine>${maven-surefire-plugin.argLine} @{argLine}</argLine>
+          <!-- apache/maven-surefire#3179 (3.6.0) captures a stack trace for every
+               line a test prints, which makes output much slower and can time
+               out tests that log heavily. 0 disables the capture. -->
+          <stackTraceMaxFrames>0</stackTraceMaxFrames>
           <environmentVariables>
             <HADOOP_COMMON_HOME>${hadoop.common.build.dir}</HADOOP_COMMON_HOME>
             <!-- HADOOP_HOME required for tests on Windows to find winutils -->
