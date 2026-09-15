@@ -89,12 +89,15 @@ public class TestZKDelegationTokenSecretManager {
 
   @BeforeEach
   public void setup() throws Exception {
+    // Fail instead of hanging if the cache never initializes.
+    ZKDelegationTokenSecretManager.setCacheInitTimeoutMs(10000);
     zkServer = new TestingServer();
     zkServer.start();
   }
 
   @AfterEach
   public void tearDown() throws Exception {
+    ZKDelegationTokenSecretManager.setCacheInitTimeoutMs(0);
     if (zkServer != null) {
       zkServer.close();
     }
@@ -136,7 +139,6 @@ public class TestZKDelegationTokenSecretManager {
     // It is on by default, but set it explicitly: the forced-expiry path in
     // testNodesLoadedAfterRestart relies on it.
     conf.setBoolean(ZKDelegationTokenSecretManager.ZK_DTSM_TOKEN_WATCHER_ENABLED, true);
-    conf.setLong(ZKDelegationTokenSecretManager.ZK_DTSM_ZK_CACHE_INIT_TIMEOUT, 10000);
     conf.setLong(DelegationTokenManager.UPDATE_INTERVAL, DAY_IN_SECS);
     conf.setLong(DelegationTokenManager.MAX_LIFETIME, DAY_IN_SECS);
     conf.setLong(DelegationTokenManager.RENEW_INTERVAL, DAY_IN_SECS);
