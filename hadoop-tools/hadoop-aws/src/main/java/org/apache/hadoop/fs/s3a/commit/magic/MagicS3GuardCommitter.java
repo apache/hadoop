@@ -147,6 +147,15 @@ public class MagicS3GuardCommitter extends AbstractS3ACommitter {
     }
   }
 
+  @Override
+  protected void prepareTaskAttemptPath(TaskAttemptContext context)
+      throws IOException {
+    // Keyed uploads in in-memory mode need no directory marker in S3.
+    if (!isTrackMagicCommitsInMemoryEnabled(context.getConfiguration())) {
+      super.prepareTaskAttemptPath(context);
+    }
+  }
+
   /**
    * With in-memory tracking, skip committing tasks that wrote no uploads.
    * Tasks using S3 tracking follow the normal commit path.

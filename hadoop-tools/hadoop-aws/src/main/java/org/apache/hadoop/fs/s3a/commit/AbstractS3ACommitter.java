@@ -643,13 +643,21 @@ public abstract class AbstractS3ACommitter extends PathOutputCommitter
             "Task attempt " + attemptID
                 + " " + E_SELF_GENERATED_JOB_UUID);
       }
-      Path taskAttemptPath = getTaskAttemptPath(context);
-      FileSystem fs = taskAttemptPath.getFileSystem(getConf());
-      // delete that ta path if somehow it was there
-      fs.delete(taskAttemptPath, true);
-      // create an empty directory
-      fs.mkdirs(taskAttemptPath);
+      prepareTaskAttemptPath(context);
     }
+  }
+
+  /**
+   * Recreate the task attempt directory before writing output.
+   * @param context task attempt
+   * @throws IOException if the directory cannot be prepared
+   */
+  protected void prepareTaskAttemptPath(TaskAttemptContext context)
+      throws IOException {
+    Path taskAttemptPath = getTaskAttemptPath(context);
+    FileSystem fs = taskAttemptPath.getFileSystem(getConf());
+    fs.delete(taskAttemptPath, true);
+    fs.mkdirs(taskAttemptPath);
   }
 
   /**
