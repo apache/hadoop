@@ -53,8 +53,20 @@ public class TeeOutputStream extends OutputStream {
 
   @Override
   public void close() throws IOException {
-    for (OutputStream o : outs) {
-     o.close();
+    IOException failure = null;
+    for (OutputStream out : outs) {
+      try {
+        out.close();
+      } catch (IOException e) {
+        if (failure == null) {
+          failure = e;
+        } else if (failure != e) {
+          failure.addSuppressed(e);
+        }
+      }
+    }
+    if (failure != null) {
+      throw failure;
     }
   }
 
