@@ -33,6 +33,7 @@ import org.apache.hadoop.yarn.server.resourcemanager.rmapp.RMApp;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.RMAppState;
 import org.apache.hadoop.yarn.server.resourcemanager.rmnode.RMNode;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.TestUtils;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -48,10 +49,11 @@ import java.util.concurrent.ConcurrentMap;
  */
 public class TestAllocationTagsManager {
   private RMContext rmContext;
+  private MockRM rm;
 
   @Before
   public void setup() {
-    MockRM rm = new MockRM();
+    rm = new MockRM();
     rm.start();
     MockNodes.resetHostIds();
     List<RMNode> rmNodes =
@@ -60,6 +62,14 @@ public class TestAllocationTagsManager {
       rm.getRMContext().getRMNodes().putIfAbsent(rmNode.getNodeID(), rmNode);
     }
     rmContext = rm.getRMContext();
+  }
+
+  @After
+  public void tearDown() {
+    if (rm != null) {
+      rm.stop();
+      rm = null;
+    }
   }
 
   @Test
