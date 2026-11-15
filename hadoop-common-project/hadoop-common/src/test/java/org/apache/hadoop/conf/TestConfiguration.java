@@ -1817,6 +1817,27 @@ public class TestConfiguration {
   }
 
   @Test
+  public void testSocketAddressWithBindHost() throws IOException {
+    Configuration conf = new Configuration(false);
+    conf.set("myAddress", "127.0.0.1:3");
+
+    InetSocketAddress addr = conf.getSocketAddr("myBindHost", "myAddress", "host:1", 2);
+    assertEquals(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 3), addr);
+
+    for (String host : new String[] {"0.0.0.0", "::", "::1", "[::1]", " ::1 "}) {
+      conf.set("myBindHost", host);
+      addr = conf.getSocketAddr("myBindHost", "myAddress", "host:1", 2);
+      String literal = host.trim().replace("[", "").replace("]", "");
+      assertEquals(new InetSocketAddress(InetAddress.getByName(literal), 3), addr, host);
+    }
+
+    conf.set("myBindHost", "::g");
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+        () -> conf.getSocketAddr("myBindHost", "myAddress", "host:1", 2));
+    Assertions.assertThat(e).hasMessageContaining("configuration property 'myBindHost'");
+  }
+
+  @Test
   public void testSetSocketAddress() {
     Configuration conf = new Configuration();
     NetUtils.addStaticResolution("host", "127.0.0.1");
