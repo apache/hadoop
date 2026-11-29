@@ -18,11 +18,14 @@
 package org.apache.hadoop.http;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLHandshakeException;
@@ -34,6 +37,8 @@ import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.security.ssl.KeyStoreTestUtil;
 import org.apache.hadoop.security.ssl.SSLFactory;
 import org.apache.hadoop.test.GenericTestUtils;
+import org.eclipse.jetty.io.ssl.SslHandshakeListener;
+import org.eclipse.jetty.server.Connector;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -41,6 +46,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -135,8 +141,11 @@ public class TestSSLHttpServerMTLS extends HttpServerFunctionalTest {
     HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
     conn.setSSLSocketFactory(clientSslFactory.createSSLSocketFactory());
     conn.setHostnameVerifier((h, s) -> true);
-    assertEquals(HttpURLConnection.HTTP_OK, conn.getResponseCode());
-    conn.disconnect();
+    try {
+      assertEquals(HttpURLConnection.HTTP_OK, conn.getResponseCode());
+    } finally {
+      conn.disconnect();
+    }
   }
 
   @Test
@@ -145,6 +154,27 @@ public class TestSSLHttpServerMTLS extends HttpServerFunctionalTest {
     HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
     // presents untrustedCert; server cert is trusted via no-op TrustManager
     KeyStoreTestUtil.setAllowAllSSL(conn, untrustedCert, untrustedKeyPair);
-    assertThrows(SSLHandshakeException.class, () -> conn.getInputStream());
+    conn.setConnectTimeout(10000);
+    conn.setReadTimeout(10000);
+    CompletableFuture<Throwable> handshakeFailure = new CompletableFuture<>();
+    SslHandshakeListener listener = new SslHandshakeListener() {
+      @Override
+      public void handshakeFailed(Event event, Throwable failure) {
+        handshakeFailure.complete(failure);
+      }
+    };
+    Connector connector = server.webServer.getConnectors()[0];
+    connector.addBean(listener);
+    try {
+      // Depending on TLS timing, the client may see a TLS alert or a socket
+      // closure (e.g. Broken pipe). Require a server-side handshake failure
+      // as well, so an unrelated client I/O error cannot satisfy the test.
+      assertThrows(IOException.class, () -> conn.getInputStream());
+      assertInstanceOf(SSLHandshakeException.class,
+          handshakeFailure.get(10, TimeUnit.SECONDS));
+    } finally {
+      conn.disconnect();
+      connector.removeBean(listener);
+    }
   }
 }
