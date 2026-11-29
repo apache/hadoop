@@ -506,6 +506,10 @@ public class TestSnapshot {
     hdfs.allowSnapshot(dir);
     Path snapshotPath = hdfs.createSnapshot(dir, "s1");
     FileStatus oldSnapshotStatus = hdfs.getFileStatus(snapshotPath);
+    // Snapshot creation and deletion can otherwise get the same millisecond
+    // timestamp, even when deletion correctly updates the directory mtime.
+    GenericTestUtils.waitFor(
+        () -> Time.now() > oldSnapshotStatus.getModificationTime(), 1, 10000);
     hdfs.deleteSnapshot(dir, "s1");
     FileStatus dirStatus = hdfs.getFileStatus(dir);
     assertNotEquals(dirStatus.getModificationTime(),
