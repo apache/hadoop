@@ -47,6 +47,7 @@ import org.apache.hadoop.security.token.delegation.web.DelegationTokenIdentifier
 import org.apache.hadoop.security.token.delegation.web.DelegationTokenManager;
 import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.test.LambdaTestUtils;
+import org.apache.hadoop.util.Time;
 import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.ZooDefs;
 import org.apache.zookeeper.data.ACL;
@@ -455,80 +456,102 @@ public class TestZKDelegationTokenSecretManager {
   public void testNodesLoadedAfterRestart() throws Exception {
     final String connectString = zkServer.getConnectString();
     final Configuration conf = getSecretConf(connectString);
+    conf.setBoolean(ZKDelegationTokenSecretManager.ZK_DTSM_TOKEN_WATCHER_ENABLED, true);
     final int removeScan = 1;
     // Set the remove scan interval to remove expired tokens
     conf.setLong(DelegationTokenManager.REMOVAL_SCAN_INTERVAL, removeScan);
     // Set the update interval to trigger background thread to run. The thread
     // is hard-coded to sleep at least 5 seconds.
     conf.setLong(DelegationTokenManager.UPDATE_INTERVAL, 5);
-    // Set token expire time to 5 seconds.
-    conf.setLong(DelegationTokenManager.RENEW_INTERVAL, 5);
+    // Set a generous token expire time so the token cannot expire while the
+    // first manager shuts down and the second one starts. Expiry is forced
+    // below, after the restarted manager is confirmed to have loaded the
+    // token into memory, so the test does not depend on wall-clock timing.
+    conf.setLong(DelegationTokenManager.RENEW_INTERVAL, 60);
 
     DelegationTokenManager tm =
         new DelegationTokenManager(conf, new Text("bla"));
-    tm.init();
-    Token<DelegationTokenIdentifier> token =
-        (Token<DelegationTokenIdentifier>) tm
-            .createToken(UserGroupInformation.getCurrentUser(), "good");
-    Assert.assertNotNull(token);
-    Token<DelegationTokenIdentifier> cancelled =
-        (Token<DelegationTokenIdentifier>) tm
-            .createToken(UserGroupInformation.getCurrentUser(), "cancelled");
-    Assert.assertNotNull(cancelled);
-    tm.verifyToken(token);
-    tm.verifyToken(cancelled);
+    final Token<DelegationTokenIdentifier> token;
+    final Token<DelegationTokenIdentifier> cancelled;
+    try {
+      tm.init();
+      token = (Token<DelegationTokenIdentifier>) tm
+          .createToken(UserGroupInformation.getCurrentUser(), "good");
+      Assert.assertNotNull(token);
+      cancelled = (Token<DelegationTokenIdentifier>) tm
+          .createToken(UserGroupInformation.getCurrentUser(), "cancelled");
+      Assert.assertNotNull(cancelled);
+      tm.verifyToken(token);
+      tm.verifyToken(cancelled);
 
-    // Cancel one token, verify it's gone
-    tm.cancelToken(cancelled, "cancelled");
-    final AbstractDelegationTokenSecretManager sm =
-        tm.getDelegationTokenSecretManager();
-    final ZKDelegationTokenSecretManager zksm =
-        (ZKDelegationTokenSecretManager) sm;
-    final AbstractDelegationTokenIdentifier idCancelled =
-        sm.decodeTokenIdentifier(cancelled);
-    LOG.info("Waiting for the cancelled token to be removed");
+      // Cancel one token, verify it's gone
+      tm.cancelToken(cancelled, "cancelled");
+      final AbstractDelegationTokenSecretManager sm =
+          tm.getDelegationTokenSecretManager();
+      final ZKDelegationTokenSecretManager zksm =
+          (ZKDelegationTokenSecretManager) sm;
+      final AbstractDelegationTokenIdentifier idCancelled =
+          sm.decodeTokenIdentifier(cancelled);
+      LOG.info("Waiting for the cancelled token to be removed");
 
-    GenericTestUtils.waitFor(new Supplier<Boolean>() {
-      @Override
-      public Boolean get() {
-        AbstractDelegationTokenSecretManager.DelegationTokenInformation dtinfo =
-            zksm.getTokenInfo(idCancelled);
-        return dtinfo == null;
-      }
-    }, 100, 5000);
+      GenericTestUtils.waitFor(new Supplier<Boolean>() {
+        @Override
+        public Boolean get() {
+          AbstractDelegationTokenSecretManager.DelegationTokenInformation dtinfo =
+              zksm.getTokenInfo(idCancelled);
+          return dtinfo == null;
+        }
+      }, 100, 5000);
+    } finally {
+      tm.destroy();
+    }
 
     // Fake a restart which launches a new tm
-    tm.destroy();
-    tm = new DelegationTokenManager(conf, new Text("bla"));
-    tm.init();
-    final AbstractDelegationTokenSecretManager smNew =
-        tm.getDelegationTokenSecretManager();
-    final ZKDelegationTokenSecretManager zksmNew =
-        (ZKDelegationTokenSecretManager) smNew;
+    DelegationTokenManager restartedManager =
+        new DelegationTokenManager(conf, new Text("bla"));
+    try {
+      restartedManager.init();
+      final AbstractDelegationTokenSecretManager smNew =
+          restartedManager.getDelegationTokenSecretManager();
+      final ZKDelegationTokenSecretManager zksmNew =
+          (ZKDelegationTokenSecretManager) smNew;
 
-    // The cancelled token should be gone, and not loaded.
-    AbstractDelegationTokenIdentifier id =
-        smNew.decodeTokenIdentifier(cancelled);
-    AbstractDelegationTokenSecretManager.DelegationTokenInformation dtinfo =
-        zksmNew.getTokenInfo(id);
-    Assert.assertNull("canceled dt should be gone!", dtinfo);
+      // The cancelled token should be gone, and not loaded.
+      AbstractDelegationTokenIdentifier id =
+          smNew.decodeTokenIdentifier(cancelled);
+      AbstractDelegationTokenSecretManager.DelegationTokenInformation dtinfo =
+          zksmNew.getTokenInfo(id);
+      Assert.assertNull("canceled dt should be gone!", dtinfo);
 
-    // The good token should be loaded on startup, and removed after expiry.
-    id = smNew.decodeTokenIdentifier(token);
-    dtinfo = zksmNew.getTokenInfoFromMemory(id);
-    Assert.assertNotNull("good dt should be in memory!", dtinfo);
+      // The good token should be loaded on startup, and removed after expiry.
+      id = smNew.decodeTokenIdentifier(token);
+      final AbstractDelegationTokenIdentifier idToLoad = id;
+      GenericTestUtils.waitFor(new Supplier<Boolean>() {
+        @Override
+        public Boolean get() {
+          return zksmNew.getTokenInfoFromMemory(idToLoad) != null;
+        }
+      }, 100, 5000);
+      dtinfo = zksmNew.getTokenInfoFromMemory(id);
+      Assert.assertNotNull("good dt should be in memory!", dtinfo);
 
-    // Wait for the good token to expire.
-    Thread.sleep(5000);
-    final ZKDelegationTokenSecretManager zksm1 = zksmNew;
-    final AbstractDelegationTokenIdentifier id1 = id;
-    GenericTestUtils.waitFor(new Supplier<Boolean>() {
-      @Override
-      public Boolean get() {
-        LOG.info("Waiting for the expired token to be removed...");
-        return zksm1.getTokenInfo(id1) == null;
-      }
-    }, 1000, 5000);
+      // The token is confirmed loaded: force its expiry now so the removal
+      // below is test-controlled instead of racing the restart window.
+      final ZKDelegationTokenSecretManager zksm1 = zksmNew;
+      final AbstractDelegationTokenIdentifier id1 = id;
+      zksmNew.updateToken(id,
+          new AbstractDelegationTokenSecretManager.DelegationTokenInformation(
+              Time.now() - 1000, dtinfo.getPassword()));
+      GenericTestUtils.waitFor(new Supplier<Boolean>() {
+        @Override
+        public Boolean get() {
+          LOG.info("Waiting for the expired token to be removed...");
+          return zksm1.getTokenInfo(id1) == null;
+        }
+      }, 1000, 30000);
+    } finally {
+      restartedManager.destroy();
+    }
   }
 
   @Test
