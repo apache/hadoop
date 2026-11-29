@@ -19,6 +19,8 @@ package org.apache.hadoop.yarn.api;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 
 import org.apache.hadoop.thirdparty.com.google.common.collect.ImmutableSet;
 import org.junit.jupiter.api.BeforeAll;
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import org.apache.commons.lang3.Range;
+import org.apache.hadoop.io.Text;
 import org.apache.hadoop.security.proto.SecurityProtos.CancelDelegationTokenRequestProto;
 import org.apache.hadoop.security.proto.SecurityProtos.CancelDelegationTokenResponseProto;
 import org.apache.hadoop.security.proto.SecurityProtos.GetDelegationTokenRequestProto;
@@ -379,10 +382,12 @@ import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.ReplaceLabelsOn
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.ReplaceLabelsOnNodeResponsePBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.UpdateNodeResourceRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.UpdateNodeResourceResponsePBImpl;
+import org.apache.hadoop.yarn.security.client.impl.pb.YARNDelegationTokenIdentifierPBImpl;
 import org.apache.hadoop.yarn.util.resource.Resources;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Test class for YARN API protocol records.
@@ -685,6 +690,23 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   }
 
   @Test
+  void testClearTargetQueuePreservesApplicationId() {
+    ApplicationId appId = ApplicationId.newInstance(123L, 1);
+    MoveApplicationAcrossQueuesRequestPBImpl request =
+        new MoveApplicationAcrossQueuesRequestPBImpl();
+    request.setApplicationId(appId);
+    request.setTargetQueue("target");
+    MoveApplicationAcrossQueuesRequestPBImpl restored =
+        new MoveApplicationAcrossQueuesRequestPBImpl(request.getProto());
+
+    assertEquals(appId, restored.getApplicationId());
+    assertEquals("target", restored.getTargetQueue());
+    restored.setTargetQueue(null);
+    assertNull(restored.getTargetQueue());
+    assertEquals(appId, restored.getApplicationId());
+  }
+
+  @Test
   void testMoveApplicationAcrossQueuesResponsePBImpl() throws Exception {
     validatePBImplRecord(MoveApplicationAcrossQueuesResponsePBImpl.class,
         MoveApplicationAcrossQueuesResponseProto.class);
@@ -849,6 +871,36 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   @Test
   void testContainerPBImpl() throws Exception {
     validatePBImplRecord(ContainerPBImpl.class, ContainerProto.class);
+  }
+
+  @Test
+  void testClearExposedPortsPreservesResource() {
+    ContainerPBImpl container = new ContainerPBImpl();
+    Resource resource = Resource.newInstance(1024, 1);
+    container.setResource(resource);
+    container.setExposedPorts(Map.of("web", List.of(Map.of("port", "8080"))));
+    ContainerPBImpl restored = new ContainerPBImpl(container.getProto());
+
+    assertEquals(resource, restored.getResource());
+    assertEquals(container.getExposedPorts(), restored.getExposedPorts());
+    restored.setExposedPorts(null);
+    assertNull(restored.getExposedPorts());
+    assertEquals(resource, restored.getResource());
+  }
+
+  @Test
+  void testDelegationTokenIdentifierOwnerAndRenewerRoundTrip() {
+    Text owner = new Text("owner");
+    Text renewer = new Text("renewer");
+    YARNDelegationTokenIdentifierPBImpl identifier =
+        new YARNDelegationTokenIdentifierPBImpl();
+    identifier.setOwner(owner);
+    identifier.setRenewer(renewer);
+    YARNDelegationTokenIdentifierPBImpl restored =
+        new YARNDelegationTokenIdentifierPBImpl(identifier.getProto());
+
+    assertEquals(owner, restored.getOwner());
+    assertEquals(renewer, restored.getRenewer());
   }
 
   @Test

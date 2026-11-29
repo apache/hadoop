@@ -85,10 +85,10 @@ public class MoveApplicationAcrossQueuesRequestPBImpl extends MoveApplicationAcr
     }
     
     MoveApplicationAcrossQueuesRequestProtoOrBuilder p = viaProto ? proto : builder;
-    if (!p.hasApplicationId()) {
+    if (!p.hasTargetQueue()) {
       return null;
     }
-    
+
     this.targetQueue = p.getTargetQueue();
     return this.targetQueue;
   }
@@ -96,7 +96,7 @@ public class MoveApplicationAcrossQueuesRequestPBImpl extends MoveApplicationAcr
   @Override
   public void setTargetQueue(String queue) {
     maybeInitBuilder();
-    if (applicationId == null) {
+    if (queue == null) {
       builder.clearTargetQueue();
     }
     targetQueue = queue;

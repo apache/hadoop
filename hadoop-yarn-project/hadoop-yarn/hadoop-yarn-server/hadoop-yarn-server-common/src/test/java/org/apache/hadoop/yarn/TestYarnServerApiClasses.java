@@ -62,8 +62,10 @@ import org.apache.hadoop.yarn.server.api.records.MasterKey;
 import org.apache.hadoop.yarn.server.api.records.NodeAction;
 import org.apache.hadoop.yarn.server.api.records.NodeHealthStatus;
 import org.apache.hadoop.yarn.server.api.records.NodeStatus;
+import org.apache.hadoop.yarn.server.api.records.impl.pb.AppCollectorDataPBImpl;
 import org.apache.hadoop.yarn.server.api.records.impl.pb.MasterKeyPBImpl;
 import org.apache.hadoop.yarn.server.api.records.impl.pb.NodeStatusPBImpl;
+import org.apache.hadoop.yarn.server.federation.store.records.impl.pb.SubClusterPolicyConfigurationPBImpl;
 import org.apache.hadoop.yarn.server.utils.YarnServerBuilderUtils;
 import org.junit.jupiter.api.Test;
 
@@ -407,6 +409,44 @@ public class TestYarnServerApiClasses {
     UnRegisterNodeManagerRequestPBImpl copy = new UnRegisterNodeManagerRequestPBImpl(
         request.getProto());
     assertEquals(nodeId, copy.getNodeId());
+  }
+
+  @Test
+  public void testAppCollectorVersionRoundTrip() {
+    AppCollectorDataPBImpl collector = new AppCollectorDataPBImpl();
+    collector.setRMIdentifier(42L);
+    collector.setVersion(7L);
+    AppCollectorDataPBImpl restored = new AppCollectorDataPBImpl(collector.getProto());
+
+    assertEquals(42L, restored.getRMIdentifier());
+    assertEquals(7L, restored.getVersion());
+  }
+
+  @Test
+  public void testClearRMVersionPreservesIdentifier() {
+    RegisterNodeManagerResponsePBImpl response = new RegisterNodeManagerResponsePBImpl();
+    response.setRMIdentifier(42L);
+    response.setRMVersion("3.6.0");
+    RegisterNodeManagerResponsePBImpl restored =
+        new RegisterNodeManagerResponsePBImpl(response.getProto());
+
+    assertEquals("3.6.0", restored.getRMVersion());
+    restored.setRMVersion(null);
+    assertNull(restored.getRMVersion());
+    assertEquals(42L, restored.getRMIdentifier());
+  }
+
+  @Test
+  public void testClearSubClusterPolicyQueuePreservesType() {
+    SubClusterPolicyConfigurationPBImpl policy = new SubClusterPolicyConfigurationPBImpl();
+    policy.setQueue("root.default");
+    policy.setType("policy");
+    SubClusterPolicyConfigurationPBImpl restored =
+        new SubClusterPolicyConfigurationPBImpl(policy.getProto());
+
+    restored.setQueue(null);
+    assertFalse(restored.getProto().hasQueue());
+    assertEquals("policy", restored.getType());
   }
 
   private HashSet<NodeLabel> getValidNodeLabels() {
