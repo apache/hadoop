@@ -1915,15 +1915,41 @@ public class TestFederationInterceptorREST extends BaseRouterWebServicesTest {
   @Test
   public void testReplaceLabelsOnNodeNotInAnySubCluster() throws Exception {
     // YARN-12069: no subcluster hosts this node (the id contains no subcluster
-    // id and no "test" substring, so every mock answers null). The Router must
-    // throw NotFoundException instead of picking an arbitrary subcluster that
-    // does not own the node.
+    // id and no "test" substring, so every mock answers with a downstream 404
+    // converted to NotFoundException). The Router must throw NotFoundException
+    // instead of picking an arbitrary subcluster that does not own the node.
     String nodeId = "unknownnode:9";
     Set<String> labels = Collections.singleton("NodeLabel3");
     NotFoundException exception = assertThrows(NotFoundException.class, () -> {
       interceptor.replaceLabelsOnNode(labels, null, nodeId);
     });
     // The diagnostic text travels in the cause chain, not in getMessage().
+    String stackTraceAsString = getStackTraceAsString(exception);
+    assertTrue(stackTraceAsString.contains(
+        "Cannot find " + nodeId + " in any subcluster"));
+  }
+
+  @Test
+  public void testReplaceLabelsOnNodeNotInAnySubClusterNullAnswer() throws Exception {
+    // YARN-12069 review: defensive variant. A downstream interceptor can also
+    // answer an absent node with a null response instead of a 404
+    // NotFoundException; the fan-out must treat both as "answered absent" and
+    // return 404 when every subcluster answers alike.
+    for (int i = 0; i < NUM_SUBCLUSTER; i++) {
+      SubClusterId sc = SubClusterId.newInstance(Integer.toString(i));
+      SubClusterInfo info = stateStoreUtil.querySubClusterInfo(sc);
+      MockDefaultRequestInterceptorREST mock =
+          (MockDefaultRequestInterceptorREST) interceptor
+              .getOrCreateInterceptorForSubCluster(
+                  sc, info.getRMWebServiceAddress());
+      mock.setThrowNotFoundOnAbsentNode(false);
+    }
+
+    String nodeId = "unknownnode:nullanswer";
+    Set<String> labels = Collections.singleton("NodeLabel3");
+    NotFoundException exception = assertThrows(NotFoundException.class, () -> {
+      interceptor.replaceLabelsOnNode(labels, null, nodeId);
+    });
     String stackTraceAsString = getStackTraceAsString(exception);
     assertTrue(stackTraceAsString.contains(
         "Cannot find " + nodeId + " in any subcluster"));

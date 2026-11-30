@@ -969,8 +969,10 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
   /**
    * The outcome of a single subcluster's node lookup: the node was found
    * ({@code nodeInfo != null}), the subcluster answered that it does not host
-   * the node ({@code nodeInfo == null} with no error), or the lookup itself
-   * failed ({@code error != null}) and the subcluster's state is unknown.
+   * the node ({@code nodeInfo == null} with no error, either a null response
+   * or a downstream 404 converted to {@link NotFoundException}), or the lookup
+   * itself failed ({@code error != null}) and the subcluster's state is
+   * unknown.
    */
   private static final class SubClusterNodeLookup {
     private final SubClusterInfo subCluster;
@@ -1009,9 +1011,10 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
 
     // Parallel traversal of subClusters. Every worker reports an outcome
     // instead of throwing: a null NodeInfo with no error means the subcluster
-    // answered that it does not host the node, while a non-null error means
-    // the lookup could not be completed and the subcluster's state is unknown
-    // (YARN-12069).
+    // answered that it does not host the node (a null response, or a
+    // downstream 404 whose NotFoundException is an answer, not a failure),
+    // while a non-null error means the lookup could not be completed and the
+    // subcluster's state is unknown (YARN-12069).
     Stream<SubClusterNodeLookup> lookupStream = subClusters.parallelStream().map(
         subClusterInfo -> {
           try {
@@ -1019,6 +1022,15 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
                 getOrCreateInterceptorForSubCluster(subClusterInfo);
             return new SubClusterNodeLookup(subClusterInfo,
                 interceptor.getNode(nodeId), null);
+          } catch (NotFoundException e) {
+            // A real RM answers HTTP 404 for a node it does not host, and
+            // RouterWebServiceUtil.retrieveException() converts that answer
+            // into this NotFoundException. It is an ANSWER, not a lookup
+            // failure (YARN-12069 review): the subcluster's state is known,
+            // it simply does not host the node.
+            LOG.debug("Subcluster {} does not host node {}.",
+                subClusterInfo.getSubClusterId(), nodeId);
+            return new SubClusterNodeLookup(subClusterInfo, null, null);
           } catch (Exception e) {
             LOG.error("Subcluster {} failed to return nodeInfo.",
                 subClusterInfo.getSubClusterId(), e);
