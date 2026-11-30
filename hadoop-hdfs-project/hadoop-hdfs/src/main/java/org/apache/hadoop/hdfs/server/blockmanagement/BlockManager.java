@@ -2416,6 +2416,13 @@ public class BlockManager implements BlockStatsMXBean {
     if (!rw.addTaskToDatanode(numReplicas)) {
       return false;
     }
+    // The task may use only some of the chosen targets; only those are
+    // scheduled and awaited.
+    targets = rw.getTargets();
+    if (targets == null || targets.length == 0) {
+      rw.resetTargets();
+      return false;
+    }
     DatanodeStorageInfo.incrementBlocksScheduled(targets);
 
     // Move the block-replication into a "pending" state.
