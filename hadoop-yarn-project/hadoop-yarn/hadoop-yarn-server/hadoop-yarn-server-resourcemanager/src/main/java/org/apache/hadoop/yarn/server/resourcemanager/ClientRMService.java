@@ -943,6 +943,17 @@ public class ClientRMService extends AbstractService implements
         }
       }
 
+      if (users != null && !users.isEmpty() &&
+          !users.contains(application.getUser())) {
+        continue;
+      }
+
+      if (name != null && !name.equals(application.getName())) {
+        continue;
+      }
+
+      // The state and time filters take the RMApp read lock, so call them
+      // after the lock-free filters above
       if (applicationStates != null && !applicationStates.isEmpty()) {
         if (!applicationStates.contains(application
             .createApplicationState())) {
@@ -950,20 +961,11 @@ public class ClientRMService extends AbstractService implements
         }
       }
 
-      if (users != null && !users.isEmpty() &&
-          !users.contains(application.getUser())) {
-        continue;
-      }
-
       if (start != null && !start.contains(application.getStartTime())) {
         continue;
       }
 
       if (finish != null && !finish.contains(application.getFinishTime())) {
-        continue;
-      }
-
-      if (name != null && !name.equals(application.getName())) {
         continue;
       }
 

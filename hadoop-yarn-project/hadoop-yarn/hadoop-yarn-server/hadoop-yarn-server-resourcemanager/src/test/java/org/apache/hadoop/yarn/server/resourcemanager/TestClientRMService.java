@@ -1527,7 +1527,45 @@ public class TestClientRMService {
   }
 
   @Test
-  public void testGetApplicationsFiltersNameBeforeAccessCheck()
+  public void testGetApplicationsFiltersUsersBeforeStateAndTime()
+      throws Exception {
+    RMContext rmContext = mock(RMContext.class);
+    RMApp app = mock(RMApp.class);
+    ApplicationId appId = getApplicationId(1);
+    ConcurrentHashMap<ApplicationId, RMApp> apps = new ConcurrentHashMap<>();
+    apps.put(appId, app);
+    when(rmContext.getRMApps()).thenReturn(apps);
+    when(app.getUser()).thenReturn("other");
+    when(app.createApplicationState()).thenReturn(YarnApplicationState.RUNNING);
+    ApplicationACLsManager appAcls = mock(ApplicationACLsManager.class);
+    QueueACLsManager queueAcls = mock(QueueACLsManager.class);
+    try (ClientRMService service = new ClientRMService(rmContext,
+        mock(ResourceScheduler.class), null, appAcls, queueAcls, null)) {
+      service.init(new Configuration());
+      GetApplicationsRequest request = GetApplicationsRequest.newInstance();
+      request.setUsers(Collections.singleton("wanted"));
+      request.setApplicationStates(EnumSet.of(YarnApplicationState.RUNNING));
+      request.setStartRange(0, Long.MAX_VALUE);
+      request.setFinishRange(0, Long.MAX_VALUE);
+      assertTrue(service.getApplications(request).getApplicationList()
+          .isEmpty());
+      verify(app, never()).createApplicationState();
+      verify(app, never()).getStartTime();
+      verify(app, never()).getFinishTime();
+      verifyNoInteractions(appAcls, queueAcls);
+
+      when(app.getUser()).thenReturn("wanted");
+      ApplicationReport report = recordFactory.newRecordInstance(
+          ApplicationReport.class);
+      when(app.createAndGetApplicationReport(anyString(), eq(false)))
+          .thenReturn(report);
+      assertEquals(Collections.singletonList(report),
+          service.getApplications(request).getApplicationList());
+    }
+  }
+
+  @Test
+  public void testGetApplicationsFiltersNameBeforeStateAndTime()
       throws Exception {
     RMContext rmContext = mock(RMContext.class);
     RMApp app = mock(RMApp.class);
@@ -1538,6 +1576,7 @@ public class TestClientRMService {
     when(app.getApplicationId()).thenReturn(appId);
     when(app.getUser()).thenReturn("owner");
     when(app.getName()).thenReturn("other");
+    when(app.createApplicationState()).thenReturn(YarnApplicationState.RUNNING);
     ApplicationACLsManager appAcls = mock(ApplicationACLsManager.class);
     QueueACLsManager queueAcls = mock(QueueACLsManager.class);
     try (ClientRMService service = new ClientRMService(rmContext,
@@ -1546,8 +1585,14 @@ public class TestClientRMService {
       GetApplicationsRequest request = GetApplicationsRequest.newInstance(
           ApplicationsRequestScope.VIEWABLE);
       request.setName("wanted");
+      request.setApplicationStates(EnumSet.of(YarnApplicationState.RUNNING));
+      request.setStartRange(0, Long.MAX_VALUE);
+      request.setFinishRange(0, Long.MAX_VALUE);
       assertTrue(service.getApplications(request).getApplicationList()
           .isEmpty());
+      verify(app, never()).createApplicationState();
+      verify(app, never()).getStartTime();
+      verify(app, never()).getFinishTime();
       verifyNoInteractions(appAcls, queueAcls);
 
       when(app.getName()).thenReturn("wanted");
