@@ -70,6 +70,8 @@ import org.apache.hadoop.hdfs.server.namenode.TestINodeFile;
 import org.apache.hadoop.hdfs.server.namenode.ha.HAContext;
 import org.apache.hadoop.hdfs.server.namenode.ha.HAState;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration;
+import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations.BlockWithLocations;
+import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations.StripedBlockWithLocations;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeStorage;
 import org.apache.hadoop.hdfs.server.protocol.NamenodeProtocols;
 import org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo;
@@ -82,6 +84,7 @@ import org.apache.hadoop.io.erasurecode.ECSchema;
 import org.apache.hadoop.ipc.RemoteException;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.net.NetworkTopology;
+import org.apache.hadoop.net.Node;
 import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.test.MetricsAsserts;
 import org.apache.hadoop.util.GSet;
@@ -846,6 +849,56 @@ public class TestBlockManager {
     doReturn(file).when(fsn).getBlockCollection(inodeId);
     assertTrue(bm.isEcRackFaultToleranceEnabled(block));
     return block;
+  }
+
+  private StripedBlockWithLocations getEcBlockForBalancer(BlockManager manager)
+      throws Exception {
+    DatanodeDescriptor source = nodes.get(0);
+    bm.getDatanodeManager().addDatanode(source);
+    BlockWithLocations[] blocks = manager.getBlocksWithLocations(source,
+        Long.MAX_VALUE, 0, 0, null).getBlocks();
+    assertEquals(1, blocks.length);
+    return (StripedBlockWithLocations) blocks[0];
+  }
+
+  @Test
+  public void testGetBlocksAdvertisesActiveEcRackProtection() throws Exception {
+    BlockInfoStriped block = addUnsafeOverReplicatedEcGroup();
+    StripedBlockWithLocations reported = getEcBlockForBalancer(bm);
+    assertEquals(block.getParityBlockNum(), reported.getParityBlockNum());
+    assertTrue(reported.isEcRackFaultToleranceEnabled());
+
+    Configuration conf = new HdfsConfiguration();
+    bm.refreshBlockPlacementPolicy(conf);
+    assertFalse(getEcBlockForBalancer(bm).isEcRackFaultToleranceEnabled(),
+        "The default policy does not enforce index-aware rack protection");
+
+    conf.setClass(DFSConfigKeys.DFS_BLOCK_PLACEMENT_EC_CLASSNAME_KEY,
+        BlockPlacementPolicyErasureCoding.class, BlockPlacementPolicy.class);
+    bm.refreshBlockPlacementPolicy(conf);
+    NetworkTopology topology = bm.getDatanodeManager().getNetworkTopology();
+    for (Node node : topology.getLeaves("/rackC")) {
+      topology.remove(node);
+    }
+    assertFalse(getEcBlockForBalancer(bm).isEcRackFaultToleranceEnabled(),
+        "RS-3-2 needs three racks before index-aware rack protection applies");
+  }
+
+  @Test
+  public void testGetBlocksUsesEcDeletionPlacementView() throws Exception {
+    BlockInfoStriped block = addUnsafeOverReplicatedEcGroup();
+    bm.corruptReplicas.addToCorruptReplicasMap(block, nodes.get(1), "test",
+        CorruptReplicasMap.Reason.CORRUPTION_REPORTED, true);
+    nodes.get(2).getStorageInfos()[0].setBlockContentsStale(true);
+    nodes.get(3).setInMaintenance();
+    nodes.get(4).getStorageInfos()[0].setState(DatanodeStorage.State.FAILED);
+    BlockManager manager = spy(bm);
+    doReturn(true).when(manager).isExcess(nodes.get(5), block);
+
+    StripedBlockWithLocations reported = getEcBlockForBalancer(manager);
+    assertEquals(1, reported.getDatanodeUuids().length);
+    assertEquals(nodes.get(0).getDatanodeUuid(), reported.getDatanodeUuids()[0]);
+    assertEquals(0, reported.getIndices()[0]);
   }
 
   @Test

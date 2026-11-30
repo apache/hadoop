@@ -214,6 +214,22 @@ configured EC schema even for shortened groups.
 This policy does not add rack tolerance to undersized clusters by requiring permanent extra copies.
 Existing rack-spreading checks still apply.
 
+The Balancer uses the NameNode's advertised rack-loss protection setting and
+the same index-aware safety comparison before moving an internal block. It
+includes copies on in-service DataNodes excluded from balancing, but does not
+count corrupt, stale, failed-storage, out-of-service or already-excess copies
+as protection. Missing indices consume the group's parity budget; incomplete
+groups can still be balanced when the source can be deleted without reducing
+protection. The Balancer retains location-only checks with older NameNodes or
+when index-aware protection is disabled. This does not change Mover's placement
+checks or ordinary block-location responses.
+
+These checks use reported snapshots, not a reservation. The NameNode still
+revalidates deletion, and can retain the source if its state has changed or a
+standby supplied an older view. The Balancer's index-aware comparison implements
+`BlockPlacementPolicyErasureCoding`; a custom policy with different deletion
+rules needs corresponding Balancer support.
+
 When switching to `BlockPlacementPolicyErasureCoding`, be aware that previously accepted
 EC layouts can require additional copies after enabling the policy.
 Allow capacity and bandwidth for that repair. The `fsck` unsatisfactory-placement
