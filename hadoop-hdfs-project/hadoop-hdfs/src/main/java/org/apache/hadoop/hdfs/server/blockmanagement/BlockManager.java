@@ -20,6 +20,8 @@ package org.apache.hadoop.hdfs.server.blockmanagement;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.*;
 import static org.apache.hadoop.hdfs.protocol.BlockType.CONTIGUOUS;
 import static org.apache.hadoop.hdfs.protocol.BlockType.STRIPED;
+import static org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyErasureCoding.domainsOf;
+import static org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyErasureCoding.indicesOf;
 import static org.apache.hadoop.util.ExitUtil.terminate;
 import static org.apache.hadoop.util.Time.now;
 
@@ -41,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
@@ -4162,7 +4165,8 @@ public class BlockManager implements BlockStatsMXBean {
    * appropriate queues if necessary, and returns a result code indicating
    * what happened with it.
    */
-  private MisReplicationResult processMisReplicatedBlock(BlockInfo block) {
+  @VisibleForTesting
+  MisReplicationResult processMisReplicatedBlock(BlockInfo block) {
     if (block.isDeleted()) {
       // block does not belong to any file
       addToInvalidates(block);
@@ -4182,7 +4186,13 @@ public class BlockManager implements BlockStatsMXBean {
       if (neededReconstruction.add(block, numCurrentReplica,
           num.readOnlyReplicas(), num.outOfServiceReplicas(),
           expectedRedundancy)) {
-        return MisReplicationResult.UNDER_REPLICATED;
+        // An erasure-coded group over-concentrated on one failure domain can
+        // also hold duplicate internal blocks that protect nothing. Go on to
+        // reclaim those, so the reconstruction has room for its copy.
+        if (!block.isStriped()
+            || !shouldProcessExtraRedundancy(num, expectedRedundancy)) {
+          return MisReplicationResult.UNDER_REPLICATED;
+        }
       }
     }
 
@@ -4223,7 +4233,8 @@ public class BlockManager implements BlockStatsMXBean {
    * Process blocks with redundant replicas. If there are replicas in
    * stale storages, mark them in the postponedMisreplicatedBlocks.
    */
-  private void processExtraRedundancyBlock(final BlockInfo block,
+  @VisibleForTesting
+  void processExtraRedundancyBlock(final BlockInfo block,
       final short replication, final DatanodeDescriptor addedNode,
       DatanodeDescriptor delNodeHint) {
     if (!processExtraRedundancyBlockWithoutPostpone(block, replication,
@@ -4333,13 +4344,11 @@ public class BlockManager implements BlockStatsMXBean {
   }
 
   /**
-   * We want block group has every internal block, but we have redundant
-   * internal blocks (which have the same index).
-   * In this method, we delete the redundant internal blocks until only one
-   * left for each index.
-   *
-   * The block placement policy will make sure that the left internal blocks are
-   * spread across racks and also try hard to pick one with least free space.
+   * The block group has redundant internal blocks (several copies of the same
+   * index). Reclaim every redundant copy that does not protect the group's
+   * placement under {@link BlockPlacementPolicyErasureCoding}; copies that keep
+   * a failure domain within its loss budget, or keep the group spread across
+   * domains, are kept as intentional over-replication.
    */
   private void chooseExcessRedundancyStriped(BlockCollection bc,
       final Collection<DatanodeStorageInfo> nonExcess,
@@ -4370,14 +4379,37 @@ public class BlockManager implements BlockStatsMXBean {
       return;
     }
 
-    // use delHint only if delHint is duplicated
+    // BlockPlacementPolicyErasureCoding keeps extra copies of an internal block
+    // on purpose to keep every failure domain within its loss budget. Such a
+    // copy may only be reclaimed when removing it does not make the group less
+    // safe; redundant copies that protect no domain are still reclaimed so their
+    // capacity can be reused to fix a genuinely over-concentrated domain.
+    final BlockPlacementPolicyErasureCoding placementPolicy =
+        placementPolicies.getErasureCodingPolicy();
+
+    // use delNodeHint only if delNodeHint is duplicated and that copy is not
+    // protecting the group
     final DatanodeStorageInfo delStorageHint =
         DatanodeStorageInfo.getDatanodeStorageInfo(nonExcess, delNodeHint);
     if (delStorageHint != null) {
       Integer index = storage2index.get(delStorageHint);
       if (index != null && duplicated.get(index)) {
-        processChosenExcessRedundancy(nonExcess, delStorageHint, storedBlock);
-        logEmptyExcessType = false;
+        if (!removalWouldReduceSafety(sblk, nonExcess, delStorageHint,
+            placementPolicy)) {
+          processChosenExcessRedundancy(nonExcess, delStorageHint, storedBlock);
+          logEmptyExcessType = false;
+        } else {
+          // The hint usually names the source of a Balancer or Mover move. The
+          // move put this group's placement at risk, so the source copy is kept
+          // and the copy at the target may be reclaimed instead, undoing the
+          // move.
+          LOG.info("Not deleting hinted copy of internal block {} of {} on {}"
+                  + " in {}: removing it would make the group's placement less"
+                  + " safe. Copies of the group by domain: {}", index, sblk,
+              delStorageHint, delStorageHint.getDatanodeDescriptor()
+                  .getNetworkLocation(), describeCopiesByDomain(sblk,
+                  nonExcess));
+        }
       }
     }
 
@@ -4395,7 +4427,6 @@ public class BlockManager implements BlockStatsMXBean {
       return;
     }
 
-    BlockPlacementPolicy placementPolicy = placementPolicies.getPolicy(STRIPED);
     // for each duplicated index, delete some replicas until only one left
     for (int targetIndex = duplicated.nextSetBit(0); targetIndex >= 0;
          targetIndex = duplicated.nextSetBit(targetIndex + 1)) {
@@ -4406,25 +4437,99 @@ public class BlockManager implements BlockStatsMXBean {
           candidates.add(storage);
         }
       }
-      if (candidates.size() > 1) {
-        List<DatanodeStorageInfo> replicasToDelete = placementPolicy
-            .chooseReplicasToDelete(nonExcess, candidates, (short) 1,
-                excessTypes, null, null);
-        if (LOG.isDebugEnabled()) {
-          LOG.debug("Choose redundant EC replicas to delete from blk_{} which is located in {}",
-              sblk.getBlockId(), storage2index);
-          LOG.debug("Storages with candidate blocks to be deleted: {}", candidates);
-          LOG.debug("Storages with blocks to be deleted: {}", replicasToDelete);
-        }
-        Preconditions.checkArgument(candidates.containsAll(replicasToDelete),
-            "The EC replicas to be deleted are not in the candidate list");
-        for (DatanodeStorageInfo chosen : replicasToDelete) {
-          processChosenExcessRedundancy(nonExcess, chosen, storedBlock);
-          candidates.remove(chosen);
-        }
-      }
+      chooseExcessRedundancyStripedIndex(sblk, nonExcess, candidates,
+          excessTypes, placementPolicy);
       duplicated.clear(targetIndex);
     }
+  }
+
+  /**
+   * Reclaim redundant copies of one internal block under {@link
+   * BlockPlacementPolicyErasureCoding}: copies are removed one at a time, each
+   * only if removing it does not leave the group less safe than it is now,
+   * preferring to keep the copies on the storages with the most free space.
+   * At least one copy is always kept.
+   * <p>
+   * Removing a copy can only make other copies more protective, never less,
+   * so one pass over the duplicated indices leaves no reclaimable copy behind.
+   */
+  private void chooseExcessRedundancyStripedIndex(BlockInfoStriped sblk,
+      Collection<DatanodeStorageInfo> nonExcess,
+      List<DatanodeStorageInfo> candidates, List<StorageType> excessTypes,
+      BlockPlacementPolicyErasureCoding placementPolicy) {
+    while (candidates.size() > 1) {
+      List<DatanodeStorageInfo> reclaimable = new ArrayList<>();
+      for (DatanodeStorageInfo candidate : candidates) {
+        if (!removalWouldReduceSafety(sblk, nonExcess, candidate,
+            placementPolicy)) {
+          reclaimable.add(candidate);
+        }
+      }
+      if (reclaimable.isEmpty()) {
+        LOG.debug("Keeping {} copies of an internal block of {} on {}: each"
+            + " protects the group's placement", candidates.size(), sblk,
+            candidates);
+        return;
+      }
+      // Ask the policy to drop exactly one of the reclaimable copies.
+      List<DatanodeStorageInfo> chosen = placementPolicy.chooseReplicasToDelete(
+          nonExcess, reclaimable, reclaimable.size() - 1, excessTypes, null,
+          null);
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Choose redundant EC replica of {} to delete among {}"
+            + " (reclaimable {}): {}", sblk, candidates, reclaimable, chosen);
+      }
+      if (chosen.isEmpty()) {
+        return;
+      }
+      Preconditions.checkState(chosen.size() == 1
+              && reclaimable.contains(chosen.get(0)),
+          "Expected one reclaimable EC replica to delete, got %s", chosen);
+      // Never drop the last copy of an internal block.
+      Preconditions.checkState(candidates.size() > 1,
+          "Refusing to delete the last copy of an internal block of %s", sblk);
+      processChosenExcessRedundancy(nonExcess, chosen.get(0), sblk);
+      candidates.remove(chosen.get(0));
+    }
+  }
+
+  /**
+   * Whether removing {@code excluded} from the group's live storages would make
+   * the erasure-coded placement less safe: the group would occupy fewer of the
+   * failure domains it should, or a rack loss would leave fewer of the indices
+   * needed for reconstruction. Missing in-service indices consume the parity
+   * budget. Only copies that actually protect the group are kept
+   * this way; a redundant copy that does not improve safety is still reclaimed
+   * so its capacity can be reused.
+   */
+  private boolean removalWouldReduceSafety(BlockInfoStriped sblk,
+      Collection<DatanodeStorageInfo> nonExcess, DatanodeStorageInfo excluded,
+      BlockPlacementPolicyErasureCoding placementPolicy) {
+    final List<DatanodeStorageInfo> withCopy = new ArrayList<>(nonExcess);
+    final List<DatanodeStorageInfo> withoutCopy = new ArrayList<>(withCopy);
+    withoutCopy.remove(excluded);
+    return placementPolicy.isPlacementLessSafe(domainsOf(withoutCopy),
+        indicesOf(sblk, withoutCopy), domainsOf(withCopy),
+        indicesOf(sblk, withCopy), sblk.getRealTotalBlockNum(),
+        sblk.getParityBlockNum());
+  }
+
+  /**
+   * The internal-block indices of {@code sblk} held in each failure domain,
+   * for logging, e.g. {@code {/rack0=[0, 1, 2], /rack1=[2, 3, 4]}}.
+   */
+  private static String describeCopiesByDomain(BlockInfoStriped sblk,
+      Collection<DatanodeStorageInfo> storages) {
+    final Map<String, List<Byte>> byDomain = new TreeMap<>();
+    for (DatanodeStorageInfo storage : storages) {
+      byDomain.computeIfAbsent(
+          storage.getDatanodeDescriptor().getNetworkLocation(),
+          k -> new ArrayList<>()).add(sblk.getStorageBlockIndex(storage));
+    }
+    for (List<Byte> indices : byDomain.values()) {
+      Collections.sort(indices);
+    }
+    return byDomain.toString();
   }
 
   private void processChosenExcessRedundancy(
