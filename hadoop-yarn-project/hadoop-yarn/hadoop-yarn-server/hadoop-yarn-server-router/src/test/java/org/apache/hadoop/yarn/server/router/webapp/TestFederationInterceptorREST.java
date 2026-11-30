@@ -1956,6 +1956,44 @@ public class TestFederationInterceptorREST extends BaseRouterWebServicesTest {
   }
 
   @Test
+  public void testGetNodeNotInAnySubCluster() {
+    // YARN-12069 review: the public getNode REST path shares the fan-out. When
+    // every subcluster answers with a downstream 404, the Router must answer
+    // 404 ("is not found") instead of surfacing a 503.
+    String nodeId = "unknownnode:getnode";
+    NotFoundException exception = assertThrows(NotFoundException.class,
+        () -> interceptor.getNode(nodeId));
+    String stackTraceAsString = getStackTraceAsString(exception);
+    assertTrue(stackTraceAsString.contains(
+        "nodeId, " + nodeId + ", is not found"));
+  }
+
+  @Test
+  public void testReplaceLabelsOnNodeFoundDespiteFailure() throws Exception {
+    // YARN-12069 review: one subcluster's lookup fails while the subcluster
+    // that owns the node answers normally. The node was found, so the request
+    // must resolve normally instead of surfacing the unrelated failure as 503.
+    SubClusterId failingSc = SubClusterId.newInstance("97");
+    stateStoreUtil.registerSubCluster(failingSc);
+    SubClusterInfo failingInfo = stateStoreUtil.querySubClusterInfo(failingSc);
+    MockDefaultRequestInterceptorREST failingMock =
+        (MockDefaultRequestInterceptorREST) interceptor
+            .getOrCreateInterceptorForSubCluster(
+                failingSc, failingInfo.getRMWebServiceAddress());
+    failingMock.setRunning(false);
+
+    // node3:3 is owned by subcluster 3 (the id contains "3"); the other
+    // subclusters answer 404 and the stopped one fails the lookup.
+    String nodeId = "node3:3";
+    Set<String> labels = Collections.singleton("NodeLabel3");
+
+    Response response = interceptor.replaceLabelsOnNode(labels, null, nodeId);
+    assertNotNull(response);
+    assertEquals(200, response.getStatus());
+    assertEquals("subCluster#3:Success;", String.valueOf(response.getEntity()));
+  }
+
+  @Test
   public void testReplaceLabelsOnNodePartialFailure() throws Exception {
     // YARN-12069 review: one subcluster's lookup fails while the others
     // report the node absent. Both outcomes used to be discarded alike, so

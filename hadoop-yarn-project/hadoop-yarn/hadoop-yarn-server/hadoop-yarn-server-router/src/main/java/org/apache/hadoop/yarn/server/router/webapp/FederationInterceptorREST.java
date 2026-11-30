@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.CompletionService;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -251,7 +252,7 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
         YarnConfiguration.ROUTER_CLIENTRM_SUBMIT_RETRY,
         YarnConfiguration.DEFAULT_ROUTER_CLIENTRM_SUBMIT_RETRY);
 
-    interceptors = new HashMap<>();
+    interceptors = new ConcurrentHashMap<>();
     routerMetrics = RouterMetrics.getMetrics();
     threadpool = HadoopExecutors.newCachedThreadPool(new ThreadFactoryBuilder()
         .setNameFormat("FederationInterceptorREST #%d")
@@ -283,13 +284,16 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
 
   @VisibleForTesting
   protected DefaultRequestInterceptorREST getInterceptorForSubCluster(SubClusterId subClusterId) {
-    if (interceptors.containsKey(subClusterId)) {
-      return interceptors.get(subClusterId);
-    } else {
+    // Single lookup on a ConcurrentHashMap: the getNode fan-out reaches this
+    // cache from parallel-stream workers, and a plain HashMap could corrupt
+    // or lose entries under concurrent getOrCreateInterceptorForSubCluster
+    // calls (YARN-12069 review).
+    DefaultRequestInterceptorREST interceptor = interceptors.get(subClusterId);
+    if (interceptor == null) {
       LOG.error("The interceptor for SubCluster {} does not exist in the cache.",
           subClusterId);
-      return null;
     }
+    return interceptor;
   }
 
   private DefaultRequestInterceptorREST createInterceptorForSubCluster(
