@@ -564,20 +564,13 @@ public class TestZKDelegationTokenSecretManager {
           zksmNew.getTokenInfo(id);
       assertNull(dtinfo, "canceled dt should be gone!");
 
-      // The good token should be loaded on startup, and removed after expiry.
+      // The good token should be loaded by the time init() returns, and
+      // removed after expiry.
       id = smNew.decodeTokenIdentifier(token);
-      final AbstractDelegationTokenIdentifier idToLoad = id;
-      GenericTestUtils.waitFor(new Supplier<Boolean>() {
-        @Override
-        public Boolean get() {
-          return zksmNew.getTokenInfoFromMemory(idToLoad) != null;
-        }
-      }, 100, 5000);
       dtinfo = zksmNew.getTokenInfoFromMemory(id);
       assertNotNull(dtinfo, "good dt should be in memory!");
 
-      // The token is confirmed loaded: force its expiry now so the removal
-      // below is test-controlled instead of racing the restart window.
+      // Force its expiry so the removal below does not depend on timing.
       final ZKDelegationTokenSecretManager zksm1 = zksmNew;
       final AbstractDelegationTokenIdentifier id1 = id;
       zksmNew.updateToken(id,
