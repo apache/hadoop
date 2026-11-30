@@ -441,10 +441,6 @@
                       <resource>META-INF/NOTICE.txt</resource>
                       <file>${basedir}/../../NOTICE.txt</file>
                     </transformer>
-                    <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
-                      <resource>META-INF/NOTICE-kerby.txt</resource>
-                      <file>${basedir}/src/main/notice/kerby/NOTICE.txt</file>
-                    </transformer>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.XmlAppendingTransformer">
                       <resource>META-INF/jboss-beans.xml</resource>
                       <!-- Add this to enable loading of DTDs

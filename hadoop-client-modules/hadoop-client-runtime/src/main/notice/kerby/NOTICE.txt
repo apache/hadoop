@@ -1,2 +1,0 @@
-Apache Kerby
-Copyright 2014-2026 The Apache Software Foundation
