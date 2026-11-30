@@ -126,6 +126,7 @@ import org.apache.hadoop.hdfs.util.LightWeightHashSet;
 import org.apache.hadoop.hdfs.util.RwLockMode;
 import org.apache.hadoop.metrics2.util.MBeans;
 import org.apache.hadoop.net.Node;
+import org.apache.hadoop.net.NodeBase;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.token.Token;
 import org.apache.hadoop.util.Daemon;
@@ -382,6 +383,22 @@ public class BlockManager implements BlockStatsMXBean {
       new LinkedHashSet<Block>();
   private final int blocksPerPostpondedRescan;
   private final ArrayList<Block> rescannedMisreplicatedBlocks;
+
+  /**
+   * Erasure-coded block groups that are safely placed but over-replicated in a
+   * way that moving one internal block would reduce (see
+   * {@link BlockPlacementPolicyErasureCoding#planConsolidation}). The
+   * redundancy monitor serves this queue only with capacity left over from
+   * reconstruction. Guarded by the namesystem lock.
+   */
+  private final EcConsolidationQueue ecConsolidationQueue =
+      new EcConsolidationQueue();
+  /** Failure domains with in-service datanodes, refreshed periodically. */
+  private Set<String> inServiceDomains = null;
+  private long inServiceDomainsRefreshedMs;
+  private static final long IN_SERVICE_DOMAINS_REFRESH_MS = 30_000L;
+  private Iterator<BlockInfo> ecConsolidationScan;
+  private boolean ecConsolidationRescanRequested;
 
   /**
    * Maps a StorageID to the set of blocks that are "extra" for this
@@ -880,6 +897,8 @@ public class BlockManager implements BlockStatsMXBean {
     // Need to iterate over all queues from neededReplications
     // except for the QUEUE_WITH_CORRUPT_BLOCKS)
     //
+    out.println("Metasave: EC block groups queued for consolidation: "
+        + ecConsolidationQueue.size());
     synchronized (neededReconstruction) {
       out.println("Metasave: Blocks waiting for reconstruction: "
           + neededReconstruction.getLowRedundancyBlockCount());
@@ -2115,10 +2134,11 @@ public class BlockManager implements BlockStatsMXBean {
    */
   int computeBlockReconstructionWork(int blocksToProcess) {
     List<List<BlockInfo>> blocksToReconstruct = null;
-    // TODO: Change it to readLock(RwLockMode.BM)
-    //  since chooseLowRedundancyBlocks is thread safe.
-    namesystem.writeLock(RwLockMode.BM);
+    List<BlockInfo> consolidations = Collections.emptyList();
+    // The consolidation rescan can process excess replicas and storage policy.
+    namesystem.writeLock(RwLockMode.GLOBAL);
     try {
+      rescanEcConsolidation(blocksToProcess, Time.monotonicNow());
       boolean reset = false;
       if (replQueueResetToHeadThreshold > 0) {
         if (replQueueCallsSinceReset >= replQueueResetToHeadThreshold) {
@@ -2131,10 +2151,19 @@ public class BlockManager implements BlockStatsMXBean {
         // Choose the blocks to be reconstructed
       blocksToReconstruct = neededReconstruction
           .chooseLowRedundancyBlocks(blocksToProcess, reset);
+      // Consolidating over-replicated EC groups only uses what is left.
+      int chosen = 0;
+      for (List<BlockInfo> blocks : blocksToReconstruct) {
+        chosen += blocks.size();
+      }
+      if (chosen < blocksToProcess && !ecConsolidationQueue.isEmpty()) {
+        consolidations = ecConsolidationQueue.pollN(blocksToProcess - chosen);
+      }
     } finally {
-      namesystem.writeUnlock(RwLockMode.BM, "computeBlockReconstructionWork");
+      namesystem.writeUnlock(RwLockMode.GLOBAL, "computeBlockReconstructionWork");
     }
-    return computeReconstructionWorkForBlocks(blocksToReconstruct);
+    return computeReconstructionWorkForBlocks(blocksToReconstruct,
+        consolidations);
   }
 
   /**
@@ -2147,6 +2176,19 @@ public class BlockManager implements BlockStatsMXBean {
   @VisibleForTesting
   int computeReconstructionWorkForBlocks(
       List<List<BlockInfo>> blocksToReconstruct) {
+    return computeReconstructionWorkForBlocks(blocksToReconstruct,
+        Collections.emptyList());
+  }
+
+  /**
+   * {@link #computeReconstructionWorkForBlocks(List)}, also scheduling a copy
+   * for each of {@code consolidations}, erasure-coded block groups taken from
+   * the consolidation queue.
+   */
+  @VisibleForTesting
+  int computeReconstructionWorkForBlocks(
+      List<List<BlockInfo>> blocksToReconstruct,
+      List<BlockInfo> consolidations) {
     int scheduledWork = 0;
     List<BlockReconstructionWork> reconWork = new ArrayList<>();
 
@@ -2165,6 +2207,12 @@ public class BlockManager implements BlockStatsMXBean {
               reconWork.add(rw);
             }
           }
+        }
+      }
+      for (BlockInfo block : consolidations) {
+        BlockReconstructionWork rw = scheduleEcConsolidation(block);
+        if (rw != null) {
+          reconWork.add(rw);
         }
       }
     } finally {
@@ -2201,6 +2249,10 @@ public class BlockManager implements BlockStatsMXBean {
         final DatanodeStorageInfo[] targets = rw.getTargets();
         if (targets == null || targets.length == 0) {
           rw.resetTargets();
+          if (rw instanceof EcConsolidationWork && !rw.getBlock().isDeleted()) {
+            // No target could be chosen this time; try again later.
+            retryEcConsolidation(rw.getBlock());
+          }
           continue;
         }
 
@@ -2378,6 +2430,9 @@ public class BlockManager implements BlockStatsMXBean {
 
   @VisibleForTesting
   boolean validateReconstructionWork(BlockReconstructionWork rw) {
+    if (rw instanceof EcConsolidationWork) {
+      return validateEcConsolidation((EcConsolidationWork) rw);
+    }
     BlockInfo block = rw.getBlock();
     int priority = rw.getPriority();
     // Recheck since global lock was released
@@ -2736,6 +2791,8 @@ public class BlockManager implements BlockStatsMXBean {
             neededReconstruction.add(bi, num.liveReplicas(),
                 num.readOnlyReplicas(), num.outOfServiceReplicas(),
                 getExpectedRedundancyNum(bi));
+          } else if (bi.isStriped()) {
+            retryEcConsolidation(bi);
           }
         }
       } finally {
@@ -3981,6 +4038,9 @@ public class BlockManager implements BlockStatsMXBean {
     assert namesystem.hasWriteLock(RwLockMode.BM);
     stopReconstructionInitializer();
     neededReconstruction.clear();
+    ecConsolidationQueue.clear();
+    ecConsolidationScan = null;
+    ecConsolidationRescanRequested = false;
     reconstructionQueuesInitializer = new Daemon() {
 
       @Override
@@ -4446,20 +4506,299 @@ public class BlockManager implements BlockStatsMXBean {
           excessTypes, placementPolicy);
       duplicated.clear(targetIndex);
     }
+
+    // What remains is protective; moving an internal block may still reduce it.
+    if (planEcConsolidation(sblk) != null) {
+      ecConsolidationQueue.add(sblk);
+    }
+  }
+
+  /**
+   * Plan a copy that reduces the over-replication of {@code sblk}, or null if
+   * there is none or the group is not in a settled state to plan one: every
+   * replica must be on an in-service, live, healthy storage (or already marked
+   * excess), all of the same storage type, with no reconstruction queued or
+   * pending.
+   */
+  private BlockPlacementPolicyErasureCoding.Consolidation planEcConsolidation(
+      BlockInfoStriped sblk) {
+    if (sblk.isDeleted() || !sblk.isComplete()
+        || pendingReconstruction.getNumReplicas(sblk) > 0
+        || neededReconstruction.contains(sblk)) {
+      return null;
+    }
+    final Collection<DatanodeDescriptor> corruptNodes =
+        corruptReplicas.getNodes(sblk);
+    final List<DatanodeStorageInfo> live = new ArrayList<>();
+    StorageType storageType = null;
+    for (DatanodeStorageInfo storage : blocksMap.getStorages(sblk)) {
+      final DatanodeDescriptor node = storage.getDatanodeDescriptor();
+      if (isExcess(node, sblk)) {
+        continue;
+      }
+      if (!node.isInService() || !node.isAlive()
+          || storage.getState() != State.NORMAL
+          || storage.areBlockContentsStale()
+          || (corruptNodes != null && corruptNodes.contains(node))) {
+        return null;
+      }
+      if (storageType == null) {
+        storageType = storage.getStorageType();
+      } else if (storageType != storage.getStorageType()) {
+        return null;
+      }
+      live.add(storage);
+    }
+    return placementPolicies.getErasureCodingPolicy().planConsolidation(
+        domainsOf(live), indicesOf(sblk, live), inServiceDomains(),
+        sblk.getRealTotalBlockNum(), sblk.getParityBlockNum());
+  }
+
+  @VisibleForTesting
+  boolean isQueuedForEcConsolidation(BlockInfo block) {
+    return ecConsolidationQueue.contains(block);
+  }
+
+  private Set<String> inServiceDomains() {
+    return inServiceDomains(Time.monotonicNow());
+  }
+
+  private Set<String> inServiceDomains(long now) {
+    if (inServiceDomains == null
+        || now - inServiceDomainsRefreshedMs >= IN_SERVICE_DOMAINS_REFRESH_MS) {
+      Set<String> domains = new HashSet<>();
+      for (Node leaf : datanodeManager.getNetworkTopology()
+          .getLeaves(NodeBase.ROOT)) {
+        if (leaf instanceof DatanodeDescriptor
+            && ((DatanodeDescriptor) leaf).isInService()
+            && ((DatanodeDescriptor) leaf).isAlive()) {
+          domains.add(leaf.getNetworkLocation());
+        }
+      }
+      if (inServiceDomains != null
+          && !inServiceDomains.containsAll(domains)) {
+        ecConsolidationRescanRequested = true;
+      }
+      inServiceDomains = domains;
+      inServiceDomainsRefreshedMs = now;
+    }
+    return inServiceDomains;
+  }
+
+  /**
+   * Rediscover over-replicated groups after a failure domain becomes available,
+   * without resetting reconstruction queues or scanning all blocks in one tick.
+   */
+  @VisibleForTesting
+  void rescanEcConsolidation(int limit, long now) {
+    assert namesystem.hasWriteLock(RwLockMode.GLOBAL);
+    inServiceDomains(now);
+    if (ecConsolidationScan == null && ecConsolidationRescanRequested) {
+      ecConsolidationScan = blocksMap.getBlocks().iterator();
+      ecConsolidationRescanRequested = false;
+    }
+    if (ecConsolidationScan == null) {
+      return;
+    }
+    int remaining = Math.min(limit, numBlocksPerIteration);
+    while (remaining-- > 0 && ecConsolidationScan.hasNext()) {
+      BlockInfo block = ecConsolidationScan.next();
+      if (!block.isDeleted() && block.isStriped() && block.isComplete()
+          && block.numNodes()
+              > ((BlockInfoStriped) block).getRealTotalBlockNum()
+          && processMisReplicatedBlock(block) == MisReplicationResult.POSTPONE) {
+        postponeBlock(block);
+      }
+    }
+    if (!ecConsolidationScan.hasNext()) {
+      ecConsolidationScan = null;
+    }
+  }
+
+  /**
+   * Retry an over-replicated group without busy-looping on unavailable resources.
+   */
+  private void retryEcConsolidation(BlockInfo block) {
+    if (!block.isDeleted() && block.isStriped() && block.isComplete()
+        && block.numNodes() > ((BlockInfoStriped) block).getRealTotalBlockNum()
+        && !neededReconstruction.contains(block)
+        && pendingReconstruction.getNumReplicas(block) == 0) {
+      ecConsolidationQueue.retry(block);
+    }
+  }
+
+  /**
+   * Turn a group taken from the consolidation queue into a copy task, if it
+   * still has a consolidation and a source that is not already busy. A group
+   * whose sources are all busy is queued again for later.
+   */
+  private EcConsolidationWork scheduleEcConsolidation(BlockInfo block) {
+    if (!block.isStriped()) {
+      return null;
+    }
+    final BlockInfoStriped sblk = (BlockInfoStriped) block;
+    final BlockPlacementPolicyErasureCoding.Consolidation plan =
+        planEcConsolidation(sblk);
+    if (plan == null) {
+      retryEcConsolidation(sblk);
+      return null;
+    }
+    final List<DatanodeDescriptor> containingNodes = new ArrayList<>();
+    final List<DatanodeStorageInfo> liveStorages = new ArrayList<>();
+    DatanodeDescriptor source = null;
+    for (DatanodeStorageInfo storage : blocksMap.getStorages(sblk)) {
+      final DatanodeDescriptor node = storage.getDatanodeDescriptor();
+      containingNodes.add(node);
+      if (isExcess(node, sblk)) {
+        continue;
+      }
+      liveStorages.add(storage);
+      if (source == null
+          && sblk.getStorageBlockIndex(storage) == plan.getIndex()
+          && node.getNumberOfBlocksToBeReplicated()
+              + node.getNumberOfBlocksToBeErasureCoded()
+              < maxReplicationStreams) {
+        source = node;
+      }
+    }
+    if (source == null
+        || !hasNodeOutside(plan.getDomain(), containingNodes)) {
+      // Busy sources or a domain with no free node yet: try again later.
+      retryEcConsolidation(sblk);
+      return null;
+    }
+    return new EcConsolidationWork(sblk, getBlockCollection(sblk), source,
+        containingNodes, liveStorages, plan.getIndex(), plan.getDomain());
+  }
+
+  /**
+   * Whether {@code domain} has an in-service, live datanode that is not one of
+   * {@code containingNodes}.
+   */
+  private boolean hasNodeOutside(String domain,
+      Collection<DatanodeDescriptor> containingNodes) {
+    for (Node node : datanodeManager.getNetworkTopology()
+        .getDatanodesInRack(domain)) {
+      if (!(node instanceof DatanodeDescriptor)) {
+        // A deeper topology (e.g. node groups); let target choice decide.
+        return true;
+      }
+      if (((DatanodeDescriptor) node).isInService()
+          && ((DatanodeDescriptor) node).isAlive()
+          && !containingNodes.contains(node)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Schedule a consolidation copy once its target is chosen, after checking
+   * under the lock that the group still calls for the same copy.
+   */
+  private boolean validateEcConsolidation(EcConsolidationWork work) {
+    final BlockInfo block = work.getBlock();
+    final DatanodeStorageInfo[] targets = work.getTargets();
+    final BlockPlacementPolicyErasureCoding.Consolidation plan =
+        block.isStriped() ? planEcConsolidation((BlockInfoStriped) block)
+            : null;
+    if (plan == null || plan.getIndex() != work.getIndex()
+        || !plan.getDomain().equals(work.getDomain())
+        || targets == null || targets.length != 1
+        || !work.getDomain().equals(
+            targets[0].getDatanodeDescriptor().getNetworkLocation())
+        || containsNode(block, targets[0].getDatanodeDescriptor())) {
+      work.resetTargets();
+      retryEcConsolidation(block);
+      return false;
+    }
+    work.addTaskToDatanode(null);
+    DatanodeStorageInfo.incrementBlocksScheduled(targets);
+    pendingReconstruction.increment(block, targets);
+    blockLog.debug("BLOCK* {}: {} via {}", block, plan,
+        targets[0].getDatanodeDescriptor());
+    return true;
+  }
+
+  private boolean containsNode(BlockInfo block, DatanodeDescriptor node) {
+    for (DatanodeStorageInfo storage : blocksMap.getStorages(block)) {
+      if (storage.getDatanodeDescriptor().equals(node)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
    * Reclaim redundant copies of one internal block under {@link
-   * BlockPlacementPolicyErasureCoding}: copies are removed one at a time, each
-   * only if removing it does not leave the group less safe than it is now,
-   * preferring to keep the copies on the storages with the most free space.
-   * At least one copy is always kept.
+   * BlockPlacementPolicyErasureCoding}: the largest set of its copies whose
+   * removal leaves the group no less safe than it is now, preferring to keep
+   * the copies on the storages with the most free space. At least one copy is
+   * always kept.
+   * <p>
+   * Choosing the whole set at once, rather than one copy at a time, matters
+   * when a copy was added to move an internal block: of its three copies, the
+   * two old ones may only be removable together, leaving the new one.
    * <p>
    * Removing a copy can only make other copies more protective, never less,
    * so one pass over the duplicated indices leaves no reclaimable copy behind.
    */
   private void chooseExcessRedundancyStripedIndex(BlockInfoStriped sblk,
       Collection<DatanodeStorageInfo> nonExcess,
+      List<DatanodeStorageInfo> candidates, List<StorageType> excessTypes,
+      BlockPlacementPolicyErasureCoding placementPolicy) {
+    if (candidates.size() < 2) {
+      return;
+    }
+    final List<DatanodeStorageInfo> live = new ArrayList<>(nonExcess);
+    final int[] copies = new int[candidates.size()];
+    final long[] keepPreference = new long[candidates.size()];
+    for (int c = 0; c < copies.length; c++) {
+      copies[c] = live.indexOf(candidates.get(c));
+      keepPreference[c] = candidates.get(c).getRemaining();
+    }
+    final int[] reclaim = placementPolicy.chooseCopiesToReclaim(
+        domainsOf(live), indicesOf(sblk, live), copies, keepPreference,
+        sblk.getRealTotalBlockNum(), sblk.getParityBlockNum());
+    if (reclaim == null) {
+      // Too many copies to search every combination.
+      chooseExcessRedundancyStripedIndexGreedily(sblk, nonExcess, candidates,
+          excessTypes, placementPolicy);
+      return;
+    }
+    if (reclaim.length == 0) {
+      LOG.debug("Keeping {} copies of an internal block of {} on {}: each"
+          + " protects the group's placement", candidates.size(), sblk,
+          candidates);
+      return;
+    }
+    // Never drop the last copy of an internal block.
+    Preconditions.checkState(reclaim.length < candidates.size(),
+        "Refusing to delete the last copy of an internal block of %s", sblk);
+    LOG.debug("Reclaiming {} of the copies of an internal block of {} on {}",
+        reclaim.length, sblk, candidates);
+    for (int position : reclaim) {
+      final DatanodeStorageInfo chosen = live.get(position);
+      Preconditions.checkState(candidates.contains(chosen),
+          "EC replica %s to delete is not a copy of the internal block",
+          chosen);
+      // Any subset of a safe removal is safe, so skipping a copy whose
+      // storage type the storage policy wants kept is fine.
+      if (!excessTypes.remove(chosen.getStorageType())) {
+        continue;
+      }
+      processChosenExcessRedundancy(nonExcess, chosen, sblk);
+      candidates.remove(chosen);
+    }
+  }
+
+  /**
+   * {@link #chooseExcessRedundancyStripedIndex} for an internal block with too
+   * many copies to search exhaustively: copies are removed one at a time, each
+   * only if removing it does not make the group less safe.
+   */
+  private void chooseExcessRedundancyStripedIndexGreedily(
+      BlockInfoStriped sblk, Collection<DatanodeStorageInfo> nonExcess,
       List<DatanodeStorageInfo> candidates, List<StorageType> excessTypes,
       BlockPlacementPolicyErasureCoding placementPolicy) {
     while (candidates.size() > 1) {
@@ -5106,6 +5445,7 @@ public class BlockManager implements BlockStatsMXBean {
     // Remove all pending messages for this deleted block from the queue
     pendingDNMessages.takeBlockQueue(block);
     neededReconstruction.remove(block, LowRedundancyBlocks.LEVEL);
+    ecConsolidationQueue.remove(block);
     postponedMisreplicatedBlocks.remove(block);
   }
 
@@ -5617,6 +5957,10 @@ public class BlockManager implements BlockStatsMXBean {
    */
   public void clearQueues() {
     neededReconstruction.clear();
+    ecConsolidationQueue.clear();
+    ecConsolidationScan = null;
+    ecConsolidationRescanRequested = false;
+    inServiceDomains = null;
     pendingReconstruction.clear();
     excessRedundancyMap.clear();
     invalidateBlocks.clear();
