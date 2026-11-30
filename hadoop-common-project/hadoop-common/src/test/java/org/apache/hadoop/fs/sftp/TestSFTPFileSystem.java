@@ -248,7 +248,7 @@ public class TestSFTPFileSystem {
   @Test
   public void testReadFileInBulk(TestInfo testInfo) throws Exception {
     byte[] data = new byte[1024 * 1024];
-    new Random().nextBytes(data);
+    new Random(0xDEADBEEFL).nextBytes(data);
     Path file = touch(localFs, testInfo.getDisplayName().toLowerCase(), data);
     StorageStatistics stats =
         FileSystem.getGlobalStorageStatistics().get("sftp");
