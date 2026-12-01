@@ -95,6 +95,26 @@ public class TestTimelineServerRequests {
     getEntity();
   }
 
+  /**
+   * The put response is written by the generic JSON provider, so it shows
+   * which one the server registered: Jackson writes an empty list as [],
+   * Jettison as "".
+   */
+  @Test
+  void testPutResponseIsWrittenByJackson() {
+    String url = String.format("http://%s:%d/ws/v1/timeline?user.name=foo",
+        HOST, testTimelineServer.getPort());
+    Client client = ClientBuilder.newClient();
+    try (Response response = client.target(url)
+        .request(MediaType.APPLICATION_JSON)
+        .post(Entity.json("{\"entities\":[]}"))) {
+      assertEquals(200, response.getStatus());
+      assertEquals("{\"errors\":[]}", response.readEntity(String.class));
+    } finally {
+      client.close();
+    }
+  }
+
   @Test
   void testDocumentedFieldNames() throws Exception {
     postAndCheck("doc_id", "{\"entities\":[{\"entity\":\"doc_id\",\"entitytype\":\"DOC\","
