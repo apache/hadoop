@@ -154,8 +154,8 @@ function run_ci() {
 
     # write Yetus report as GitHub comment (YETUS-1102)
     YETUS_ARGS+=("--github-write-comment")
-    # update the previous report comment in place (YETUS-1280)
-    YETUS_ARGS+=("--github-comment-mode=update")
+    # hide the previous report comments as outdated (YETUS-1280)
+    YETUS_ARGS+=("--github-comment-mode=hide")
     YETUS_ARGS+=("--github-use-emoji-vote")
   fi
 
