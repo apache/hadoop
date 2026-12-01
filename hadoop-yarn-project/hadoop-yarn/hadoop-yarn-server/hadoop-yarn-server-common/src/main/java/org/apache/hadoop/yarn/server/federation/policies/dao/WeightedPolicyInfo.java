@@ -25,6 +25,7 @@ import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import javax.xml.bind.annotation.XmlAccessType;
 import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlRootElement;
@@ -54,8 +55,10 @@ public class WeightedPolicyInfo {
       LoggerFactory.getLogger(WeightedPolicyInfo.class);
   private static ObjectMapper mapper = new ObjectMapper();
   @JsonProperty("routerPolicyWeights")
+  @JsonDeserialize(using = SubClusterWeightsDeserializer.class)
   private Map<SubClusterIdInfo, Float> routerPolicyWeights = new HashMap<>();
   @JsonProperty("amrmPolicyWeights")
+  @JsonDeserialize(using = SubClusterWeightsDeserializer.class)
   private Map<SubClusterIdInfo, Float> amrmPolicyWeights = new HashMap<>();
   @JsonProperty("headroomAlpha")
   private float headroomAlpha;
