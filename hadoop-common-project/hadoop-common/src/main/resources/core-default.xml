@@ -913,7 +913,7 @@
   <value>system-native</value>
   <description>The native-code library to be used for compression and
   decompression by the bzip2 codec.  This library could be specified
-  either by by name or the full pathname.  In the former case, the
+  either by name or the full pathname.  In the former case, the
   library is located by the dynamic linker, usually searching the
   directories specified in the environment variable LD_LIBRARY_PATH.
 
@@ -1319,7 +1319,7 @@
   <name>fs.creation.parallel.count</name>
   <value>64</value>
   <description>
-    This property sets a a semaphore to throttle the number of FileSystem
+    This property sets a semaphore to throttle the number of FileSystem
     instances which can be created simultaneously. This is designed to reduce
     the impact of many threads in an application calling FileSystem#get() on
     a filesystem which takes time to instantiate -for example to an object
@@ -1420,9 +1420,6 @@
     into the file formats themselves, or the underlying storage system.
     Even when verification is enabled, files without associated checksum files
     .$FILENAME.crc are never verified.
-    When fs.file.checksum.verify is false, vector reads of data will always return
-    buffers that are the buffers allocated through the buffer allocator
-    passed in to the API call and not sliced subsets thereof.
   </description>
 </property>
 
@@ -3965,6 +3962,21 @@ are idle beyond the keepalive window.
     to KMS servers.
   </description>
 </property>
+<property>
+  <name>hadoop.security.kms.client.drain.response.unread.bytes</name>
+  <value>true</value>
+  <description>
+    When true, the KMS client fully reads chunked HTTP response bodies before
+    closing them so the JDK can return connections to the keep-alive pool.
+    Jackson stops at the end of the JSON value and does not consume chunk
+    framing; without draining, clients on JDK 17+ often open a new connection
+    and TLS handshake on every KMS call. Draining applies only when the
+    response uses Transfer-Encoding: chunked. Reads block until the remaining
+    bytes arrive or the KMS read timeout (hadoop.security.kms.client.timeout)
+    is hit; set to false if a server stops sending after the payload and calls
+    would otherwise hang until timeout.
+  </description>
+</property>
 
 <property>
   <name>hadoop.security.kms.client.failover.sleep.base.millis</name>
@@ -4326,6 +4338,8 @@ are idle beyond the keepalive window.
     <value>false</value>
     <description>When the feature is enabled, additional fields are written into
       name-node audit log records for auditing coarse granularity operations.
+      The caller context is also appended to the slow RPC log of every RPC
+      server, see ipc.server.log.slow.rpc.
     </description>
   </property>
   <property>
@@ -4335,7 +4349,8 @@ are idle beyond the keepalive window.
       passed caller context is longer than this maximum bytes, client will
       truncate it before sending to server. Note that the server may have a
       different maximum size, and will truncate the caller context to the
-      maximum size it allows.
+      maximum size it allows. The same limit applies to the caller context
+      printed in the audit log and in the slow RPC log of every RPC server.
     </description>
   </property>
   <property>

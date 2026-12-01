@@ -18,12 +18,27 @@
 
 package org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity;
 
+import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.yarn.api.records.QueueState;
+import org.apache.hadoop.yarn.api.records.Resource;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.exceptions.YarnRuntimeException;
 import org.apache.hadoop.yarn.server.resourcemanager.RMContext;
-import org.apache.hadoop.yarn.server.resourcemanager.scheduler.QueueMetrics;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.QueueHierarchyTransitionChecks.QueueSnapshot;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.resolver.ConfigSnapshot;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.resolver.QueueProperties;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.resolver.QueueProperty.Kind;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.resolver.Resolved;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.resolver.ResolvedQueueConfig;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.validation.CSConfigValidator;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.validation.ClusterFacts;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.validation.ValidationContext;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.validation.ValidationIssue;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.validation.ValidationResult;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.validation.rules.AllocationRule;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.validation.rules.PlacementRulesRule;
+import org.apache.hadoop.yarn.util.resource.Resources;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,41 +55,124 @@ public final class CapacitySchedulerConfigValidator {
     throw new IllegalStateException("Utility class");
   }
 
+  /**
+   * Validates a new configuration against the queues of an old one, without
+   * building a scheduler or queues and without touching the live state the
+   * RMContext holds.
+   *
+   * @param oldConfParam the configuration the queues are currently built
+   *                     from
+   * @param newConf the new configuration
+   * @param rmContext the RMContext, for the cluster resource and node labels
+   * @return true if the new configuration is valid
+   * @throws IOException the exception a refresh to the new configuration
+   *         fails with
+   */
   public static boolean validateCSConfiguration(
           final Configuration oldConfParam, final Configuration newConf,
           final RMContext rmContext) throws IOException {
-    // ensure that the oldConf is deep copied
-    Configuration oldConf = new Configuration(oldConfParam);
-    QueueMetrics.setConfigurationValidation(oldConf, true);
-    QueueMetrics.setConfigurationValidation(newConf, true);
+    ClusterFacts baseline = baselineFacts(oldConfParam, rmContext);
+    throwIfInvalid(new CSConfigValidator().validate(
+        ConfigSnapshot.of(newConf), baseline));
+    return true;
+  }
 
-    CapacityScheduler liveScheduler = (CapacityScheduler) rmContext.getScheduler();
-    CapacityScheduler newCs = new CapacityScheduler();
-    try {
-      //TODO: extract all the validation steps and replace reinitialize with
-      //the specific validation steps
-      newCs.setConf(oldConf);
-      newCs.setRMContext(rmContext);
-      newCs.init(oldConf);
-      newCs.addNodes(liveScheduler.getAllNodes());
-      newCs.reinitialize(newConf, rmContext, true);
-      return true;
-    } finally {
-      newCs.stop();
+  /**
+   * Throws the exception a refresh fails with for the first ERROR of a
+   * validation result, the way the scheduler-conf validate endpoint has
+   * always reported failures. The failure a rule caught is the cause, as it
+   * is the cause of the refresh failure.
+   *
+   * @param result a validation result
+   * @throws IOException {@code Failed to re-init queues : <cause>} for a
+   *         failure of the queue refresh
+   * @throws RuntimeException the failure of an invalid scheduler allocation,
+   *         which is validated before the queues are refreshed
+   */
+  @InterfaceAudience.Private
+  public static void throwIfInvalid(ValidationResult result)
+      throws IOException {
+    ValidationIssue error = null;
+    for (ValidationIssue issue : result.getIssues()) {
+      if (issue.isError()) {
+        error = issue;
+        break;
+      }
     }
+    if (error == null) {
+      return;
+    }
+    String ruleId = error.getRuleId();
+    RuntimeException failure = error.getFailure();
+    if (ruleId.equals(AllocationRule.INVALID_MEMORY_ALLOCATION)
+        || ruleId.equals(AllocationRule.INVALID_VCORES_ALLOCATION)) {
+      throw failure != null ? failure
+          : new YarnRuntimeException(error.getMessage());
+    }
+    String cause = error.getMessage();
+    if (ruleId.equals(PlacementRulesRule.INVALID_MAPPING_RULE_TARGET)) {
+      // The placement rule wraps the YarnException of the rule
+      cause = "org.apache.hadoop.yarn.exceptions.YarnException: " + cause;
+    }
+    throw new IOException("Failed to re-init queues : " + cause,
+        failure != null ? failure : new IOException(error.getMessage()));
+  }
+
+  /**
+   * The queues as a scheduler built from a configuration has them: no
+   * dynamic queues, no applications, states as configured.
+   */
+  private static ClusterFacts baselineFacts(Configuration conf,
+      RMContext rmContext) {
+    ValidationContext baseline = new ValidationContext(
+        ConfigSnapshot.of(conf), ClusterFacts.empty());
+    ClusterFacts.Builder facts = new ClusterFacts.Builder();
+    Resource cluster = null;
+    if (rmContext != null
+        && rmContext.getScheduler() instanceof CapacityScheduler) {
+      cluster = rmContext.getScheduler().getClusterResource();
+    }
+    if (cluster == null) {
+      cluster = Resources.none();
+    }
+    facts.clusterResource(cluster);
+    // Like a refresh, the scheduler skips the hierarchy checks on a standby
+    // RM with a mutable configuration
+    facts.hierarchyChecksSkipped(ClusterFacts.isHierarchyChecksSkipped(
+        rmContext != null
+            && rmContext.getScheduler() instanceof CapacityScheduler
+            && ((CapacityScheduler) rmContext.getScheduler())
+                .isConfigurationMutable(), rmContext));
+    try {
+      facts.resourceCalculator(
+          baseline.getConfiguration().getResourceCalculator());
+    } catch (RuntimeException e) {
+      LOG.debug("Using the default resource calculator", e);
+    }
+    facts.clusterNodeLabels(rmContext, cluster);
+    for (ResolvedQueueConfig queue : baseline.getTree().getQueues()) {
+      Resolved<QueueState> state = queue.get(QueueProperties.STATE);
+      Resolved<Resource> maximumAllocation =
+          queue.get(QueueProperties.MAXIMUM_ALLOCATION);
+      facts.queue(new ClusterFacts.QueueFacts(
+          queue.getQueuePath().getFullPath(), baseline.getQueueKind(queue),
+          state == null || state.isFailed() ? QueueState.RUNNING
+              : state.getValue(), false, queue.getKind() == Kind.RESERVATION,
+          maximumAllocation == null || maximumAllocation.isFailed()
+              ? null : maximumAllocation.getValue()));
+    }
+    return facts.build();
   }
 
   public static Set<String> validatePlacementRules(
           Collection<String> placementRuleStrs) throws IOException {
-    Set<String> distinguishRuleSet = new LinkedHashSet<>();
     // fail the case if we get duplicate placementRule add in
-    for (String pls : placementRuleStrs) {
-      if (!distinguishRuleSet.add(pls)) {
-        throw new IOException("Invalid PlacementRule inputs which "
-                + "contains duplicate rule strings");
-      }
+    String error =
+            PlacementRuleChecks.checkDuplicatePlacementRules(placementRuleStrs);
+    if (error != null) {
+      throw new IOException(error);
     }
-    return distinguishRuleSet;
+    return new LinkedHashSet<>(placementRuleStrs);
   }
 
   public static void validateMemoryAllocation(Configuration conf) {
@@ -85,14 +183,9 @@ public final class CapacitySchedulerConfigValidator {
             YarnConfiguration.RM_SCHEDULER_MAXIMUM_ALLOCATION_MB,
             YarnConfiguration.DEFAULT_RM_SCHEDULER_MAXIMUM_ALLOCATION_MB);
 
-    if (minMem <= 0 || minMem > maxMem) {
-      throw new YarnRuntimeException("Invalid resource scheduler memory"
-              + " allocation configuration"
-              + ", " + YarnConfiguration.RM_SCHEDULER_MINIMUM_ALLOCATION_MB
-              + "=" + minMem
-              + ", " + YarnConfiguration.RM_SCHEDULER_MAXIMUM_ALLOCATION_MB
-              + "=" + maxMem + ", min and max should be greater than 0"
-              + ", max should be no smaller than min.");
+    String error = QueueAllocationChecks.checkMemoryAllocation(minMem, maxMem);
+    if (error != null) {
+      throw new YarnRuntimeException(error);
     }
   }
   public static void validateVCores(Configuration conf) {
@@ -103,14 +196,10 @@ public final class CapacitySchedulerConfigValidator {
             YarnConfiguration.RM_SCHEDULER_MAXIMUM_ALLOCATION_VCORES,
             YarnConfiguration.DEFAULT_RM_SCHEDULER_MAXIMUM_ALLOCATION_VCORES);
 
-    if (minVcores <= 0 || minVcores > maxVcores) {
-      throw new YarnRuntimeException("Invalid resource scheduler vcores"
-              + " allocation configuration"
-              + ", " + YarnConfiguration.RM_SCHEDULER_MINIMUM_ALLOCATION_VCORES
-              + "=" + minVcores
-              + ", " + YarnConfiguration.RM_SCHEDULER_MAXIMUM_ALLOCATION_VCORES
-              + "=" + maxVcores + ", min and max should be greater than 0"
-              + ", max should be no smaller than min.");
+    String error =
+            QueueAllocationChecks.checkVcoresAllocation(minVcores, maxVcores);
+    if (error != null) {
+      throw new YarnRuntimeException(error);
     }
   }
 
@@ -138,92 +227,68 @@ public final class CapacitySchedulerConfigValidator {
       final String queuePath = oldQueue.getQueuePath();
       final String configPrefix = QueuePrefixes.getQueuePrefix(
           oldQueue.getQueuePathObject());
-      final QueueState newQueueState = createQueueState(newConf.get(configPrefix + "state"),
-          queuePath);
+      final QueueState newQueueState = QueueHierarchyTransitionChecks.parseConfiguredState(
+          newConf.get(configPrefix + "state"), queuePath);
       final CSQueue newQueue = newQueues.get(queuePath);
+      final QueueSnapshot oldSnapshot = toSnapshot(oldQueue);
 
       if (null == newQueue) {
         // old queue doesn't exist in the new XML
+        String removalError = QueueHierarchyTransitionChecks.checkQueueRemoval(
+            oldSnapshot, newQueueState);
+        if (removalError != null) {
+          throw new IOException(removalError);
+        }
         if (isEitherQueueStopped(oldQueue.getState(), newQueueState)) {
           LOG.info("Deleting Queue {}, as it is not present in the modified capacity " +
               "configuration xml", queuePath);
-        } else {
-          if (!isDynamicQueue(oldQueue)) {
-            throw new IOException(oldQueue.getQueuePath() + " cannot be"
-                + " deleted from the capacity scheduler configuration, as the"
-                + " queue is not yet in stopped state. Current State : "
-                + oldQueue.getState());
-          }
         }
       } else {
-        validateSameQueuePath(oldQueue, newQueue);
-        validateParentQueueConversion(oldQueue, newQueue);
-        validateLeafQueueConversion(oldQueue, newQueue);
+        QueueSnapshot newSnapshot = toSnapshot(newQueue);
+        validateSameQueuePath(oldSnapshot, newSnapshot);
+        validateParentQueueConversion(oldSnapshot, newSnapshot);
+        validateLeafQueueConversion(oldSnapshot, newSnapshot);
       }
     }
   }
 
-  private static void validateSameQueuePath(CSQueue oldQueue, CSQueue newQueue) throws IOException {
-    if (!oldQueue.getQueuePath().equals(newQueue.getQueuePath())) {
+  private static void validateSameQueuePath(QueueSnapshot oldQueue, QueueSnapshot newQueue)
+      throws IOException {
+    String error = QueueHierarchyTransitionChecks.checkSameQueuePath(oldQueue, newQueue);
+    if (error != null) {
       // Queues cannot be moved from one hierarchy to another
-      throw new IOException(
-          oldQueue.getQueuePath() + " is moved from:" + oldQueue.getQueuePath() + " to:"
-              + newQueue.getQueuePath()
-              + " after refresh, which is not allowed.");
+      throw new IOException(error);
     }
   }
 
-  private static void validateParentQueueConversion(CSQueue oldQueue,
-                                                    CSQueue newQueue) throws IOException {
-    if (oldQueue instanceof AbstractParentQueue) {
-      if (!(oldQueue instanceof ManagedParentQueue) && newQueue instanceof ManagedParentQueue) {
-        throw new IOException(
-            "Can not convert parent queue: " + oldQueue.getQueuePath()
-                + " to auto create enabled parent queue since "
-                + "it could have other pre-configured queues which is not "
-                + "supported");
-      }
+  private static void validateParentQueueConversion(QueueSnapshot oldQueue,
+                                                    QueueSnapshot newQueue) throws IOException {
+    String error = QueueHierarchyTransitionChecks.checkParentQueueConversion(oldQueue, newQueue);
+    if (error != null) {
+      throw new IOException(error);
+    }
 
-      if (oldQueue instanceof ManagedParentQueue
-          && !(newQueue instanceof ManagedParentQueue)) {
-        throw new IOException(
-            "Cannot convert auto create enabled parent queue: "
-                + oldQueue.getQueuePath() + " to leaf queue. Please check "
-                + " parent queue's configuration "
-                + CapacitySchedulerConfiguration.AUTO_CREATE_CHILD_QUEUE_ENABLED
-                + " is set to true");
-      }
-
-      if (newQueue instanceof AbstractLeafQueue) {
-        LOG.info("Converting the parent queue: {} to leaf queue.", oldQueue.getQueuePath());
-      }
+    if (oldQueue.getKind().isParent()
+        && newQueue.getKind() == QueueKind.LEAF) {
+      LOG.info("Converting the parent queue: {} to leaf queue.", oldQueue.getQueuePath());
     }
   }
 
-  private static void validateLeafQueueConversion(CSQueue oldQueue,
-                                                  CSQueue newQueue) throws IOException {
-    if (oldQueue instanceof AbstractLeafQueue && newQueue instanceof AbstractParentQueue) {
-      if (isEitherQueueStopped(oldQueue.getState(), newQueue.getState())) {
-        LOG.info("Converting the leaf queue: {} to parent queue.", oldQueue.getQueuePath());
-      } else {
-        throw new IOException(
-            "Can not convert the leaf queue: " + oldQueue.getQueuePath()
-                + " to parent queue since "
-                + "it is not yet in stopped state. Current State : "
-                + oldQueue.getState());
-      }
+  private static void validateLeafQueueConversion(QueueSnapshot oldQueue,
+                                                  QueueSnapshot newQueue) throws IOException {
+    String error = QueueHierarchyTransitionChecks.checkLeafQueueConversion(oldQueue, newQueue);
+    if (error != null) {
+      throw new IOException(error);
+    }
+
+    if (QueueHierarchyTransitionChecks.isLeafToParentConversion(oldQueue, newQueue)) {
+      LOG.info("Converting the leaf queue: {} to parent queue.", oldQueue.getQueuePath());
     }
   }
 
-  private static QueueState createQueueState(String state, String queuePath) {
-    if (state != null) {
-      try {
-        return QueueState.valueOf(state);
-      } catch (Exception ex) {
-        LOG.warn("Not a valid queue state for queue: {}, state: {}", queuePath, state);
-      }
-    }
-    return null;
+  private static QueueSnapshot toSnapshot(CSQueue queue) {
+    return new QueueSnapshot(queue.getQueuePath(), QueueKind.of(queue), queue.getState(),
+        isDynamicQueue(queue));
   }
 
   private static boolean isDynamicQueue(CSQueue csQueue) {
@@ -231,6 +296,6 @@ public final class CapacitySchedulerConfigValidator {
   }
 
   private static boolean isEitherQueueStopped(QueueState a, QueueState b) {
-    return a == QueueState.STOPPED || b == QueueState.STOPPED;
+    return QueueHierarchyTransitionChecks.isEitherQueueStopped(a, b);
   }
 }
