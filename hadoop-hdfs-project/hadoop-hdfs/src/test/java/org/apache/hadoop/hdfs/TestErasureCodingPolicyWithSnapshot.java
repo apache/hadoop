@@ -340,6 +340,7 @@ public class TestErasureCodingPolicyWithSnapshot {
    * the snapshot is deleted.
    */
   @Test
+  @Timeout(value = 300)
   public void testDeleteRenamedErasureCodedFileInSnapshot() throws Exception {
     final Path ecDir = new Path("/ecdir");
     final Path trashDir = new Path("/trash");
@@ -463,11 +464,100 @@ public class TestErasureCodingPolicyWithSnapshot {
   }
 
   /**
+   * HDFS-17604. An erasure coded file renamed from one snapshottable
+   * directory into another becomes a {@code DstReference} in the created
+   * list of the destination's snapshot diff. Deleting it, and later both
+   * snapshots, must not fail and must remove the blocks.
+   */
+  @Test
+  @Timeout(value = 300)
+  public void testDeleteErasureCodedFileRenamedAcrossSnapshottableDirs()
+      throws Exception {
+    final Path srcDir = new Path("/src");
+    final Path dstDir = new Path("/dst");
+    final Path ecFile = new Path(srcDir, "ecfile");
+    final Path movedFile = new Path(dstDir, "ecfile");
+    fs.mkdirs(srcDir);
+    fs.mkdirs(dstDir);
+    fs.setErasureCodingPolicy(srcDir, ecPolicy.getName());
+    fs.setErasureCodingPolicy(dstDir, ecPolicy.getName());
+    fs.allowSnapshot(srcDir);
+    fs.allowSnapshot(dstDir);
+    DFSTestUtil.createFile(fs, ecFile, stripedFileLength(), (short) 1, 0xFEED);
+    final String contents = DFSTestUtil.readFile(fs, ecFile);
+    final Path srcSnap = fs.createSnapshot(srcDir, "s1");
+    final Path dstSnap = fs.createSnapshot(dstDir, "d1");
+
+    assertTrue(fs.rename(ecFile, movedFile));
+    assertTrue(fs.delete(movedFile, false));
+    assertEquals(contents,
+        DFSTestUtil.readFile(fs, new Path(srcSnap, ecFile.getName())));
+    assertBlocksTotal(1, "The snapshotted block group must be retained");
+
+    // Replay the edit log before deleting the snapshots.
+    cluster.restartNameNode(true);
+    fs = cluster.getFileSystem();
+    assertEquals(contents,
+        DFSTestUtil.readFile(fs, new Path(srcSnap, ecFile.getName())));
+
+    fs.deleteSnapshot(dstDir, dstSnap.getName());
+    fs.deleteSnapshot(srcDir, srcSnap.getName());
+    assertBlocksTotal(0,
+        "Blocks must be removed once the last snapshot is deleted");
+  }
+
+  /**
+   * HDFS-17604. Same sequence as the stack trace in the JIRA: an erasure
+   * coded file is renamed into another directory of the same snapshot, that
+   * directory is moved out of the snapshottable directory (for example to
+   * Trash) and then deleted. The delete goes through
+   * {@code DstReference#destroyAndCollectBlocks},
+   * {@code DirectoryWithSnapshotFeature#destroyDstSubtree} and
+   * {@code ChildrenDiff#destroyCreatedList}.
+   */
+  @Test
+  @Timeout(value = 300)
+  public void testDeleteMovedDirectoryWithRenamedErasureCodedFile()
+      throws Exception {
+    final Path ecDir = new Path("/ecdir");
+    final Path dirA = new Path(ecDir, "a");
+    final Path dirB = new Path(ecDir, "b");
+    final Path trashDir = new Path("/trash");
+    final Path ecFile = new Path(dirA, "ecfile");
+    final Path movedDir = new Path(trashDir, "b");
+    fs.mkdirs(dirA);
+    fs.mkdirs(dirB);
+    fs.mkdirs(trashDir);
+    fs.setErasureCodingPolicy(ecDir, ecPolicy.getName());
+    fs.allowSnapshot(ecDir);
+    DFSTestUtil.createFile(fs, ecFile, stripedFileLength(), (short) 1, 0xFEED);
+    final String contents = DFSTestUtil.readFile(fs, ecFile);
+    final Path snap1 = fs.createSnapshot(ecDir, "snap1");
+    final Path snapFile = new Path(snap1, "a/ecfile");
+
+    assertTrue(fs.rename(ecFile, new Path(dirB, "ecfile")));
+    assertTrue(fs.rename(dirB, movedDir));
+    assertTrue(fs.delete(movedDir, true));
+    assertEquals(contents, DFSTestUtil.readFile(fs, snapFile));
+    assertBlocksTotal(1, "The snapshotted block group must be retained");
+
+    // Replay the edit log before deleting the snapshot.
+    cluster.restartNameNode(true);
+    fs = cluster.getFileSystem();
+    assertEquals(contents, DFSTestUtil.readFile(fs, snapFile));
+
+    fs.deleteSnapshot(ecDir, snap1.getName());
+    assertBlocksTotal(0,
+        "Blocks must be removed once the last snapshot is deleted");
+  }
+
+  /**
    * HDFS-17604. The standby NameNode must apply the delete of a renamed
    * erasure coded file in a snapshot while tailing the edit log, and must
    * be able to become active afterwards.
    */
   @Test
+  @Timeout(value = 300)
   public void testStandbyTailsDeleteOfRenamedErasureCodedFileInSnapshot()
       throws Exception {
     shutdownCluster();
