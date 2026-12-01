@@ -156,7 +156,7 @@ class ErasureCodingWork extends BlockReconstructionWork {
         numberReplicas.liveEnteringMaintenanceReplicas() > 0) &&
         hasAllInternalBlocks()) {
       List<Integer> leavingServiceSources = findLeavingServiceSources();
-      // decommissioningSources.size() should be >= targets.length
+      // Each eligible leaving-service source uses at most one target.
       final int num = Math.min(leavingServiceSources.size(), targets.length);
       if (num == 0) {
         flag = false;

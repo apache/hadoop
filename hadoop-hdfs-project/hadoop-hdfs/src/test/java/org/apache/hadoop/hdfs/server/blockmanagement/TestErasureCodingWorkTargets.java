@@ -17,15 +17,19 @@
  */
 package org.apache.hadoop.hdfs.server.blockmanagement;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 import org.apache.hadoop.hdfs.DFSTestUtil;
+import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
 import org.apache.hadoop.hdfs.protocol.SystemErasureCodingPolicies;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatanodeDescriptor.BlockTargetPair;
+import org.apache.hadoop.hdfs.server.namenode.FSNamesystem;
+import org.apache.hadoop.net.NetworkTopology;
 import org.junit.jupiter.api.Test;
 
 import static org.apache.hadoop.hdfs.server.blockmanagement.NumberReplicas.StoredReplicaState.DECOMMISSIONING;
@@ -43,6 +47,7 @@ public class TestErasureCodingWorkTargets {
         SystemErasureCodingPolicies.RS_6_3_POLICY_ID);
     BlockInfoStriped block = new BlockInfoStriped(new Block(
         Long.MIN_VALUE + 16, (long) policy.getCellSize() * 6, 1), policy);
+    block.setBlockCollectionId(1);
     DatanodeDescriptor[] sources = new DatanodeDescriptor[9];
     byte[] indices = new byte[sources.length];
     List<DatanodeStorageInfo> storages = new ArrayList<>();
@@ -51,6 +56,7 @@ public class TestErasureCodingWorkTargets {
           "source-" + i, "10.0.0." + (i + 1), "/rack1", "source-" + i);
       sources[i] = storage.getDatanodeDescriptor();
       indices[i] = (byte) i;
+      storage.addBlock(block, new Block(block.getBlockId() + i, 0, 1));
       storages.add(storage);
     }
     if (leavingSource) {
@@ -95,4 +101,36 @@ public class TestErasureCodingWorkTargets {
       assertNull(source.getECReplicatedCommand(10));
     }
   }
+
+  private BlockManager newBlockManager(ErasureCodingWork work)
+      throws IOException {
+    BlockManager manager = new BlockManager(mock(FSNamesystem.class), false,
+        new HdfsConfiguration());
+    NetworkTopology topology = manager.getDatanodeManager().getNetworkTopology();
+    for (DatanodeDescriptor source : work.getSrcNodes()) {
+      topology.add(source);
+    }
+    for (DatanodeStorageInfo target : work.getTargets()) {
+      topology.add(target.getDatanodeDescriptor());
+    }
+    return manager;
+  }
+
+  @Test
+  public void testBlockManagerCountsOnlyAssignedTargets() throws IOException {
+    ErasureCodingWork work = newWork(true);
+    DatanodeStorageInfo[] chosen = work.getTargets().clone();
+    BlockManager manager = newBlockManager(work);
+    assertEquals(8, manager.countNodes(work.getBlock()).liveReplicas());
+
+    assertTrue(manager.validateReconstructionWork(work));
+
+    assertEquals(Arrays.asList(chosen[0]),
+        manager.pendingReconstruction.getTargets(work.getBlock()));
+    assertEquals(1, manager.pendingReconstruction.getNumReplicas(work.getBlock()));
+    assertEquals(1, chosen[0].getDatanodeDescriptor().getBlocksScheduled());
+    assertEquals(0, chosen[1].getDatanodeDescriptor().getBlocksScheduled());
+    assertEquals(0, chosen[2].getDatanodeDescriptor().getBlocksScheduled());
+  }
+
 }
