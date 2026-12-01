@@ -1004,6 +1004,49 @@ public class TestFsDatasetImpl {
     }
   }
 
+  /**
+   * When createTemporary() stops the writer of an existing temporary replica,
+   * the writer may remove the replica on exit (BlockReceiver#cleanupBlock()
+   * calls unfinalizeBlock() for a replication), so createTemporary() must
+   * handle the replica being gone and create the new one.
+   */
+  @Test
+  @Timeout(value = 60)
+  public void testCreateTemporaryWhenStoppedWriterRemovesReplica()
+      throws Exception {
+    final String bpid = BLOCK_POOL_IDS[0];
+    final ExtendedBlock eb = new ExtendedBlock(bpid, 1000, 0, 1001);
+    final CountDownLatch writerStarted = new CountDownLatch(1);
+    // Simulate a replication writer which cleans up its temporary replica
+    // when it is interrupted.
+    final Thread writer = new Thread(() -> {
+      writerStarted.countDown();
+      try {
+        Thread.sleep(Long.MAX_VALUE);
+      } catch (InterruptedException e) {
+        try {
+          dataset.unfinalizeBlock(eb);
+        } catch (IOException ioe) {
+          throw new RuntimeException(ioe);
+        }
+      }
+    });
+    try (ReplicaHandler tmp = dataset.createTemporary(StorageType.DEFAULT,
+        null, eb, false)) {
+      tmp.getReplica().setWriter(writer);
+    }
+    writer.start();
+    writerStarted.await();
+    final ExtendedBlock newBlock = new ExtendedBlock(bpid, 1000, 0, 1002);
+    try (ReplicaHandler handler = dataset.createTemporary(StorageType.DEFAULT,
+        null, newBlock, false)) {
+      assertFalse(writer.isAlive());
+      assertEquals(1002, handler.getReplica().getGenerationStamp());
+      assertEquals(1002, dataset.getReplicaInfo(bpid, eb.getBlockId())
+          .getGenerationStamp());
+    }
+  }
+
   @Test
   @Timeout(value = 60)
   public void testRemoveVolumeBeingWritten() throws Exception {

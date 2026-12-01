@@ -1916,6 +1916,13 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
     do {
       final String bpid = b.getBlockPoolId();
       final ReplicaInfo foundReplicaInfo = volumeMap.get(bpid, b.getBlockId());
+      if (foundReplicaInfo == null) {
+        // No replica exists, or the one found earlier has been removed (e.g.
+        // its writer called unfinalizeBlock() when it was stopped), so there
+        // is nothing to invalidate.
+        lastFoundReplicaInfo = null;
+        break;
+      }
       if (foundReplicaInfo == lastFoundReplicaInfo) {
         break;
       }
