@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.InvalidMarkException;
+import java.util.Objects;
 
 /**
  * The input stream class is used for buffered files.
@@ -47,6 +48,24 @@ public class ByteBufferInputStream extends InputStream {
       return -1;
     }
     return this.byteBuffer.get() & 0xFF;
+  }
+
+  @Override
+  public int read(byte[] b, int off, int len) throws IOException {
+    if (null == this.byteBuffer) {
+      throw new IOException("this byte buffer for InputStream is null");
+    }
+    Objects.checkFromIndexSize(off, len, b.length);
+    if (len == 0) {
+      return 0;
+    }
+    int remaining = this.byteBuffer.remaining();
+    if (remaining == 0) {
+      return -1;
+    }
+    int bytesToRead = Math.min(len, remaining);
+    this.byteBuffer.get(b, off, bytesToRead);
+    return bytesToRead;
   }
 
   @Override
