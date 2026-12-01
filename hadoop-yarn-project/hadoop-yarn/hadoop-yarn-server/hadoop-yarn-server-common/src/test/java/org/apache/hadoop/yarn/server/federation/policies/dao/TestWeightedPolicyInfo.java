@@ -23,10 +23,13 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import org.apache.hadoop.yarn.server.federation.policies.exceptions
+    .FederationPolicyInitializationException;
 import org.apache.hadoop.yarn.server.federation.store.records.SubClusterIdInfo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Unit tests for {@link WeightedPolicyInfo} JSON (de)serialization, covering
@@ -110,5 +113,21 @@ public class TestWeightedPolicyInfo {
     assertEquals(0.7f, routerWeights.get(new SubClusterIdInfo("SC-1")), 1e-6);
     assertEquals(1.0f, info.getHeadroomAlpha(), 1e-6);
     assertNotNull(info);
+  }
+
+  @Test
+  public void testFromByteBufferRejectsNonNumericWeight() {
+    // A corrupt weight value in a 3.4-style quoted payload must surface as the
+    // documented FederationPolicyInitializationException, not as a raw
+    // NumberFormatException.
+    assertThrows(FederationPolicyInitializationException.class, () -> parse(
+        "{\"routerPolicyWeights\":{\"entry\":["
+            + "{\"key\":{\"id\":\"SC-1\"},\"value\":\"abc\"}]},"
+            + "\"headroomAlpha\":\"1.0\"}"));
+    // The same contract holds for the native notation, where a corrupt weight
+    // already failed through Jackson's own InvalidFormatException path.
+    assertThrows(FederationPolicyInitializationException.class, () -> parse(
+        "{\"routerPolicyWeights\":{\"SC-1\":\"abc\"},"
+            + "\"headroomAlpha\":1.0}"));
   }
 }

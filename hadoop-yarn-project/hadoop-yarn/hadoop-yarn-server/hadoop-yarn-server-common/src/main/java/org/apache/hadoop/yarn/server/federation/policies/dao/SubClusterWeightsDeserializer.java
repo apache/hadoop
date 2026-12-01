@@ -144,7 +144,17 @@ public class SubClusterWeightsDeserializer
       return p.getFloatValue();
     }
     if (token == JsonToken.VALUE_STRING) {
-      return Float.parseFloat(p.getText().trim());
+      String text = p.getText().trim();
+      try {
+        return Float.parseFloat(text);
+      } catch (NumberFormatException e) {
+        // Surface the failure through Jackson so that
+        // WeightedPolicyInfo.fromByteBuffer wraps it in its documented
+        // FederationPolicyInitializationException instead of letting a raw
+        // NumberFormatException escape.
+        throw ctxt.weirdStringException(text, Float.class,
+            "federation policy weight");
+      }
     }
     return (Float) ctxt.handleUnexpectedToken(Float.class, p);
   }
