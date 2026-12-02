@@ -37,8 +37,12 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 
 /** Tests that pending reconstruction receives only targets assigned a copy. */
 public class TestErasureCodingWorkTargets {
@@ -133,4 +137,63 @@ public class TestErasureCodingWorkTargets {
     assertEquals(0, chosen[2].getDatanodeDescriptor().getBlocksScheduled());
   }
 
+  @Test
+  public void testRackRepairKeepsOnlyOneTargetAndTask() throws IOException {
+    ErasureCodingWork work = newWork(false);
+    DatanodeDescriptor[] sources = work.getSrcNodes();
+    for (int i = 0; i < sources.length; i++) {
+      sources[i].setNetworkLocation(i < 4 ? "/rack1"
+          : i < 7 ? "/rack2" : "/rack3");
+    }
+    DatanodeStorageInfo[] chosen = work.getTargets().clone();
+    for (DatanodeStorageInfo target : chosen) {
+      target.getDatanodeDescriptor().setNetworkLocation("/rack4");
+    }
+    work.setNotEnoughRack();
+    BlockManager manager = newBlockManager(work);
+
+    assertTrue(manager.validateReconstructionWork(work));
+
+    assertArrayEquals(new DatanodeStorageInfo[]{chosen[0]}, work.getTargets());
+    int tasksQueued = 0;
+    for (DatanodeDescriptor source : sources) {
+      List<BlockTargetPair> tasks = source.getECReplicatedCommand(10);
+      if (tasks != null) {
+        for (BlockTargetPair task : tasks) {
+          tasksQueued++;
+          assertArrayEquals(work.getTargets(), task.targets);
+        }
+      }
+      assertEquals(0, source.getNumberOfBlocksToBeErasureCoded());
+    }
+    assertEquals(1, tasksQueued);
+    assertEquals(Arrays.asList(chosen[0]),
+        manager.pendingReconstruction.getTargets(work.getBlock()));
+    assertEquals(1, manager.pendingReconstruction.getNumReplicas(work.getBlock()));
+    assertEquals(1, chosen[0].getDatanodeDescriptor().getBlocksScheduled());
+    assertEquals(0, chosen[1].getDatanodeDescriptor().getBlocksScheduled());
+    assertEquals(0, chosen[2].getDatanodeDescriptor().getBlocksScheduled());
+  }
+
+  @Test
+  public void testRejectsSuccessWithoutAssignedTargets() throws IOException {
+    for (boolean nullTargets : new boolean[]{false, true}) {
+      ErasureCodingWork work = spy(newWork(true));
+      DatanodeStorageInfo[] chosen = work.getTargets().clone();
+      BlockManager manager = newBlockManager(work);
+      doAnswer(inv -> {
+        work.setTargets(nullTargets ? null : new DatanodeStorageInfo[0]);
+        return true;
+      }).when(work).addTaskToDatanode(any(NumberReplicas.class));
+
+      assertThrows(IllegalStateException.class,
+          () -> manager.validateReconstructionWork(work));
+
+      assertEquals(0,
+          manager.pendingReconstruction.getNumReplicas(work.getBlock()));
+      for (DatanodeStorageInfo target : chosen) {
+        assertEquals(0, target.getDatanodeDescriptor().getBlocksScheduled());
+      }
+    }
+  }
 }
