@@ -326,6 +326,7 @@ public final class FileSystemConfigurations {
    * Disabled by default to preserve existing behavior.
    */
   public static final boolean DEFAULT_FS_AZURE_RBAC_ONLY_MODE = false;
+  public static final String DEFAULT_SESSION_AUTHENTICATION_TYPE = "HMAC";
 
   private FileSystemConfigurations() {}
 }
