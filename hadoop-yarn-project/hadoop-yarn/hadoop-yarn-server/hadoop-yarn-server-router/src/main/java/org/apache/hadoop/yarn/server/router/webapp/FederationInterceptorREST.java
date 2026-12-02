@@ -233,6 +233,15 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
   private LRUCacheHashMap<RouterAppInfoCacheKey, AppsInfo> appInfosCaches;
 
   /**
+   * Set to true by {@link #shutdown()} while holding the {@link #interceptors}
+   * creation lock, before the per-subcluster interceptors are closed. Checked
+   * by {@link #getOrCreateInterceptorForSubCluster(SubClusterId, String)} under
+   * the same lock so no interceptor (and therefore no Jersey client) can be
+   * created after shutdown has started.
+   */
+  private volatile boolean isShutdown = false;
+
+  /**
    * Thread pool used for asynchronous operations.
    */
   private ExecutorService threadpool;
@@ -369,6 +378,17 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
     // ConcurrentHashMap, so shutdown() can iterate it safely while
     // creation is in progress.
     synchronized (interceptors) {
+      // Refuse to create new interceptors once shutdown() has started, so no
+      // client can be created after the per-subcluster clients are closed.
+      // The check is inside the synchronized block: a thread that completed
+      // creation before shutdown() took the lock has its interceptor in the
+      // map and gets it closed by shutdown(); a thread arriving later fails
+      // fast here instead of leaking a client.
+      if (isShutdown) {
+        throw new IllegalStateException(
+            "FederationInterceptorREST has been shut down; cannot create "
+                + "interceptor for subcluster " + subClusterId);
+      }
       DefaultRequestInterceptorREST interceptor = getInterceptorForSubCluster(subClusterId);
       if (interceptor == null) {
         interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
@@ -3362,7 +3382,16 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
       }
     }
     if (interceptors != null) {
-      interceptors.values().forEach(DefaultRequestInterceptorREST::shutdown);
+      // Take the creation lock and set the shutdown flag under it before
+      // closing the clients. Any in-flight getOrCreateInterceptorForSubCluster
+      // call either finishes its creation before this lock is taken (its
+      // interceptor is then in the map and is closed below) or blocks and
+      // then fails fast on the flag instead of creating an interceptor whose
+      // client would never be closed.
+      synchronized (interceptors) {
+        isShutdown = true;
+        interceptors.values().forEach(DefaultRequestInterceptorREST::shutdown);
+      }
     }
   }
 
