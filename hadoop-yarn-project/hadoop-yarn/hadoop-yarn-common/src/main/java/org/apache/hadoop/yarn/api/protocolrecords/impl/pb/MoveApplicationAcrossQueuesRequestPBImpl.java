@@ -72,7 +72,7 @@ public class MoveApplicationAcrossQueuesRequestPBImpl extends MoveApplicationAcr
   @Override
   public void setApplicationId(ApplicationId appId) {
     maybeInitBuilder();
-    if (applicationId == null) {
+    if (appId == null) {
       builder.clearApplicationId();
     }
     applicationId = appId;
