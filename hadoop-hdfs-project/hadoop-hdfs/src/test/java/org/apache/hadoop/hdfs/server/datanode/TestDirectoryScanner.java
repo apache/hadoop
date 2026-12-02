@@ -169,6 +169,9 @@ public class TestDirectoryScanner {
     final long slowScanMs = 1500L;
     final int expectedScans = 3;
     Configuration conf = getConfiguration();
+    // Disable the DataNode's own DirectoryScanner, otherwise its scans would
+    // also go through the fault injector below and be recorded in scans.
+    conf.setLong(DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_INTERVAL_KEY, -1);
     cluster = new MiniDFSCluster.Builder(conf).numDataNodes(1).build();
     DataNodeFaultInjector oldInjector = DataNodeFaultInjector.get();
     try {
