@@ -286,11 +286,9 @@ public final class AbfsHttpConstants {
   public static final String XML_TAG_HAS_LEGAL_HOLD = "HasLegalHold";
   public static final String XML_TAG_DELETED_TIME = "DeletedTime";
   public static final String XML_TAG_REMAINING_RETENTION_DAYS = "RemainingRetentionDays";
-  public static final String XML_TAG_CREATE_SESSION_RESULT = "CreateSessionResult";
   public static final String XML_TAG_ID = "Id";
   public static final String XML_TAG_EXPIRATION = "Expiration";
   public static final String XML_TAG_AUTHENTICATION_TYPE = "AuthenticationType";
-  public static final String XML_TAG_CREDENTIALS = "Credentials";
   public static final String XML_TAG_SESSION_TOKEN = "SessionToken";
   public static final String XML_TAG_SESSION_KEY = "SessionKey";
 
