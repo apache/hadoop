@@ -24,7 +24,6 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 import org.apache.hadoop.hdfs.protocol.DatanodeID;
-import org.apache.hadoop.thirdparty.com.google.common.collect.ImmutableSet;
 import org.apache.hadoop.thirdparty.com.google.common.util.concurrent.Uninterruptibles;
 import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.conf.Configuration;
@@ -101,27 +100,22 @@ public class TestNameNodeMXBean {
       LoggerFactory.getLogger(TestNameNodeMXBean.class);
 
   /**
-   * Used to assert equality between doubles
-   */
-  private static final double DELTA = 0.000001;
-
-  /**
    * Fields of the "LiveNodes" JSON whose values depend on the time of the call
    * or on the latest heartbeat / block report, so they can legitimately differ
    * between the JMX read and the direct FSNamesystem call that follows it.
    */
-  private static final Set<String> LIVE_NODES_VOLATILE_FIELDS = ImmutableSet.of(
+  private static final Set<String> LIVE_NODES_VOLATILE_FIELDS = Set.of(
       "lastContact", "lastBlockReport", "capacity", "usedSpace", "used",
       "nonDfsUsedSpace", "remaining", "blockPoolUsed", "blockPoolUsedPercent",
       "blockPoolUsedPercentStdDev");
 
   /** Time-dependent fields of the "DeadNodes" JSON. */
   private static final Set<String> DEAD_NODES_VOLATILE_FIELDS =
-      ImmutableSet.of("lastContact");
+      Set.of("lastContact");
 
   /** Time-dependent fields of the "DecomNodes" JSON. */
   private static final Set<String> DECOM_NODES_VOLATILE_FIELDS =
-      ImmutableSet.of("decommissionDuration");
+      Set.of("decommissionDuration");
 
   @SuppressWarnings("checkstyle:VisibilityModifier")
   @TempDir
@@ -197,13 +191,16 @@ public class TestNameNodeMXBean {
       // get attribute "safemode"
       String safemode = (String) mbs.getAttribute(mxbeanName, "Safemode");
       assertEquals(fsn.getSafemode(), safemode);
-      // get attribute nondfs
+      // get attribute nondfs. It is derived from the DataNode heartbeats, so
+      // it can change between the JMX read and a direct FSNamesystem call;
+      // only check that the value is sane.
       Long nondfs = (Long) (mbs.getAttribute(mxbeanName, "NonDfsUsedSpace"));
-      assertEquals(fsn.getNonDfsUsedSpace(), nondfs.longValue());
-      // get attribute percentremaining
+      assertTrue(nondfs >= 0, "NonDfsUsedSpace should be >= 0, was " + nondfs);
+      // get attribute percentremaining. Heartbeat-derived as well.
       Float percentremaining = (Float) (mbs.getAttribute(mxbeanName,
           "PercentRemaining"));
-      assertEquals(fsn.getPercentRemaining(), percentremaining, DELTA);
+      assertTrue(percentremaining >= 0 && percentremaining <= 100,
+          "PercentRemaining should be in [0, 100], was " + percentremaining);
       // get attribute Totalblocks
       Long totalblocks = (Long) (mbs.getAttribute(mxbeanName, "TotalBlocks"));
       assertEquals(fsn.getTotalBlocks(), totalblocks.longValue());
@@ -379,16 +376,29 @@ public class TestNameNodeMXBean {
       // get attribute DeadNodes
       String deadNodeInfo = (String) (mbs.getAttribute(mxbeanName,
         "DeadNodes"));
-      assertNodesInfoEquals("DeadNodes", fsn.getDeadNodes(), deadNodeInfo,
+      String fsnDeadNodeInfo = fsn.getDeadNodes();
+      assertNodesInfoEquals("DeadNodes", fsnDeadNodeInfo, deadNodeInfo,
           DEAD_NODES_VOLATILE_FIELDS);
       Map<String, Map<String, Object>> deadNodes =
           JsonUtils.parse(deadNodeInfo,
               new TypeReference<Map<String, Map<String, Object>>>() {});
+      Map<String, Map<String, Object>> fsnDeadNodes =
+          JsonUtils.parse(fsnDeadNodeInfo,
+              new TypeReference<Map<String, Map<String, Object>>>() {});
       assertTrue(deadNodes.size() > 0);
-      for (Map<String, Object> deadNode : deadNodes.values()) {
+      for (Map.Entry<String, Map<String, Object>> entry : deadNodes.entrySet()) {
+        Map<String, Object> deadNode = entry.getValue();
         assertTrue(deadNode.containsKey("lastContact"));
         assertTrue(deadNode.containsKey("adminState"));
         assertTrue(deadNode.containsKey("xferaddr"));
+        // lastContact is (now - last heartbeat) in seconds and the JMX value
+        // is read before the FSNamesystem one, so 0 <= JMX <= FSNamesystem.
+        long jmxLastContact = toLong(deadNode.get("lastContact"));
+        long fsnLastContact =
+            toLong(fsnDeadNodes.get(entry.getKey()).get("lastContact"));
+        assertTrue(jmxLastContact >= 0 && jmxLastContact <= fsnLastContact,
+            "lastContact of " + entry.getKey() + ": JMX " + jmxLastContact
+                + ", FSNamesystem " + fsnLastContact);
       }
     } finally {
       if (cluster != null) {
