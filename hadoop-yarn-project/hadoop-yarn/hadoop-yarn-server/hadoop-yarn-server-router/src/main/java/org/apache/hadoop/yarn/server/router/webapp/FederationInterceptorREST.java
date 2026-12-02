@@ -370,7 +370,15 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
     // creation is in progress.
     synchronized (interceptors) {
       DefaultRequestInterceptorREST interceptor = getInterceptorForSubCluster(subClusterId);
-      if (interceptor == null || !webAppAddressWithScheme.equals(interceptor.getWebAppAddress())) {
+      if (interceptor == null) {
+        interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
+      } else if (!webAppAddressWithScheme.equals(interceptor.getWebAppAddress())) {
+        // The RM web address changed for this SubCluster. Shut down the
+        // displaced interceptor before overwriting the map entry so its
+        // now-persistent Jersey client cannot leak; pipeline shutdown via
+        // RequestInterceptorChainWrapper#finalize would never reach it
+        // once it is removed from the map.
+        interceptor.shutdown();
         interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
       }
       return interceptor;
