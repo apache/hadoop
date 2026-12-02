@@ -955,8 +955,11 @@
   all volumes have been listed, in block id order across all volumes. On
   DataNodes whose number of files exceeds the kernel inode cache this second
   pass is a random read on every volume and can take hours; set this to false
-  to skip it. Blocks that differ in other ways are still checked for regular
-  files during reconciliation.
+  to skip it. When it is false, only some reconciliation paths still check
+  for regular files: a block that is already in memory and differs in other
+  ways can still be checked, but a block that exists on disk and is missing
+  from memory is added to memory without checking whether its files are
+  regular files.
   </description>
 </property>
 
