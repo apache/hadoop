@@ -25,6 +25,8 @@ import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import javax.xml.bind.annotation.XmlAccessType;
 import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlRootElement;
@@ -53,9 +55,18 @@ public class WeightedPolicyInfo {
   private static final Logger LOG =
       LoggerFactory.getLogger(WeightedPolicyInfo.class);
   private static ObjectMapper mapper = new ObjectMapper();
+  // The weight maps are serialized and deserialized in the Jersey 1 JAXB
+  // mapped notation (JSONConfiguration.DEFAULT) so that the params written
+  // by trunk remain readable by 3.4 components during a federation rolling
+  // upgrade (YARN-12080), while the deserializer still accepts the plain
+  // map notation written by trunk since HADOOP-15984.
   @JsonProperty("routerPolicyWeights")
+  @JsonSerialize(using = SubClusterWeightsSerializer.class)
+  @JsonDeserialize(using = SubClusterWeightsDeserializer.class)
   private Map<SubClusterIdInfo, Float> routerPolicyWeights = new HashMap<>();
   @JsonProperty("amrmPolicyWeights")
+  @JsonSerialize(using = SubClusterWeightsSerializer.class)
+  @JsonDeserialize(using = SubClusterWeightsDeserializer.class)
   private Map<SubClusterIdInfo, Float> amrmPolicyWeights = new HashMap<>();
   @JsonProperty("headroomAlpha")
   private float headroomAlpha;
@@ -67,6 +78,10 @@ public class WeightedPolicyInfo {
   /**
    * Deserializes a {@link WeightedPolicyInfo} from a byte UTF-8 JSON
    * representation.
+   *
+   * Both the Jersey 1 JAXB mapped notation ({@code JSONConfiguration.DEFAULT})
+   * written by Hadoop 3.4 (and by {@link #toByteBuffer()}) and the plain
+   * map notation written by trunk since HADOOP-15984 are accepted.
    *
    * @param bb the input byte representation.
    *
@@ -133,6 +148,11 @@ public class WeightedPolicyInfo {
   /**
    * Converts the policy into a byte array representation in the input
    * {@link ByteBuffer}.
+   *
+   * The weight maps are written in the Jersey 1 JAXB mapped notation
+   * ({@code JSONConfiguration.DEFAULT}) so that the serialized params
+   * remain readable by Hadoop 3.4 components
+   * during a federation rolling upgrade (YARN-12080).
    *
    * @return byte array representation of this policy configuration.
    *
