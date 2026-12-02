@@ -186,10 +186,15 @@
                       <exclude>org.glassfish.hk2:*</exclude>
                       <exclude>org.glassfish.jersey.inject:*</exclude>
                       <exclude>org.glassfish.grizzly:*</exclude>
-                      <exclude>org.glassfish.jersey.core:*</exclude>
-                      <exclude>org.glassfish.hk2.external:*</exclude>
+                      <!-- Keep jersey-common shaded: it supplies the JAX-RS RuntimeDelegate
+                           (RuntimeDelegateImpl) that WebHdfsFileSystem.jsonParse needs via
+                           MediaType.valueOf. jersey-common also needs the javax.inject and
+                           javax.annotation APIs, so shade jakarta.inject and
+                           jakarta.annotation-api and relocate them below. HADOOP-20034. -->
+                      <exclude>org.glassfish.jersey.core:jersey-client</exclude>
+                      <exclude>org.glassfish.jersey.core:jersey-server</exclude>
+                      <exclude>org.glassfish.hk2.external:aopalliance-repackaged</exclude>
                       <exclude>org.glassfish.jaxb:*</exclude>
-                      <exclude>jakarta.annotation:*</exclude>
                       <exclude>jakarta.validation:*</exclude>
                       <exclude>org.hamcrest:*</exclude>
                       <exclude>org.javassist:*</exclude>
@@ -376,6 +381,23 @@
                     <relocation>
                       <pattern>javax/activation/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.activation.</shadedPattern>
+                      <excludes>
+                        <exclude>**/pom.xml</exclude>
+                      </excludes>
+                    </relocation>
+                    <!-- javax.inject and javax.annotation APIs used by the shaded
+                         jersey-common; keep the names consistent with
+                         hadoop-client-minicluster. HADOOP-20034. -->
+                    <relocation>
+                      <pattern>javax/inject/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.inject.</shadedPattern>
+                      <excludes>
+                        <exclude>**/pom.xml</exclude>
+                      </excludes>
+                    </relocation>
+                    <relocation>
+                      <pattern>javax/annotation/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.annotation.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                       </excludes>

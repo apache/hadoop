@@ -422,17 +422,8 @@
     <!-- skip jakarta.servlet:jakarta.servlet-api because it's in client -->
     <!-- skip jakarta.ws.rs-api:jakarta.ws.rs because it's in client -->
     <!-- Skip commons-logging:commons-logging-api because it looks like nothing actually included it -->
-    <dependency>
-      <groupId>org.glassfish.jersey.core</groupId>
-      <artifactId>jersey-common</artifactId>
-      <exclusions>
-        <exclusion>
-          <groupId>jakarta.ws.rs</groupId>
-          <artifactId>jakarta.ws.rs-api</artifactId>
-        </exclusion>
-      </exclusions>
-      <optional>true</optional>
-    </dependency>
+    <!-- jersey-common is shaded into hadoop-client-runtime (HADOOP-20034), so it is
+         not listed here; listing it would duplicate those shaded classes. -->
     <dependency>
       <groupId>org.glassfish.jersey.core</groupId>
       <artifactId>jersey-client</artifactId>
@@ -722,6 +713,13 @@
                       <exclude>org.xerial.snappy:*</exclude>
                       <exclude>com.github.luben:zstd-jni</exclude>
                       <exclude>org.glassfish.jersey:*</exclude>
+                      <!-- jersey-common and the javax.inject / javax.annotation APIs it
+                           needs are shaded into hadoop-client-runtime (HADOOP-20034); keep
+                           them out of this jar to avoid duplicate shaded classes. -->
+                      <exclude>org.glassfish.jersey.core:jersey-common</exclude>
+                      <exclude>org.glassfish.hk2.external:jakarta.inject</exclude>
+                      <exclude>javax.inject:javax.inject</exclude>
+                      <exclude>jakarta.annotation:jakarta.annotation-api</exclude>
                     </excludes>
                   </artifactSet>
                   <filters>
@@ -1031,7 +1029,10 @@
                     </relocation>
                     <relocation>
                       <pattern>javax/annotation/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.javax.websocket.</shadedPattern>
+                      <!-- Relocate to javax.annotation (not javax.websocket) so the name
+                           matches hadoop-client-runtime, which shades jersey-common and
+                           the javax.annotation API. HADOOP-20034. -->
+                      <shadedPattern>${shaded.dependency.prefix}.javax.annotation.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
