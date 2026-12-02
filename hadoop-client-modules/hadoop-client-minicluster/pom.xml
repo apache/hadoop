@@ -1029,13 +1029,20 @@
                     </relocation>
                     <relocation>
                       <pattern>javax/annotation/</pattern>
-                      <!-- Relocate to javax.annotation (not javax.websocket) so the name
-                           matches hadoop-client-runtime, which shades jersey-common and
-                           the javax.annotation API. HADOOP-20034. -->
                       <shadedPattern>${shaded.dependency.prefix}.javax.annotation.</shadedPattern>
-                      <excludes>
-                        <exclude>**/pom.xml</exclude>
-                      </excludes>
+                      <!-- Relocate the Common Annotations API and preserve external JSR-305 names. -->
+                      <includes>
+                        <include>javax/annotation/Generated</include>
+                        <include>javax/annotation/ManagedBean</include>
+                        <include>javax/annotation/PostConstruct</include>
+                        <include>javax/annotation/PreDestroy</include>
+                        <include>javax/annotation/Priority</include>
+                        <include>javax/annotation/Resource</include>
+                        <include>javax/annotation/Resource$*</include>
+                        <include>javax/annotation/Resources</include>
+                        <include>javax/annotation/security/*</include>
+                        <include>javax/annotation/sql/*</include>
+                      </includes>
                     </relocation>
                     <relocation>
                       <pattern>jersey/</pattern>
