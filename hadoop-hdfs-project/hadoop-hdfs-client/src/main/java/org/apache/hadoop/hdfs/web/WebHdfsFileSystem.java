@@ -494,10 +494,13 @@ public class WebHdfsFileSystem extends FileSystem
     try {
       final String contentType = c.getContentType();
       if (contentType != null) {
-        final MediaType parsed = MediaType.valueOf(contentType);
-        if (!MediaType.APPLICATION_JSON_TYPE.isCompatible(parsed)) {
+        // Parse the media type without JAX-RS: the shaded client jar bundles
+        // the relocated JAX-RS API but no RuntimeDelegate implementation.
+        final String parsed =
+            contentType.split(";", 2)[0].trim().toLowerCase(Locale.ENGLISH);
+        if (!"application/json".equals(parsed)) {
           throw new IOException("Content-Type \"" + contentType
-              + "\" is incompatible with \"" + MediaType.APPLICATION_JSON
+              + "\" is incompatible with \"" + "application/json"
               + "\" (parsed=\"" + parsed + "\")");
         }
       }

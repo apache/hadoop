@@ -31,9 +31,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.MessageFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-
-import javax.ws.rs.core.MediaType;
 
 /**
  * Utility methods used by HttpFS classes.
@@ -133,10 +132,13 @@ public class HttpFSUtils {
     try {
       String contentType = conn.getContentType();
       if (contentType != null) {
-        final MediaType parsed = MediaType.valueOf(contentType);
-        if (!MediaType.APPLICATION_JSON_TYPE.isCompatible(parsed)) {
+        // Parse the media type without JAX-RS: the shaded client jar bundles
+        // the relocated JAX-RS API but no RuntimeDelegate implementation.
+        String parsed =
+            contentType.split(";", 2)[0].trim().toLowerCase(Locale.ENGLISH);
+        if (!"application/json".equals(parsed)) {
           throw new IOException("Content-Type \"" + contentType
-              + "\" is incompatible with \"" + MediaType.APPLICATION_JSON
+              + "\" is incompatible with \"" + "application/json"
               + "\" (parsed=\"" + parsed + "\")");
         }
       }
