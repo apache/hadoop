@@ -2419,8 +2419,12 @@ public class BlockManager implements BlockStatsMXBean {
     // The task may use only some of the chosen targets; only those are
     // scheduled and awaited.
     targets = rw.getTargets();
-    Preconditions.checkState(targets != null && targets.length > 0,
-        "Reconstruction work for %s reported success without any targets", block);
+    if (targets == null || targets.length == 0) {
+      LOG.error("Reconstruction work for {} reported success without any targets; "
+          + "skipping the task", block);
+      rw.resetTargets();
+      return false;
+    }
     DatanodeStorageInfo.incrementBlocksScheduled(targets);
 
     // Move the block-replication into a "pending" state.

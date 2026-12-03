@@ -30,6 +30,7 @@ import org.apache.hadoop.hdfs.protocol.SystemErasureCodingPolicies;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatanodeDescriptor.BlockTargetPair;
 import org.apache.hadoop.hdfs.server.namenode.FSNamesystem;
 import org.apache.hadoop.net.NetworkTopology;
+import org.apache.hadoop.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 
 import static org.apache.hadoop.hdfs.server.blockmanagement.NumberReplicas.StoredReplicaState.DECOMMISSIONING;
@@ -37,7 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -176,19 +176,30 @@ public class TestErasureCodingWorkTargets {
   }
 
   @Test
-  public void testRejectsSuccessWithoutAssignedTargets() throws IOException {
+  public void testSkipsSuccessWithoutAssignedTargets() throws IOException {
     for (boolean nullTargets : new boolean[]{false, true}) {
       ErasureCodingWork work = spy(newWork(true));
       DatanodeStorageInfo[] chosen = work.getTargets().clone();
       BlockManager manager = newBlockManager(work);
+      assertTrue(manager.neededReconstruction.add(work.getBlock(), 8, 0, 1, 9));
       doAnswer(inv -> {
         work.setTargets(nullTargets ? null : new DatanodeStorageInfo[0]);
         return true;
       }).when(work).addTaskToDatanode(any(NumberReplicas.class));
 
-      assertThrows(IllegalStateException.class,
-          () -> manager.validateReconstructionWork(work));
+      GenericTestUtils.LogCapturer logs =
+          GenericTestUtils.LogCapturer.captureLogs(BlockManager.LOG);
+      try {
+        assertFalse(manager.validateReconstructionWork(work));
+        assertNull(work.getTargets());
+        assertTrue(logs.getOutput().contains(
+            "reported success without any targets"));
+        assertTrue(logs.getOutput().contains(work.getBlock().toString()));
+      } finally {
+        logs.stopCapturing();
+      }
 
+      assertTrue(manager.neededReconstruction.contains(work.getBlock()));
       assertEquals(0,
           manager.pendingReconstruction.getNumReplicas(work.getBlock()));
       for (DatanodeStorageInfo target : chosen) {
