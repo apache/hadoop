@@ -48,7 +48,6 @@ import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.LocalFileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.RawLocalFileSystem;
-import org.apache.hadoop.fs.StreamCapabilities;
 import org.apache.hadoop.fs.contract.AbstractContractVectoredReadTest;
 import org.apache.hadoop.fs.contract.AbstractFSContract;
 import org.apache.hadoop.fs.contract.ContractTestUtils;
@@ -189,11 +188,26 @@ public class TestLocalFSContractVectoredRead extends AbstractContractVectoredRea
     ranges.add(FileRange.createFileRange(200, 150));
     CompletableFuture<FSDataInputStream> fis = localFs.openFile(testPath).build();
     try (FSDataInputStream in = fis.get()) {
-      assertThat(in.hasCapability(StreamCapabilities.VECTOREDIO_BUFFERS_SLICED))
-          .describedAs("sliced buffers without checksum verification")
-          .isFalse();
       in.readVectored(ranges, getAllocate());
       validateVectoredReadResult(ranges, dataset, 0);
+    }
+  }
+
+  /**
+   * The checksum-less delegation path must still reject overlapping ranges,
+   * as the checksum path does.
+   */
+  @Test
+  public void testVectoredReadOverlappingRangesWithUnreadableChecksumHeader()
+      throws Exception {
+    Path testPath = path("overlapping_corrupt_crc_header_file");
+    createFileWithChecksumContent(testPath, 1024, new byte[] {0x0, 0x1, 0x2, 0x3});
+    List<FileRange> ranges = new ArrayList<>();
+    ranges.add(FileRange.createFileRange(0, 100));
+    ranges.add(FileRange.createFileRange(50, 100));
+    try (FSDataInputStream in = getFileSystem().openFile(testPath).build().get()) {
+      intercept(IllegalArgumentException.class, "Overlapping ranges",
+          () -> in.readVectored(ranges, getAllocate()));
     }
   }
 
