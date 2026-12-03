@@ -60,6 +60,12 @@
       <groupId>jakarta.xml.bind</groupId>
       <artifactId>jakarta.xml.bind-api</artifactId>
     </dependency>
+    <!-- MOXy JSON binding for JAXB element-name serialization (YARN-12082),
+         mirroring the trio declared in hadoop-yarn-server-resourcemanager.
+         glassfish javax.json bundles the JSR-374 API and its provider;
+         jakarta.json-api carries the same API and is kept only to mirror
+         the RM declaration, so it can be dropped if reviewers prefer a
+         single JSON API artifact. -->
     <dependency>
       <groupId>org.eclipse.persistence</groupId>
       <artifactId>org.eclipse.persistence.moxy</artifactId>
