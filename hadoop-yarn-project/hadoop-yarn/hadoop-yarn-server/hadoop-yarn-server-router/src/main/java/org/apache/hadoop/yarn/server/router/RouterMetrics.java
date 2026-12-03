@@ -63,7 +63,7 @@ public final class RouterMetrics {
   private MutableGaugeInt numGetLabelsToNodesFailedRetrieved;
   @Metric("# of getClusterNodeLabels failed to be retrieved")
   private MutableGaugeInt numGetClusterNodeLabelsFailedRetrieved;
-  @Metric("# of getApplicationAttemptReports failed to be retrieved")
+  @Metric("# of getApplicationAttemptReport failed to be retrieved")
   private MutableGaugeInt numAppAttemptReportFailedRetrieved;
   @Metric("# of getQueueUserAcls failed to be retrieved")
   private MutableGaugeInt numGetQueueUserAclsFailedRetrieved;
@@ -173,9 +173,9 @@ public final class RouterMetrics {
   private MutableGaugeInt numAddToClusterNodeLabelsFailedRetrieved;
   @Metric("# of removeFromClusterNodeLabels failed to be retrieved")
   private MutableGaugeInt numRemoveFromClusterNodeLabelsFailedRetrieved;
-  @Metric("# of numUpdateSchedulerConfiguration failed to be retrieved")
+  @Metric("# of updateSchedulerConfiguration failed to be retrieved")
   private MutableGaugeInt numUpdateSchedulerConfigurationFailedRetrieved;
-  @Metric("# of numGetSchedulerConfiguration failed to be retrieved")
+  @Metric("# of getSchedulerConfiguration failed to be retrieved")
   private MutableGaugeInt numGetSchedulerConfigurationFailedRetrieved;
   @Metric("# of getClusterInfo failed to be retrieved")
   private MutableGaugeInt numGetClusterInfoFailedRetrieved;
