@@ -42,6 +42,7 @@ import org.apache.hadoop.ipc.RetriableException;
 import org.apache.hadoop.ipc.StandbyException;
 import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.test.LambdaTestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.AfterAll;
@@ -192,8 +193,13 @@ public class TestRouterAsyncRpcClient {
     assertTrue(id > 0);
     assertEquals(proxyOps + 1, rpcMetrics.getProxyOps());
     assertEquals(activeProxyOps + 1, rpcMetrics.getActiveProxyOps());
-    assertTrue(rpcMetrics.getProcessingAvg() > 0);
-    assertTrue(rpcMetrics.getProxyAvg() > 0);
+    // The average processing/proxy metrics are populated asynchronously
+    // once the async completion path has been fully accounted for, so
+    // wait for them to become non-zero instead of asserting immediately
+    // to avoid timing-sensitive failures on loaded machines.
+    GenericTestUtils.waitFor(
+        () -> rpcMetrics.getProcessingAvg() > 0 && rpcMetrics.getProxyAvg() > 0,
+        100, 10000);
   }
 
   /**
@@ -228,8 +234,11 @@ public class TestRouterAsyncRpcClient {
 
     FileStatus[] fileStatuses = routerFs.listStatus(new Path("/multDes"));
     assertNotNull(fileStatuses);
-    assertTrue(rpcMetrics.getProcessingAvg() > 0);
-    assertTrue(rpcMetrics.getProxyAvg() > 0);
+    // Same as in testInvokeSingle: the average metrics are populated
+    // asynchronously, so wait for them instead of asserting immediately.
+    GenericTestUtils.waitFor(
+        () -> rpcMetrics.getProcessingAvg() > 0 && rpcMetrics.getProxyAvg() > 0,
+        100, 10000);
   }
 
   /**
