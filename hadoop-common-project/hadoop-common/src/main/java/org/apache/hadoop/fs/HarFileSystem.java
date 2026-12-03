@@ -47,9 +47,12 @@ import static org.apache.hadoop.fs.impl.PathCapabilitiesSupport.validatePathCapa
  * real files. The index files are of the form _masterindex
  * and _index. The master index is a level of indirection 
  * in to the index file to make the look ups faster. the index
- * file is sorted with hash code of the paths that it contains 
- * and the master index contains pointers to the positions in 
+ * file is sorted with hash code of the paths that it contains
+ * and the master index contains pointers to the positions in
  * index for ranges of hashcodes.
+ * <p>
+ * The file system is read-only: create, append, delete, rename and the other
+ * write operations are not supported.
  */
 
 public class HarFileSystem extends FileSystem {
