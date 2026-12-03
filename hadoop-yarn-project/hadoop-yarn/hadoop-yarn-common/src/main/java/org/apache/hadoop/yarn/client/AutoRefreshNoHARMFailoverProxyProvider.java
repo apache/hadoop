@@ -66,7 +66,7 @@ public class AutoRefreshNoHARMFailoverProxyProvider<T>
       return rmProxy.getProxy(conf, protocol, rmAddress);
     } catch (IOException ioe) {
       LOG.error("Unable to create proxy to the ResourceManager",
-          ioe.getMessage());
+          ioe);
       return null;
     }
   }

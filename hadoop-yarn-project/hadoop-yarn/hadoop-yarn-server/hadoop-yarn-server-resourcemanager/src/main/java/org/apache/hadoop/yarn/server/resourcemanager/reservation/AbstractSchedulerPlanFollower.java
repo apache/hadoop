@@ -183,7 +183,7 @@ public abstract class AbstractSchedulerPlanFollower implements PlanFollower {
           setQueueEntitlement(planQueueName, currResId, targetCapacity,
               maxCapacity);
         } catch (YarnException e) {
-          LOG.warn("Exception while trying to size reservation for plan: {}",
+          LOG.warn("Exception while trying to size reservation {} for plan: {}",
               currResId, planQueueName, e);
         }
         totalAssignedCapacity += targetCapacity;

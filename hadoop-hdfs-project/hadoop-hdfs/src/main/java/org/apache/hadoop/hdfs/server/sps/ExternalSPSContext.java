@@ -209,7 +209,7 @@ public class ExternalSPSContext implements Context {
       for (Block block : moveAttemptFinishedBlks) {
         actualBlockMovements.add(block);
       }
-      LOG.info("Movement attempted blocks", actualBlockMovements);
+      LOG.info("Movement attempted blocks: {}", actualBlockMovements);
     }
   }
 

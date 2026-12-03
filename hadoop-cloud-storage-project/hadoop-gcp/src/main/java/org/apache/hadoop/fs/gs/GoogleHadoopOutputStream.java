@@ -239,7 +239,7 @@ class GoogleHadoopOutputStream extends OutputStream
   @Override
   public void close() throws IOException {
     LOG.trace(
-        "close(): temp tail file: %s final destination: {}", tmpGcsPath, dstGcsPath);
+        "close(): temp tail file: {} final destination: {}", tmpGcsPath, dstGcsPath);
 
     if (tmpOut == null) {
       LOG.trace("close(): Ignoring; stream already closed.");

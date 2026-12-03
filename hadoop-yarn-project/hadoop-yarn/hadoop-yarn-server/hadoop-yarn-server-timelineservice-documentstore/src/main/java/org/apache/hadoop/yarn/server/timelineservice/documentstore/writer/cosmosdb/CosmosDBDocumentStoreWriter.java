@@ -212,7 +212,7 @@ public class CosmosDBDocumentStoreWriter<TimelineDoc extends TimelineDocument>
             .single();
 
     if (resourceResponse.getStatusCode() == 409) {
-      LOG.warn("There was a conflict while upserting, hence retrying...",
+      LOG.warn("There was a conflict while upserting, hence retrying... {}",
           resourceResponse);
       upsertDocument(collectionType, updatedTimelineDoc);
     } else if (resourceResponse.getStatusCode() >= 200 && resourceResponse

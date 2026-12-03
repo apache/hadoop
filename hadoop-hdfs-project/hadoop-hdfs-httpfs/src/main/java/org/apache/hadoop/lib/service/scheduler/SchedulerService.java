@@ -93,7 +93,7 @@ public class SchedulerService extends BaseService implements Scheduler {
   public void schedule(final Callable<?> callable, long delay, long interval, TimeUnit unit) {
     Check.notNull(callable, "callable");
     if (!scheduler.isShutdown()) {
-      LOG.debug("Scheduling callable [{}], interval [{}] seconds, delay [{}] in [{}]",
+      LOG.debug("Scheduling callable [{}], delay [{}], interval [{}] in [{}]",
                 new Object[]{callable, delay, interval, unit});
       Runnable r = new Runnable() {
         @Override
