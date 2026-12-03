@@ -24,8 +24,6 @@
 # hadoop-hdfs
 **/org/apache/hadoop/fs/viewfs/TestViewFileSystemHdfs.java
 **/org/apache/hadoop/hdfs/TestBlockStoragePolicy.java
-**/org/apache/hadoop/hdfs/TestDecommission.java
-**/org/apache/hadoop/hdfs/TestDecommissionWithBackoffMonitor.java
 **/org/apache/hadoop/hdfs/TestDecommissionWithStriped.java
 **/org/apache/hadoop/hdfs/TestDFSClientRetries.java
 **/org/apache/hadoop/hdfs/TestDFSUtil.java
@@ -50,7 +48,6 @@
 **/org/apache/hadoop/hdfs/server/datanode/TestDirectoryScanner.java
 **/org/apache/hadoop/hdfs/server/namenode/TestEditLogRace.java
 **/org/apache/hadoop/hdfs/server/namenode/TestFsck.java
-**/org/apache/hadoop/hdfs/server/namenode/TestNameNodeMXBean.java
 **/org/apache/hadoop/hdfs/server/namenode/ha/TestUpdateBlockTailing.java
 **/org/apache/hadoop/hdfs/server/datanode/TestIncrementalBlockReports.java
 **/org/apache/hadoop/hdfs/server/datanode/fsdataset/impl/TestFsVolumeList.java
