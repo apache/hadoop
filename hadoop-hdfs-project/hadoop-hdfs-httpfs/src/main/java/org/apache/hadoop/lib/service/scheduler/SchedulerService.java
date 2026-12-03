@@ -121,7 +121,7 @@ public class SchedulerService extends BaseService implements Scheduler {
       scheduler.scheduleWithFixedDelay(r, delay, interval, unit);
     } else {
       throw new IllegalStateException(
-        MessageFormat.format("Scheduler shutting down, ignoring scheduling of [{}]", callable));
+        MessageFormat.format("Scheduler shutting down, ignoring scheduling of [{0}]", callable));
     }
   }
 

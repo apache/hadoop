@@ -249,7 +249,8 @@ public class LocatedBlock {
     cachedList.add(loc);
     Preconditions.checkArgument(cachedLocs != EMPTY_LOCS,
         "Cached locations should only be added when having a backing"
-            + " disk replica!", loc, locs.length, Arrays.toString(locs));
+            + " disk replica! loc=%s, locs.length=%s, locs=%s",
+        loc, locs.length, Arrays.toString(locs));
     cachedLocs = cachedList.toArray(cachedLocs);
   }
 
