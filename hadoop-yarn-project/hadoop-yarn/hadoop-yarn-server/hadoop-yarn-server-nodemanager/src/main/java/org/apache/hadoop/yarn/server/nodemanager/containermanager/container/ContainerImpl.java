@@ -178,6 +178,7 @@ public class ContainerImpl implements Container {
   private boolean wasPaused;
   private long containerLocalizationStartTime;
   private long containerLaunchStartTime;
+  private long executionStartTime;
   private ContainerMetrics containerMetrics;
   private static Clock clock = SystemClock.getInstance();
 
@@ -2194,6 +2195,11 @@ public class ContainerImpl implements Container {
             " container: [" + containerID + "]", e);
       }
       if (newState != null && oldState != newState) {
+        if (newState == ContainerState.RUNNING) {
+          executionStartTime = Time.monotonicNow();
+        } else if (oldState == ContainerState.RUNNING) {
+          metrics.addContainerExecutionDuration(Time.monotonicNow() - executionStartTime);
+        }
         LOG.info("Container " + containerID + " transitioned from "
             + oldState
             + " to " + newState);

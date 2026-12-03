@@ -740,6 +740,8 @@ NodeManagerMetrics shows the statistics of the containers in the node. Each metr
 | `allocatedVcores` | Current used vcores|
 | `availableVcores` | Current available vcores |
 | `containerLaunchDuration` | Average time duration in milliseconds NM takes to launch a container|
+| `ContainerExecutionDurationNumOps` | Total number of completed periods in the RUNNING state. A resume or relaunch starts a new period. |
+| `ContainerExecutionDurationAvgTime` | Average duration in milliseconds of the RUNNING periods recorded in the metrics interval. |
 | `badLocalDirs` | Current number of bad local directories. Currently, a disk that cannot be read/written/executed by NM process or A disk being full is considered as bad.|
 | `badLogDirs` | Current number of bad log directories. Currently, a disk that cannot be read/written/executed by NM process or A disk being full is considered as bad. |
 | `goodLocalDirsDiskUtilizationPerc` | Current disk utilization percentage across all good local directories |
