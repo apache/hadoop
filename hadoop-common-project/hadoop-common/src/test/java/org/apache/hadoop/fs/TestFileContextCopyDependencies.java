@@ -107,6 +107,69 @@ public class TestFileContextCopyDependencies {
     verify(afs, never()).mkdir(any(), any(), anyBoolean());
   }
 
+  @Test
+  public void testCopyFilesystemRootToSubdirectory() throws Exception {
+    Path root = new Path("file:/");
+    AbstractFileSystem afs = mockFileSystem("file:///", root);
+    intercept(IOException.class, "to its subdirectory",
+        () -> newFileContext(afs).util().copy(root, new Path("file:/a")));
+    verify(afs, never()).mkdir(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyTrailingSeparatorSourceToItself() throws Exception {
+    Path src = new Path(URI.create("file:/a/"));
+    AbstractFileSystem afs = mockFileSystem("file:///", src);
+    intercept(IOException.class, "to itself",
+        () -> newFileContext(afs).util().copy(src, new Path("file:/a")));
+    verify(afs, never()).mkdir(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyToNameSharingSourcePrefixIsAllowed() throws Exception {
+    Path src = new Path("file:/a");
+    Path dst = new Path("file:/a2");
+    AbstractFileSystem afs = mockFileSystem("file:///", src);
+    assertTrue(newFileContext(afs).util().copy(src, dst));
+    verify(afs).mkdir(eq(dst), any(), eq(true));
+  }
+
+  @Test
+  public void testCopyFileToItself() throws Exception {
+    Path f = new Path("file:/a/x");
+    AbstractFileSystem afs = mockFileSystem("file:///");
+    doReturn(new FileStatus(1, false, 1, 0, 0, f)).when(afs).getFileStatus(f);
+    intercept(IOException.class, "to itself",
+        () -> newFileContext(afs).util().copy(f, f, false, true));
+  }
+
+  @Test
+  public void testCopyFileToItselfOmittedDefaultPort() throws Exception {
+    Path src = new Path("hdfs://nn:8020/a/x");
+    Path dst = new Path("hdfs://nn/a/x");
+    AbstractFileSystem afs = mockFileSystem("hdfs://nn:8020");
+    doReturn(new FileStatus(1, false, 1, 0, 0, src)).when(afs).getFileStatus(src);
+    intercept(IOException.class, "to itself",
+        () -> newFileContext(afs).util().copy(src, dst, false, true));
+  }
+
+  @Test
+  public void testCopyFilesystemRootToExistingFile() throws Exception {
+    Path root = new Path("hdfs://nn:8020/");
+    AbstractFileSystem afs = mockFileSystem("hdfs://nn:8020", root);
+    AbstractFileSystem otherFs = mockFileSystem("hdfs://other:8020");
+    Path dst = new Path("hdfs://other:8020/a");
+    doReturn(new FileStatus(1, false, 1, 0, 0, dst)).when(otherFs)
+        .getFileStatus(dst);
+    try (MockedStatic<AbstractFileSystem> factory =
+        mockStatic(AbstractFileSystem.class)) {
+      factory.when(() -> AbstractFileSystem.get(any(URI.class),
+          any(Configuration.class))).thenReturn(otherFs);
+      intercept(IOException.class, "already exists",
+          () -> newFileContext(afs).util().copy(root, dst, false, false));
+    }
+  }
+
   /**
    * Mock a file system on which each of {@code dirs} is an empty directory
    * and no other path exists. Its URI carries the default port, as the URI

@@ -1,0 +1,18 @@
+{
+  "kind": "local-pr",
+  "pr": 8927,
+  "inferred": false,
+  "slug": "review-pr8927",
+  "workdir": "/Users/yangjie01/SourceCode/git/hadoop-worktrees/fi-09-filectx-issamefs",
+  "blame": true,
+  "sha": "38d0b4d6504f892bc1030e9807a6d599ee8ca597",
+  "base": "trunk",
+  "commit_arg": "38d0b4d65",
+  "diff_file": "/Users/yangjie01/SourceCode/git/hadoop-worktrees/fi-09-filectx-issamefs/docs/review-pr8927.files/diff.patch",
+  "meta_file": "/Users/yangjie01/SourceCode/git/hadoop-worktrees/fi-09-filectx-issamefs/docs/review-pr8927.files/meta.json",
+  "diff_bytes": 8832,
+  "report": "docs/review-pr8927.md",
+  "html": "docs/review-pr8927.html",
+  "cr_check": "python3 /Users/yangjie01/SourceCode/baidu/acg-databuilder/ai-code-review/claude/skills/commit-review/scripts/cr_check.py docs/review-pr8927.md --commit 38d0b4d65",
+  "notes": []
+}

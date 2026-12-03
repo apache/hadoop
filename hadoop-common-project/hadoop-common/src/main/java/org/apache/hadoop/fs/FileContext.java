@@ -2212,9 +2212,21 @@ public class FileContext implements PathCapabilities {
         IOException {
       src.checkNotSchemeWithRelative();
       dst.checkNotSchemeWithRelative();
-      Path qSrc = makeQualified(src);
-      Path qDst = makeQualified(dst);
-      checkDest(qSrc.getName(), qDst, overwrite);
+      Path qSrc = stripTrailingSeparator(makeQualified(src));
+      Path qDst = stripTrailingSeparator(makeQualified(dst));
+      String srcPath = qSrc.toUri().getPath();
+      String dstPath = qDst.toUri().getPath();
+      boolean sameFs = isSameFS(qSrc, qDst);
+      if (sameFs && srcPath.equals(dstPath)) {
+        throw new IOException("Cannot copy " + qSrc + " to itself.");
+      }
+      String srcName = qSrc.getName();
+      if (srcName.isEmpty() && sameFs) {
+        // qSrc is a filesystem root: every other path on the same FS is
+        // below it, so reject before checkDest tries to append an empty name.
+        checkDependencies(qSrc, qDst);
+      }
+      checkDest(srcName.isEmpty() ? null : srcName, qDst, overwrite);
       FileStatus fs = FileContext.this.getFileStatus(qSrc);
       if (fs.isDirectory()) {
         checkDependencies(qSrc, qDst);
@@ -2251,7 +2263,8 @@ public class FileContext implements PathCapabilities {
   /**
    * Check if copying srcName to dst would overwrite an existing 
    * file or directory.
-   * @param srcName File or directory to be copied.
+   * @param srcName File or directory to be copied, or null when the source
+   *                is a filesystem root.
    * @param dst Destination to copy srcName to.
    * @param overwrite Whether it's ok to overwrite an existing file. 
    * @throws AccessControlException If access is denied.
@@ -2269,8 +2282,8 @@ public class FileContext implements PathCapabilities {
         // Recurse to check if dst/srcName exists.
         checkDest(null, new Path(dst, srcName), overwrite);
       } else if (!overwrite) {
-        throw new IOException("Target " + new Path(dst, srcName)
-            + " already exists");
+        throw new IOException("Target " + (null == srcName ? dst
+            : new Path(dst, srcName)) + " already exists");
       }
     } catch (FileNotFoundException e) {
       // dst does not exist - OK to copy.
@@ -2284,10 +2297,10 @@ public class FileContext implements PathCapabilities {
   private void checkDependencies(Path qualSrc, Path qualDst)
     throws IOException {
     if (isSameFS(qualSrc, qualDst)) {
-      String srcq = qualSrc.toUri().getPath() + Path.SEPARATOR;
-      String dstq = qualDst.toUri().getPath() + Path.SEPARATOR;
+      String srcq = withTrailingSeparator(qualSrc.toUri().getPath());
+      String dstq = withTrailingSeparator(qualDst.toUri().getPath());
       if (dstq.startsWith(srcq)) {
-        if (srcq.length() == dstq.length()) {
+        if (dstq.equals(srcq)) {
           throw new IOException("Cannot copy " + qualSrc + " to itself.");
         } else {
           throw new IOException("Cannot copy " + qualSrc +
@@ -2296,12 +2309,45 @@ public class FileContext implements PathCapabilities {
       }
     }
   }
+
+  /**
+   * Strip trailing separators from a qualified path, except for the root.
+   * {@link Path#Path(URI)} preserves a trailing separator while the string
+   * constructor removes it, so normalize before comparing.
+   */
+  private static Path stripTrailingSeparator(Path path) {
+    String p = path.toUri().getPath();
+    int len = p.length();
+    while (len > 1 && p.charAt(len - 1) == Path.SEPARATOR.charAt(0)) {
+      len--;
+    }
+    if (len == p.length()) {
+      return path;
+    }
+    URI uri = path.toUri();
+    return new Path(uri.getScheme(), uri.getAuthority(),
+        p.substring(0, len));
+  }
+
+  /**
+   * Append a separator unless the path already ends with one. The root and
+   * the empty path both become "/".
+   */
+  private static String withTrailingSeparator(String path) {
+    return path.endsWith(Path.SEPARATOR) ? path : path + Path.SEPARATOR;
+  }
   
   /**
    * Check whether qualPath1 and qualPath2 are on the same file system. The
    * file system of qualPath1 decides with
    * {@link AbstractFileSystem#checkPath(Path)}, so a host that differs only
    * in case or an omitted default port still counts as the same.
+   * <p>
+   * Host aliases are not normalized: paths that name the same host differently
+   * (for example {@code localhost} and {@code 127.0.0.1}) are treated as
+   * different file systems, so the copy dependency check is skipped for them.
+   * Mount-table indirection is not resolved either: a copy that reaches the
+   * same target through two different mounts is not detected as a self copy.
    * @param qualPath1 - fully qualified path
    * @param qualPath2 - fully qualified path
    * @return true if the two paths are on the same file system, else false.
