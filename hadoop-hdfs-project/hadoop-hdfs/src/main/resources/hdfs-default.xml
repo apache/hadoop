@@ -5243,30 +5243,6 @@
 </property>
 
 <property>
-  <name>dfs.journalnode.kerberos.internal.spnego.principal</name>
-  <value></value>
-  <description>
-    Kerberos SPNEGO principal name used by the journal node.
-  </description>
-</property>
-
-<property>
-  <name>dfs.journalnode.kerberos.principal</name>
-  <value></value>
-  <description>
-    Kerberos principal name for the journal node.
-  </description>
-</property>
-
-<property>
-  <name>dfs.journalnode.keytab.file</name>
-  <value></value>
-  <description>
-    Kerberos keytab file for the journal node.
-  </description>
-</property>
-
-<property>
   <name>dfs.batched.ls.limit</name>
   <value>100</value>
   <description>

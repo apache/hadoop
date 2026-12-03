@@ -5326,15 +5326,6 @@
   </property>
 
   <property>
-    <name>yarn.router.submit.interval.time</name>
-    <value>10ms</value>
-    <description>
-      The interval Time between calling different subCluster requests.
-      Default is 10ms.
-    </description>
-  </property>
-
-  <property>
     <name>yarn.router.asc-interceptor-max-size</name>
     <value>1MB</value>
     <description>
@@ -5374,14 +5365,6 @@
     </description>
     <name>yarn.router.deregister.subcluster.enabled</name>
     <value>true</value>
-  </property>
-
-  <property>
-    <description>
-      Number of Router Scheduler Threads.
-    </description>
-    <name>yarn.router.scheduled.executor.threads</name>
-    <value>1</value>
   </property>
 
   <property>
@@ -5849,14 +5832,6 @@
     </description>
     <name>yarn.nodemanager.least-load-policy-selector.blacklist-subclusters</name>
     <value></value>
-  </property>
-
-  <property>
-    <description>
-      Max count to maintain for container allocation history.
-    </description>
-    <name>yarn.federation.amrmproxy.allocation.history.max.entry</name>
-    <value>100</value>
   </property>
 
   <property>
