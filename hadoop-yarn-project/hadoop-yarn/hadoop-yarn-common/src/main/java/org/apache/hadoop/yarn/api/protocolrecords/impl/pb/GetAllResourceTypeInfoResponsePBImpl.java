@@ -73,7 +73,8 @@ public class GetAllResourceTypeInfoResponsePBImpl
 
   @Override
   public void setResourceTypeInfo(List<ResourceTypeInfo> resourceTypes) {
-    if (resourceTypeInfo == null) {
+    maybeInitBuilder();
+    if (resourceTypes == null) {
       builder.clearResourceTypeInfo();
     }
     this.resourceTypeInfo = resourceTypes;
