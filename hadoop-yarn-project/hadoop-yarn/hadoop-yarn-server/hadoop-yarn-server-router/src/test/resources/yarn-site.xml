@@ -25,7 +25,15 @@
   </property>
   <property>
     <name>yarn.resourcemanager.webapp.address</name>
-    <value>0.0.0.0:8080</value>
+    <value>0.0.0.0:${env.YARN_TEST_RM_WEBAPP_PORT:-8080}</value>
+  </property>
+  <property>
+    <name>yarn.router.webapp.address</name>
+    <value>0.0.0.0:${env.YARN_TEST_ROUTER_WEBAPP_PORT:-8089}</value>
+  </property>
+  <property>
+    <name>yarn.nodemanager.webapp.address</name>
+    <value>0.0.0.0:${env.YARN_TEST_NM_WEBAPP_PORT:-8042}</value>
   </property>
   <property>
     <name>yarn.cluster.max-application-priority</name>
