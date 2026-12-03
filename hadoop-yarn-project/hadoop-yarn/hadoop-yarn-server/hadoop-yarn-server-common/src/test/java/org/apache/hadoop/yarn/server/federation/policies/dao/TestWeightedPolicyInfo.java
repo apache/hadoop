@@ -265,4 +265,61 @@ public class TestWeightedPolicyInfo {
         () -> WeightedPolicyInfo.fromByteBuffer(
             ByteBuffer.wrap(json.getBytes(StandardCharsets.UTF_8))));
   }
+
+  @Test
+  public void testToByteBufferSkipsNullIdAndNullValueEntries() throws Exception {
+    // the serializer must omit entries the 3.4 reader would reject: a
+    // no-arg-constructed SubClusterIdInfo has a null id and a null Float
+    // value has no wire representation in the mapped notation
+    Map<SubClusterIdInfo, Float> routerWeights = new HashMap<>();
+    routerWeights.put(new SubClusterIdInfo(), 0.5f);
+    routerWeights.put(new SubClusterIdInfo("SC-1"), null);
+    routerWeights.put(new SubClusterIdInfo("SC-2"), 0.3f);
+    WeightedPolicyInfo policyInfo = new WeightedPolicyInfo();
+    policyInfo.setRouterPolicyWeights(routerWeights);
+    policyInfo.setAMRMPolicyWeights(new HashMap<>());
+    policyInfo.setHeadroomAlpha(1.0f);
+
+    String json = new String(policyInfo.toByteBuffer().array(),
+        StandardCharsets.UTF_8);
+    Map<String, Float> routerEntries =
+        entryMapToIdValues(MAPPER.readTree(json).get("routerPolicyWeights"));
+    assertEquals(1, routerEntries.size());
+    assertEquals(0.3f, routerEntries.get("SC-2"), 0.000001f);
+
+    // the skipped entries must not silently reappear when the payload is
+    // parsed back
+    WeightedPolicyInfo parsed = WeightedPolicyInfo.fromByteBuffer(
+        ByteBuffer.wrap(json.getBytes(StandardCharsets.UTF_8)));
+    assertEquals(1, parsed.getRouterPolicyWeights().size());
+    assertEquals(0.3f,
+        parsed.getRouterPolicyWeights().get(new SubClusterIdInfo("SC-2")),
+        0.000001f);
+  }
+
+  @Test
+  public void testToByteBufferWritesEmptyWeightMapAsEmptyEntryArray()
+      throws Exception {
+    // an empty weight map must be written as an entry array and read back
+    // as an empty map, not as JSON null
+    WeightedPolicyInfo policyInfo = new WeightedPolicyInfo();
+    policyInfo.setRouterPolicyWeights(new HashMap<>());
+    policyInfo.setAMRMPolicyWeights(new HashMap<>());
+    policyInfo.setHeadroomAlpha(1.0f);
+
+    String json = new String(policyInfo.toByteBuffer().array(),
+        StandardCharsets.UTF_8);
+    JsonNode root = MAPPER.readTree(json);
+    assertTrue(root.get("routerPolicyWeights").get("entry").isArray());
+    assertEquals(0, root.get("routerPolicyWeights").get("entry").size());
+    assertTrue(root.get("amrmPolicyWeights").get("entry").isArray());
+    assertEquals(0, root.get("amrmPolicyWeights").get("entry").size());
+
+    WeightedPolicyInfo parsed = WeightedPolicyInfo.fromByteBuffer(
+        ByteBuffer.wrap(json.getBytes(StandardCharsets.UTF_8)));
+    assertNotNull(parsed.getRouterPolicyWeights());
+    assertTrue(parsed.getRouterPolicyWeights().isEmpty());
+    assertNotNull(parsed.getAMRMPolicyWeights());
+    assertTrue(parsed.getAMRMPolicyWeights().isEmpty());
+  }
 }
