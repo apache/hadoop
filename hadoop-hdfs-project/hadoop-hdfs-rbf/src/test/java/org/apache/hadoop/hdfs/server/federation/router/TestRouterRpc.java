@@ -1869,6 +1869,17 @@ public class TestRouterRpc {
         .setSafeMode(SafeModeAction.LEAVE);
   }
 
+  @Test
+  public void testRefreshTopology() throws IOException {
+    // The datanodes are registered in every namespace.
+    DataNode dn = cluster.getCluster().getDataNodes().get(0);
+    assertTrue(routerProtocol.refreshTopology(
+        dn.getDatanodeId().getIpAddr()));
+
+    // No datanode is registered with this address.
+    assertFalse(routerProtocol.refreshTopology("unknown.example.com"));
+  }
+
   /*
    * This case is used to test NameNodeMetrics on 2 purposes:
    * 1. NameNodeMetrics should be cached, since the cost of gathering the
