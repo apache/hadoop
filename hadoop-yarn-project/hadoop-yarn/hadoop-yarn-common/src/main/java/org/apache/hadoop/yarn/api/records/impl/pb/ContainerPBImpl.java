@@ -244,7 +244,7 @@ public class ContainerPBImpl extends Container {
   @Override
   public void setExposedPorts(Map<String, List<Map<String, String>>> ports) {
     maybeInitBuilder();
-    if (resource == null) {
+    if (ports == null) {
       builder.clearExposedPorts();
     }
     this.exposedPorts = ports;
