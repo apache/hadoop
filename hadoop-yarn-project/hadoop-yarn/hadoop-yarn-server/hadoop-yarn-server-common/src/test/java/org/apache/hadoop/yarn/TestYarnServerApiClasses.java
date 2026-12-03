@@ -20,14 +20,19 @@ package org.apache.hadoop.yarn;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.hadoop.hdfs.security.token.delegation.DelegationTokenIdentifier;
@@ -36,6 +41,9 @@ import org.apache.hadoop.io.DataOutputBuffer;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.security.Credentials;
 import org.apache.hadoop.security.token.Token;
+import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.AllocateRequestPBImpl;
+import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.AllocateResponsePBImpl;
+import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.RegisterApplicationMasterResponsePBImpl;
 import org.apache.hadoop.yarn.api.records.ApplicationAttemptId;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
 import org.apache.hadoop.yarn.api.records.Container;
@@ -49,9 +57,16 @@ import org.apache.hadoop.yarn.api.records.impl.pb.ApplicationIdPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ContainerIdPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.SerializedExceptionPBImpl;
 import org.apache.hadoop.yarn.factory.providers.RecordFactoryProvider;
+import org.apache.hadoop.yarn.proto.YarnServerCommonServiceProtos.RegisterDistributedSchedulingAMResponseProto;
+import org.apache.hadoop.yarn.server.api.protocolrecords.FederationQueueWeight;
 import org.apache.hadoop.yarn.server.api.protocolrecords.RegisterNodeManagerRequest;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.BatchSaveFederationQueuePoliciesRequestPBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.DistributedSchedulingAllocateRequestPBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.DistributedSchedulingAllocateResponsePBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.FederationQueueWeightPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.NodeHeartbeatRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.NodeHeartbeatResponsePBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.RegisterDistributedSchedulingAMResponsePBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.RegisterNodeManagerRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.RegisterNodeManagerResponsePBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.UnRegisterNodeManagerRequestPBImpl;
@@ -60,8 +75,10 @@ import org.apache.hadoop.yarn.server.api.records.MasterKey;
 import org.apache.hadoop.yarn.server.api.records.NodeAction;
 import org.apache.hadoop.yarn.server.api.records.NodeHealthStatus;
 import org.apache.hadoop.yarn.server.api.records.NodeStatus;
+import org.apache.hadoop.yarn.server.api.records.impl.pb.AppCollectorDataPBImpl;
 import org.apache.hadoop.yarn.server.api.records.impl.pb.MasterKeyPBImpl;
 import org.apache.hadoop.yarn.server.api.records.impl.pb.NodeStatusPBImpl;
+import org.apache.hadoop.yarn.server.federation.store.records.impl.pb.SubClusterPolicyConfigurationPBImpl;
 import org.apache.hadoop.yarn.server.utils.YarnServerBuilderUtils;
 import org.junit.Assert;
 import org.junit.Test;
@@ -406,6 +423,113 @@ public class TestYarnServerApiClasses {
     UnRegisterNodeManagerRequestPBImpl copy = new UnRegisterNodeManagerRequestPBImpl(
         request.getProto());
     Assert.assertEquals(nodeId, copy.getNodeId());
+  }
+
+  @Test
+  public void testAppCollectorVersionRoundTrip() {
+    AppCollectorDataPBImpl collector = new AppCollectorDataPBImpl();
+    collector.setRMIdentifier(42L);
+    collector.setVersion(7L);
+    AppCollectorDataPBImpl restored = new AppCollectorDataPBImpl(collector.getProto());
+
+    assertEquals(42L, restored.getRMIdentifier());
+    assertEquals(7L, restored.getVersion());
+  }
+
+  @Test
+  public void testClearRMVersionPreservesIdentifier() {
+    RegisterNodeManagerResponsePBImpl response = new RegisterNodeManagerResponsePBImpl();
+    response.setRMIdentifier(42L);
+    response.setRMVersion("3.6.0");
+    RegisterNodeManagerResponsePBImpl restored =
+        new RegisterNodeManagerResponsePBImpl(response.getProto());
+
+    assertEquals("3.6.0", restored.getRMVersion());
+    restored.setRMVersion(null);
+    assertNull(restored.getRMVersion());
+    assertEquals(42L, restored.getRMIdentifier());
+  }
+
+  @Test
+  public void testClearSubClusterPolicyQueuePreservesType() {
+    SubClusterPolicyConfigurationPBImpl policy = new SubClusterPolicyConfigurationPBImpl();
+    policy.setQueue("root.default");
+    policy.setType("policy");
+    SubClusterPolicyConfigurationPBImpl restored =
+        new SubClusterPolicyConfigurationPBImpl(policy.getProto());
+
+    restored.setQueue(null);
+    assertFalse(restored.getProto().hasQueue());
+    assertEquals("policy", restored.getType());
+  }
+
+  @Test
+  public void testClearDistributedSchedulingRegistrationFields() {
+    Resource max = Resource.newInstance(4096, 4);
+    Resource min = Resource.newInstance(1024, 1);
+    Resource increment = Resource.newInstance(512, 1);
+    RegisterDistributedSchedulingAMResponsePBImpl response =
+        new RegisterDistributedSchedulingAMResponsePBImpl();
+    response.setRegisterResponse(new RegisterApplicationMasterResponsePBImpl());
+    response.setMaxContainerResource(max);
+    response.setMinContainerResource(min);
+    response.setIncrContainerResource(increment);
+    response.setContainerIdStart(42L);
+    RegisterDistributedSchedulingAMResponsePBImpl restored =
+        new RegisterDistributedSchedulingAMResponsePBImpl(response.getProto());
+
+    assertNotNull(restored.getRegisterResponse());
+    assertEquals(max, restored.getMaxContainerResource());
+    assertEquals(min, restored.getMinContainerResource());
+    assertEquals(increment, restored.getIncrContainerResource());
+    restored.setRegisterResponse(null);
+    restored.setMaxContainerResource(null);
+    restored.setMinContainerResource(null);
+    restored.setIncrContainerResource(null);
+    RegisterDistributedSchedulingAMResponseProto proto = restored.getProto();
+    assertFalse(proto.hasRegisterResponse());
+    assertFalse(proto.hasMaxContainerResource());
+    assertFalse(proto.hasMinContainerResource());
+    assertFalse(proto.hasIncrContainerResource());
+    assertEquals(42L, proto.getContainerIdStart());
+  }
+
+  @Test
+  public void testClearDistributedSchedulingAllocateRequest() {
+    DistributedSchedulingAllocateRequestPBImpl request =
+        new DistributedSchedulingAllocateRequestPBImpl();
+    request.setAllocateRequest(new AllocateRequestPBImpl());
+    DistributedSchedulingAllocateRequestPBImpl restored =
+        new DistributedSchedulingAllocateRequestPBImpl(request.getProto());
+
+    assertNotNull(restored.getAllocateRequest());
+    restored.setAllocateRequest(null);
+    assertFalse(restored.getProto().hasAllocateRequest());
+  }
+
+  @Test
+  public void testClearDistributedSchedulingAllocateResponse() {
+    DistributedSchedulingAllocateResponsePBImpl response =
+        new DistributedSchedulingAllocateResponsePBImpl();
+    response.setAllocateResponse(new AllocateResponsePBImpl());
+    DistributedSchedulingAllocateResponsePBImpl restored =
+        new DistributedSchedulingAllocateResponsePBImpl(response.getProto());
+
+    assertNotNull(restored.getAllocateResponse());
+    restored.setAllocateResponse(null);
+    assertFalse(restored.getProto().hasAllocateResponse());
+  }
+
+  @Test
+  public void testRejectNullFederationQueueWeights() {
+    BatchSaveFederationQueuePoliciesRequestPBImpl request =
+        new BatchSaveFederationQueuePoliciesRequestPBImpl();
+    List<FederationQueueWeight> weights =
+        Collections.singletonList(new FederationQueueWeightPBImpl());
+    request.setFederationQueueWeights(weights);
+
+    assertThrows(IllegalArgumentException.class, () -> request.setFederationQueueWeights(null));
+    assertEquals(weights, request.getFederationQueueWeights());
   }
 
   private HashSet<NodeLabel> getValidNodeLabels() {

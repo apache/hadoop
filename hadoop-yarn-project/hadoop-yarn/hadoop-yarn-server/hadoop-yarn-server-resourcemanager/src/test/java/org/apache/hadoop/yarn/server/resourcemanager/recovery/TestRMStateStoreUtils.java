@@ -18,16 +18,38 @@
 
 package org.apache.hadoop.yarn.server.resourcemanager.recovery;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import org.apache.hadoop.io.DataInputBuffer;
 import org.apache.hadoop.io.DataOutputBuffer;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.yarn.security.client.RMDelegationTokenIdentifier;
 import org.apache.hadoop.yarn.server.resourcemanager.recovery.records.RMDelegationTokenIdentifierData;
+import org.apache.hadoop.yarn.server.resourcemanager.recovery.records.impl.pb.ApplicationAttemptStateDataPBImpl;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 
 public class TestRMStateStoreUtils {
+
+  @Test
+  public void testApplicationAttemptUsageMapsRoundTrip() {
+    Map<String, Long> usage = new HashMap<>();
+    usage.put("memory-mb", 1024L);
+    usage.put("vcores", 20L);
+    Map<String, Long> preempted = new HashMap<>();
+    preempted.put("memory-mb", 256L);
+    preempted.put("vcores", 2L);
+    ApplicationAttemptStateDataPBImpl record = new ApplicationAttemptStateDataPBImpl();
+    record.setResourceSecondsMap(usage);
+    record.setPreemptedResourceSecondsMap(preempted);
+    ApplicationAttemptStateDataPBImpl restored =
+        new ApplicationAttemptStateDataPBImpl(record.getProto());
+
+    assertEquals(usage, restored.getResourceSecondsMap());
+    assertEquals(preempted, restored.getPreemptedResourceSecondsMap());
+  }
 
   @Test
   public void testReadRMDelegationTokenIdentifierData()
