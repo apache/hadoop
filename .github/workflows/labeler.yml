@@ -17,32 +17,83 @@
 # under the License.
 #
 
-# Intentionally has a general name.
-# because the test status check created in GitHub Actions
-# currently randomly picks any associated workflow.
-# So, the name was changed to make sense in that context too.
-# See also https://github.community/t/specify-check-suite-when-creating-a-checkrun/118380/10
+# Label open pull requests from the rules in .github/labeler.yml.
+name: "Label PRs"
 
-name: "PR"
-
+# Security: this privileged (pull-requests: write) workflow is only triggered
+# via `schedule`, which runs it as merged on the default branch, and
+# `workflow_dispatch`, which runs it on a branch chosen by a user with write
+# access. Neither can be triggered by a pull request or from a fork; ASF Infra
+# disabled the `pull_request_target` trigger this workflow used before.
+# It checks out only .github from the trusted branch and reads PR metadata
+# (number, base branch, changed file names) through the GitHub API. It never
+# checks out, builds or runs code from a pull request.
 on:
-  pull_request_target
+  schedule:
+    # Every 30 minutes, away from the top-of-the-hour peak when GitHub most
+    # often delays scheduled runs.
+    - cron: "5,35 * * * *"
+  workflow_dispatch:
+    inputs:
+      full-sweep:
+        description: "Label every open PR, not just the recently updated ones"
+        type: boolean
+        default: true
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: label-prs
+  cancel-in-progress: false
 
 jobs:
-  triage:
-    runs-on: ubuntu-latest
+  label:
+    name: "Label PRs"
+    if: github.event_name != 'schedule' || github.repository == 'apache/hadoop'
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    permissions:
+      contents: read        # read .github/labeler.yml
+      pull-requests: write  # list PRs, read their files and add labels
     steps:
-      - uses: actions/checkout@v3
+      - name: "Checkout .github"
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           sparse-checkout: |
             .github
-      - uses: actions/labeler@v4.3.0
+      - name: "List open PRs"
+        id: prs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL_SWEEP: ${{ inputs.full-sweep }}
+          # Scheduled runs only revisit PRs updated in this window. Labels are
+          # only added, never removed, so a PR needs relabeling only after it
+          # changes, which updates it. The window spans several runs so that
+          # a delayed or skipped scheduled run loses nothing.
+          LOOKBACK_HOURS: "2"
+        run: |
+          search=()
+          if [ "$FULL_SWEEP" != "true" ]; then
+            since=$(date -u -d "-${LOOKBACK_HOURS} hours" +%Y-%m-%dT%H:%M:%SZ)
+            search=(--search "updated:>=${since}")
+          fi
+          numbers=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
+            --limit 1000 "${search[@]}" --json number --jq '.[].number')
+          echo "PRs to label: $(echo "$numbers" | grep -c . || true)"
+          {
+            echo 'numbers<<EOF'
+            if [ -n "$numbers" ]; then echo "$numbers"; fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - name: "Apply labels"
+        if: steps.prs.outputs.numbers != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          sync-labels: true
+          repo-token: ${{ github.token }}
           configuration-path: .github/labeler.yml
+          pr-number: ${{ steps.prs.outputs.numbers }}
+          # Add only: path rules cannot tell why a label was added by hand,
+          # so removing labels here would override human judgement.
+          sync-labels: false
           dot: true
