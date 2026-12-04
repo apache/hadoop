@@ -53,29 +53,9 @@ allowed_expr+="|^[^-]*-version-info.properties$"
 allowed_expr+="|^org.apache.hadoop.application-classloader.properties$"
 # Comes from dnsjava, not sure if relocatable.
 allowed_expr+="|^messages.properties$"
-# public suffix list used by httpcomponents
-allowed_expr+="|^mozilla/$"
-allowed_expr+="|^mozilla/public-suffix-list.txt$"
 # Comes from commons-configuration, not sure if relocatable.
 allowed_expr+="|^properties.dtd$"
 allowed_expr+="|^PropertyList-1.0.dtd$"
-# Comes from Ehcache, not relocatable at top level due to limitation
-# of shade plugin AFAICT
-allowed_expr+="|^ehcache-core.xsd$"
-allowed_expr+="|^ehcache-107ext.xsd$"
-# Comes from kerby's kerb-simplekdc, not relocatable since at top level
-allowed_expr+="|^krb5-template.conf$"
-allowed_expr+="|^krb5_udp-template.conf$"
-# Jetty uses this style sheet for directory listings. TODO ensure our
-# internal use of jetty disallows directory listings and remove this.
-allowed_expr+="|^jetty-dir.css$"
-# Snappy java is native library. We cannot relocate it to under org/apache/hadoop.
-allowed_expr+="|^org/xerial/"
-# Comes from jersey, not sure if relocatable.
-allowed_expr+="|^jersey"
-# Comes from jakarta, not sure if relocatable.
-allowed_expr+="|^javax"
-allowed_expr+="|^javassist"
 allowed_expr+=")"
 declare -i bad_artifacts=0
 declare -a bad_contents

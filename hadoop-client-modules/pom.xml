@@ -29,7 +29,7 @@
   <modules>
     <!-- Left as an empty artifact w/dep for compat -->
     <module>hadoop-client</module>
-    <!-- Should be used at compile scope for access to IA.Public classes -->
+    <!-- Compile against the Hadoop client classes. -->
     <module>hadoop-client-api</module>
     <!-- Should be used at runtime scope for remaining classes necessary for hadoop-client-api to function -->
     <module>hadoop-client-runtime</module>
