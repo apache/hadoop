@@ -674,14 +674,19 @@ public class TestTrash {
    */
   @Test
   public void testMoveToTrashTrashRootPrefixSibling() throws Exception {
-    Path base = new Path(GenericTestUtils.getTempPath("testTrashRootPrefix"));
+    Path base = new Path(GenericTestUtils.getTempPath(
+        "testTrashRootPrefix-" + System.nanoTime()));
     Path home = new Path(base, "users/alice");
     Configuration conf = new Configuration();
     conf.setLong(FS_TRASH_INTERVAL_KEY, 10);
     try (FileSystem fs = newLocalFsWithHome(home, conf)) {
       try {
+        fs.mkdirs(home);
         Trash trash = new Trash(fs, conf);
-        Path trashCurrent = new Path(fs.getTrashRoot(home), "Current");
+        Path trashRoot = fs.getTrashRoot(home);
+        assertEquals(fs.makeQualified(new Path(home, ".Trash")),
+            trashRoot);
+        Path trashCurrent = new Path(trashRoot, "Current");
         Path prefixSibling = new Path(home, ".Trashbackups");
         fs.mkdirs(prefixSibling);
         assertTrue(trash.moveToTrash(prefixSibling));
@@ -704,14 +709,15 @@ public class TestTrash {
    */
   @Test
   public void testMoveToTrashHomePrefixSibling() throws Exception {
-    Path base = new Path(GenericTestUtils.getTempPath("testHomePrefix"));
+    Path base = new Path(GenericTestUtils.getTempPath(
+        "testHomePrefix-" + System.nanoTime()));
     Path home = new Path(base, "users/alice");
     Configuration conf = new Configuration();
     conf.setLong(FS_TRASH_INTERVAL_KEY, 10);
     try (FileSystem fs = newLocalFsWithHome(home, conf)) {
       try {
-        Trash trash = new Trash(fs, conf);
         fs.mkdirs(home);
+        Trash trash = new Trash(fs, conf);
         Path prefixOfHome = new Path(base, "users/al");
         fs.mkdirs(prefixOfHome);
         assertTrue(trash.moveToTrash(prefixOfHome));
@@ -730,12 +736,14 @@ public class TestTrash {
    */
   @Test
   public void testMoveToTrashPathWithFragment() throws Exception {
-    Path base = new Path(GenericTestUtils.getTempPath("testTrashFragment"));
+    Path base = new Path(GenericTestUtils.getTempPath(
+        "testTrashFragment-" + System.nanoTime()));
     Path home = new Path(base, "users/alice");
     Configuration conf = new Configuration();
     conf.setLong(FS_TRASH_INTERVAL_KEY, 10);
     try (FileSystem fs = newLocalFsWithHome(home, conf)) {
       try {
+        fs.mkdirs(home);
         Trash trash = new Trash(fs, conf);
         Path trashRoot = fs.getTrashRoot(home);
         Path trashCurrent = new Path(trashRoot, "Current");

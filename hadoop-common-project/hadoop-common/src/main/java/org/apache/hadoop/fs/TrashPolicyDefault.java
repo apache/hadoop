@@ -138,8 +138,13 @@ public class TrashPolicyDefault extends TrashPolicy {
     }
     String ap = a.getPath();
     String pp = p.getPath();
-    return pp.equals(ap) || pp.startsWith(
-        ap.endsWith(Path.SEPARATOR) ? ap : ap + Path.SEPARATOR);
+    int alen = ap.length();
+    while (alen > 1 && ap.charAt(alen - 1) == Path.SEPARATOR.charAt(0)) {
+      alen--;
+    }
+    String apStripped = ap.substring(0, alen);
+    return pp.equals(apStripped) || pp.startsWith(
+        apStripped.endsWith(Path.SEPARATOR) ? apStripped : apStripped + Path.SEPARATOR);
   }
 
   @Override
@@ -161,6 +166,11 @@ public class TrashPolicyDefault extends TrashPolicy {
     Path qpath = fs.makeQualified(path);
 
     Path trashRoot = fs.getTrashRoot(path);
+    if (trashRoot.toUri().getScheme() == null) {
+      // getTrashRoot may return an unqualified path (e.g. from HttpFS);
+      // qualify it so the scheme/authority check below can compare it.
+      trashRoot = fs.makeQualified(trashRoot);
+    }
     Path trashCurrent = new Path(trashRoot, CURRENT);
     if (isAncestorOf(trashRoot, qpath)) {
       return false;                               // already in trash
