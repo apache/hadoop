@@ -955,14 +955,42 @@
         It carries the same javax.servlet classes as javax.servlet-api under
         another coordinate, which Maven cannot mediate, so both entries exclude
         it and javax.servlet-api stays the one servlet API (HADOOP-19970).
-        Managed exclusions also apply where jetty-ee8-nested arrives
-        transitively (through jetty-ee8-servlet and jetty-ee8-webapp).
         jetty-servlet-api also carried the web.xml schemas ee8 needs; they now
         come from jetty-schemas, see its entry below.
+
+        jetty-ee8-servlet and jetty-ee8-webapp, the artifacts modules declare,
+        reach jetty-servlet-api through jetty-ee8-nested, so they carry the
+        exclusion as well. The managed exclusion on jetty-ee8-nested only
+        covers this build: Maven does not apply it to projects that depend on
+        a Hadoop module. A managed exclusion on an artifact a module declares
+        is written into that module's dependency, which downstream projects
+        do read.
       -->
       <dependency>
         <groupId>org.eclipse.jetty.ee8</groupId>
         <artifactId>jetty-ee8-nested</artifactId>
+        <version>${jetty.version}</version>
+        <exclusions>
+          <exclusion>
+            <groupId>org.eclipse.jetty.toolchain</groupId>
+            <artifactId>jetty-servlet-api</artifactId>
+          </exclusion>
+        </exclusions>
+      </dependency>
+      <dependency>
+        <groupId>org.eclipse.jetty.ee8</groupId>
+        <artifactId>jetty-ee8-servlet</artifactId>
+        <version>${jetty.version}</version>
+        <exclusions>
+          <exclusion>
+            <groupId>org.eclipse.jetty.toolchain</groupId>
+            <artifactId>jetty-servlet-api</artifactId>
+          </exclusion>
+        </exclusions>
+      </dependency>
+      <dependency>
+        <groupId>org.eclipse.jetty.ee8</groupId>
+        <artifactId>jetty-ee8-webapp</artifactId>
         <version>${jetty.version}</version>
         <exclusions>
           <exclusion>
