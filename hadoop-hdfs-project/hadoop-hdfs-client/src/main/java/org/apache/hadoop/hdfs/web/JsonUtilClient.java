@@ -101,8 +101,11 @@ public class JsonUtilClient {
   public static boolean isJsonCompatible(final String contentType) {
     final String[] mediaType = StringUtils.toLowerCase(
         contentType.split(";", 2)[0].trim()).split("/", 2);
+    if (mediaType.length < 2 || mediaType[1].isEmpty()) {
+      return false;
+    }
     final String type = mediaType[0];
-    final String subtype = mediaType.length > 1 ? mediaType[1] : "";
+    final String subtype = mediaType[1];
     return type.equals("*") || (type.equals("application")
         && (subtype.equals("*") || subtype.equals("json")));
   }
