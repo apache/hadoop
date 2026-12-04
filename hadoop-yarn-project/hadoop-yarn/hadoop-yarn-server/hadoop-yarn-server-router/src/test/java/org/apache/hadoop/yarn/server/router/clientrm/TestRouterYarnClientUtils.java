@@ -22,9 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -84,24 +81,33 @@ public class TestRouterYarnClientUtils {
 
   @Test
   public void testMergeQueueResources() {
-    QueueInfo first = mock(QueueInfo.class);
-    when(first.getMaxResourceVCore()).thenReturn(8);
-    when(first.getMaxResourceMemory()).thenReturn(100L);
-    when(first.getReservedResourceVCore()).thenReturn(1);
-    when(first.getReservedResourceMemory()).thenReturn(10L);
-    QueueInfo second = mock(QueueInfo.class);
-    when(second.getMaxResourceVCore()).thenReturn(16);
-    when(second.getMaxResourceMemory()).thenReturn(200L);
-    when(second.getReservedResourceVCore()).thenReturn(2);
-    when(second.getReservedResourceMemory()).thenReturn(20L);
+    QueueInfo first = Records.newRecord(QueueInfo.class);
+    first.setMinResourceVCore(2);
+    first.setMinResourceMemory(20L);
+    first.setMaxResourceVCore(8);
+    first.setMaxResourceMemory(100L);
+    first.setReservedResourceVCore(1);
+    first.setReservedResourceMemory(10L);
+    QueueInfo second = Records.newRecord(QueueInfo.class);
+    second.setMinResourceVCore(4);
+    second.setMinResourceMemory(40L);
+    second.setMaxResourceVCore(16);
+    second.setMaxResourceMemory(200L);
+    second.setReservedResourceVCore(2);
+    second.setReservedResourceMemory(20L);
     List<GetQueueInfoResponse> responses = new ArrayList<>();
     responses.add(GetQueueInfoResponse.newInstance(first));
     responses.add(GetQueueInfoResponse.newInstance(second));
-    assertNotNull(RouterYarnClientUtils.mergeQueues(responses));
-    verify(first).setMaxResourceVCore(24);
-    verify(first).setMaxResourceMemory(300L);
-    verify(first).setReservedResourceVCore(3);
-    verify(first).setReservedResourceMemory(30L);
+    GetQueueInfoResponse result = RouterYarnClientUtils.mergeQueues(responses);
+    assertNotNull(result);
+    QueueInfo merged = result.getQueueInfo();
+    assertNotNull(merged);
+    assertEquals(6, merged.getMinResourceVCore());
+    assertEquals(60L, merged.getMinResourceMemory());
+    assertEquals(24, merged.getMaxResourceVCore());
+    assertEquals(300L, merged.getMaxResourceMemory());
+    assertEquals(3, merged.getReservedResourceVCore());
+    assertEquals(30L, merged.getReservedResourceMemory());
   }
 
   @Test
