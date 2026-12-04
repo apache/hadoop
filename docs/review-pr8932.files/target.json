@@ -1,0 +1,18 @@
+{
+  "kind": "local-pr",
+  "pr": 8932,
+  "inferred": false,
+  "slug": "review-pr8932",
+  "workdir": "/Users/yangjie01/SourceCode/git/hadoop-worktrees/fi-15-rawlocal-linkstatus-pathtofile",
+  "blame": true,
+  "sha": "294ff3b5adc091f5238cd97331e4198e69e06def",
+  "base": "trunk",
+  "commit_arg": "294ff3b5a",
+  "diff_file": "/Users/yangjie01/SourceCode/git/hadoop-worktrees/fi-15-rawlocal-linkstatus-pathtofile/docs/review-pr8932.files/diff.patch",
+  "meta_file": "/Users/yangjie01/SourceCode/git/hadoop-worktrees/fi-15-rawlocal-linkstatus-pathtofile/docs/review-pr8932.files/meta.json",
+  "diff_bytes": 7504,
+  "report": "docs/review-pr8932.md",
+  "html": "docs/review-pr8932.html",
+  "cr_check": "python3 /Users/yangjie01/SourceCode/baidu/acg-databuilder/ai-code-review/claude/skills/commit-review/scripts/cr_check.py docs/review-pr8932.md --commit 294ff3b5a",
+  "notes": []
+}

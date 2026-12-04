@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.fs;
 
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
@@ -135,6 +136,8 @@ public class TestSymlinkLocalFSFileSystem extends TestSymlinkLocalFS {
       assertEquals(new Path(dirQual, "missing"), danglingStatus.getSymlink());
     } finally {
       RawLocalFileSystem.useStatIfAvailable();
+      // FileContext cannot delete dangling links, so remove it directly.
+      FileUtil.fullyDelete(new File(dir.toUri().getPath(), "danglingLink"));
       rawFs.close();
     }
   }

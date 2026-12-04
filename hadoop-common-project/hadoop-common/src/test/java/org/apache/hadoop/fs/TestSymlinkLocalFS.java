@@ -245,6 +245,30 @@ abstract public class TestSymlinkLocalFS extends SymlinkBaseTest {
   @Test
   @Timeout(value = 10)
   /**
+   * A URI fragment on the link path is stripped from the returned status
+   * path, as the Stat implementation does.
+   */
+  public void testGetLinkStatusPathWithFragmentDeprecated() throws IOException {
+    Path fileAbs = new Path(testBaseDir1()+"/file");
+    Path link = new Path(testBaseDir1()+"/linkToFile");
+    createAndWriteFile(fileAbs);
+    wrapper.createSymlink(fileAbs, link, false);
+    RawLocalFileSystem.setUseDeprecatedFileStatus(true);
+    try {
+      Path linkWithFragment = new Path(URI.create(
+          wrapper.makeQualified(link).toUri() + "#frag"));
+      FileStatus status = wrapper.getFileLinkStatus(linkWithFragment);
+      assertTrue(status.isSymlink());
+      assertEquals(wrapper.makeQualified(link), status.getPath());
+      assertEquals(wrapper.makeQualified(fileAbs), status.getSymlink());
+    } finally {
+      RawLocalFileSystem.useStatIfAvailable();
+    }
+  }
+
+  @Test
+  @Timeout(value = 10)
+  /**
    * lstat a dangling link using a fully qualified path, forcing the
    * deprecated (non-Stat) implementation of getFileLinkStatus. Statting
    * a dangling link must return a symlink rather than throw.
