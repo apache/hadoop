@@ -27,6 +27,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -57,12 +59,16 @@ import org.apache.hadoop.yarn.webapp.dao.SchedConfUpdateInfo;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
+import javax.ws.rs.client.ClientRequestFilter;
+import javax.ws.rs.client.WebTarget;
 import javax.ws.rs.core.Application;
+import javax.ws.rs.core.Response;
 
 import static org.apache.hadoop.yarn.webapp.JerseyTestBase.JERSEY_RANDOM_PORT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -185,6 +191,14 @@ public class TestSchedConfCLI extends JerseyTest {
     assertEquals(0, exitCode, "SchedConfCLI failed to run");
     assertTrue(sysOutStream.toString().contains("testqueue"),
         "Failed to get scheduler configuration");
+  }
+
+  @ParameterizedTest
+  @CsvSource({"text/html, <configuration/>", "application/xml, <error/>"})
+  public void testRejectUnexpectedSchedulerResponse(String mediaType, String body) {
+    WebTarget resource = target().register((ClientRequestFilter) request ->
+        request.abortWith(Response.ok(body, mediaType).build()));
+    assertThrows(IOException.class, () -> cli.getSchedulerConf("", resource));
   }
 
   @Test
