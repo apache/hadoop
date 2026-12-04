@@ -52,8 +52,6 @@ import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.concurrent.TimeUnit;
 
-import javax.ws.rs.core.MediaType;
-
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.input.BoundedInputStream;
 import org.apache.hadoop.conf.Configuration;
@@ -493,16 +491,10 @@ public class WebHdfsFileSystem extends FileSystem
     }
     try {
       final String contentType = c.getContentType();
-      if (contentType != null) {
-        // Parse the media type without JAX-RS: the shaded client jar bundles
-        // the relocated JAX-RS API but no RuntimeDelegate implementation.
-        final String parsed =
-            contentType.split(";", 2)[0].trim().toLowerCase(Locale.ENGLISH);
-        if (!"application/json".equals(parsed)) {
-          throw new IOException("Content-Type \"" + contentType
-              + "\" is incompatible with \"" + "application/json"
-              + "\" (parsed=\"" + parsed + "\")");
-        }
+      if (contentType != null
+          && !JsonUtilClient.isJsonCompatible(contentType)) {
+        throw new IOException("Content-Type \"" + contentType
+            + "\" is incompatible with \"application/json\"");
       }
       return JsonSerialization.mapReader().readValue(in);
     } finally {
@@ -799,7 +791,7 @@ public class WebHdfsFileSystem extends FileSystem
           conn.getOutputStream().close();
         } else {
           conn.setRequestProperty("Content-Type",
-              MediaType.APPLICATION_OCTET_STREAM);
+              "application/octet-stream");
           conn.setChunkedStreamingMode(32 << 10); //32kB-chunk
         }
         break;

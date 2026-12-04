@@ -21,32 +21,58 @@ package org.apache.hadoop.hdfs.web;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Unit tests for {@link WebHdfsFileSystem#jsonParse(HttpURLConnection,
- * boolean)} content-type handling, which parses the response Content-Type
- * with plain string handling instead of JAX-RS.
+ * Tests for the Content-Type check in
+ * {@link WebHdfsFileSystem#jsonParse(HttpURLConnection, boolean)}.
  */
 public class TestWebHdfsJsonParse {
 
-  private static final String BODY = "{\"key\":\"value\"}";
+  private static final byte[] BODY =
+      "{\"key\":\"value\"}".getBytes(StandardCharsets.UTF_8);
 
-  private static HttpURLConnection stubConnection(
-      final String contentType, final String body,
-      final boolean useErrorStream) {
-    return new HttpURLConnection(url()) {
+  @ParameterizedTest
+  @ValueSource(strings = {"application/json",
+      "application/json;charset=UTF-8", "Application/JSON",
+      "application/*", "*/*"})
+  public void testJsonCompatible(String contentType) {
+    assertTrue(JsonUtilClient.isJsonCompatible(contentType));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"text/html", "text/plain", "application/xml",
+      "application", ""})
+  public void testNotJsonCompatible(String contentType) {
+    assertFalse(JsonUtilClient.isJsonCompatible(contentType));
+  }
+
+  @Test
+  public void testJsonParse() throws IOException {
+    assertEquals("value", WebHdfsFileSystem.jsonParse(
+        connection("application/json;charset=UTF-8"), false).get("key"));
+    assertEquals("value", WebHdfsFileSystem.jsonParse(
+        connection(null), true).get("key"));
+    IOException e = assertThrows(IOException.class,
+        () -> WebHdfsFileSystem.jsonParse(connection("text/html"), true));
+    assertEquals("Content-Type \"text/html\" is incompatible with"
+        + " \"application/json\"", e.getMessage());
+  }
+
+  private static HttpURLConnection connection(String contentType)
+      throws IOException {
+    return new HttpURLConnection(URI.create("http://localhost/").toURL()) {
       @Override
       public void connect() {
         // no-op
@@ -64,7 +90,7 @@ public class TestWebHdfsJsonParse {
 
       @Override
       public int getContentLength() {
-        return body.getBytes(StandardCharsets.UTF_8).length;
+        return BODY.length;
       }
 
       @Override
@@ -74,100 +100,13 @@ public class TestWebHdfsJsonParse {
 
       @Override
       public InputStream getInputStream() {
-        return new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
+        return new ByteArrayInputStream(BODY);
       }
 
       @Override
       public InputStream getErrorStream() {
-        return new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
-      }
-
-      @Override
-      public OutputStream getOutputStream() throws IOException {
-        throw new IOException("not supported by this stub");
+        return new ByteArrayInputStream(BODY);
       }
     };
-  }
-
-  private static URL url() {
-    try {
-      return URI.create("http://localhost:1/webhdfs/v1/").toURL();
-    } catch (IOException e) {
-      throw new IllegalArgumentException(e);
-    }
-  }
-
-  private static Map<?, ?> jsonParse(String contentType,
-      boolean useErrorStream) throws IOException {
-    return WebHdfsFileSystem.jsonParse(
-        stubConnection(contentType, BODY, useErrorStream), useErrorStream);
-  }
-
-  @Test
-  public void testPlainApplicationJsonAccepted() throws IOException {
-    Map<?, ?> json = jsonParse("application/json", false);
-    assertEquals("value", json.get("key"));
-  }
-
-  @Test
-  public void testApplicationJsonWithParametersAccepted()
-      throws IOException {
-    Map<?, ?> json = jsonParse("application/json;charset=UTF-8", false);
-    assertEquals("value", json.get("key"));
-  }
-
-  @Test
-  public void testApplicationJsonCaseInsensitiveAccepted()
-      throws IOException {
-    Map<?, ?> json = jsonParse("Application/JSON", false);
-    assertEquals("value", json.get("key"));
-  }
-
-  @Test
-  public void testNullContentTypeAccepted() throws IOException {
-    Map<?, ?> json = jsonParse(null, false);
-    assertEquals("value", json.get("key"));
-  }
-
-  @Test
-  public void testTextHtmlRejected() throws IOException {
-    IOException e = assertThrows(IOException.class,
-        () -> jsonParse("text/html", false));
-    assertEquals("Content-Type \"text/html\" is incompatible with"
-        + " \"application/json\" (parsed=\"text/html\")",
-        e.getMessage());
-  }
-
-  @Test
-  public void testApplicationWildcardRejected() throws IOException {
-    IOException e = assertThrows(IOException.class,
-        () -> jsonParse("application/*", false));
-    assertEquals("Content-Type \"application/*\" is incompatible with"
-        + " \"application/json\" (parsed=\"application/*\")",
-        e.getMessage());
-  }
-
-  @Test
-  public void testFullWildcardRejected() throws IOException {
-    IOException e = assertThrows(IOException.class,
-        () -> jsonParse("*/*", false));
-    assertEquals("Content-Type \"*/*\" is incompatible with"
-        + " \"application/json\" (parsed=\"*/*\")",
-        e.getMessage());
-  }
-
-  @Test
-  public void testErrorStreamPathParsesJson() throws IOException {
-    Map<?, ?> json = jsonParse("application/json;charset=UTF-8", true);
-    assertTrue(json.containsKey("key"));
-  }
-
-  @Test
-  public void testErrorStreamPathRejectsNonJson() throws IOException {
-    IOException e = assertThrows(IOException.class,
-        () -> jsonParse("text/plain", true));
-    assertEquals("Content-Type \"text/plain\" is incompatible with"
-        + " \"application/json\" (parsed=\"text/plain\")",
-        e.getMessage());
   }
 }

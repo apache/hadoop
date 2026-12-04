@@ -19,6 +19,7 @@ package org.apache.hadoop.fs.http.client;
 
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.hdfs.web.JsonUtilClient;
 import org.json.simple.parser.JSONParser;
 import org.json.simple.parser.ParseException;
 
@@ -31,7 +32,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.MessageFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -131,16 +131,10 @@ public class HttpFSUtils {
   public static Object jsonParse(HttpURLConnection conn) throws IOException {
     try {
       String contentType = conn.getContentType();
-      if (contentType != null) {
-        // Parse the media type without JAX-RS: the shaded client jar bundles
-        // the relocated JAX-RS API but no RuntimeDelegate implementation.
-        String parsed =
-            contentType.split(";", 2)[0].trim().toLowerCase(Locale.ENGLISH);
-        if (!"application/json".equals(parsed)) {
-          throw new IOException("Content-Type \"" + contentType
-              + "\" is incompatible with \"" + "application/json"
-              + "\" (parsed=\"" + parsed + "\")");
-        }
+      if (contentType != null
+          && !JsonUtilClient.isJsonCompatible(contentType)) {
+        throw new IOException("Content-Type \"" + contentType
+            + "\" is incompatible with \"application/json\"");
       }
       JSONParser parser = new JSONParser();
       return parser.parse(

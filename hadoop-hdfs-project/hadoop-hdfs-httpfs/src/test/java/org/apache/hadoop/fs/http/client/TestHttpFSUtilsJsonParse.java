@@ -21,12 +21,10 @@ package org.apache.hadoop.fs.http.client;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-
-import org.json.simple.JSONObject;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -34,100 +32,51 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Unit tests for {@link HttpFSUtils#jsonParse(HttpURLConnection)}
- * content-type handling, which parses the response Content-Type with
- * plain string handling instead of JAX-RS.
+ * Tests for the Content-Type check in
+ * {@link HttpFSUtils#jsonParse(HttpURLConnection)}.
  */
 public class TestHttpFSUtilsJsonParse {
 
-  private static final String BODY = "{\"key\":\"value\"}";
-
-  private static HttpURLConnection stubConnection(final String contentType) {
-    try {
-      return new HttpURLConnection(
-          URI.create("http://localhost:1/webhdfs/v1/").toURL()) {
-        @Override
-        public void connect() {
-          // no-op
-        }
-
-        @Override
-        public void disconnect() {
-          // no-op
-        }
-
-        @Override
-        public boolean usingProxy() {
-          return false;
-        }
-
-        @Override
-        public String getContentType() {
-          return contentType;
-        }
-
-        @Override
-        public InputStream getInputStream() {
-          return new ByteArrayInputStream(
-              BODY.getBytes(StandardCharsets.UTF_8));
-        }
-
-        @Override
-        public OutputStream getOutputStream() throws IOException {
-          throw new IOException("not supported by this stub");
-        }
-      };
-    } catch (IOException e) {
-      throw new IllegalArgumentException(e);
-    }
-  }
-
   @Test
-  public void testApplicationJsonWithParametersAccepted()
-      throws IOException {
-    Object json = HttpFSUtils.jsonParse(
-        stubConnection("application/json;charset=UTF-8"));
-    assertEquals("value", ((JSONObject) json).get("key"));
-  }
-
-  @Test
-  public void testApplicationJsonCaseInsensitiveAccepted()
-      throws IOException {
-    Object json = HttpFSUtils.jsonParse(
-        stubConnection("Application/JSON"));
-    assertEquals("value", ((JSONObject) json).get("key"));
-  }
-
-  @Test
-  public void testTextHtmlRejected() throws IOException {
+  public void testJsonParse() throws IOException {
+    assertEquals("value", ((Map<?, ?>) HttpFSUtils.jsonParse(
+        connection("application/json;charset=UTF-8"))).get("key"));
+    assertEquals("value", ((Map<?, ?>) HttpFSUtils.jsonParse(
+        connection(null))).get("key"));
     IOException e = assertThrows(IOException.class,
-        () -> HttpFSUtils.jsonParse(stubConnection("text/html")));
+        () -> HttpFSUtils.jsonParse(connection("text/html")));
     assertEquals("Content-Type \"text/html\" is incompatible with"
-        + " \"application/json\" (parsed=\"text/html\")",
-        e.getMessage());
+        + " \"application/json\"", e.getMessage());
   }
 
-  @Test
-  public void testNullContentTypeAccepted() throws IOException {
-    Object json = HttpFSUtils.jsonParse(stubConnection(null));
-    assertEquals("value", ((JSONObject) json).get("key"));
-  }
+  private static HttpURLConnection connection(String contentType)
+      throws IOException {
+    return new HttpURLConnection(URI.create("http://localhost/").toURL()) {
+      @Override
+      public void connect() {
+        // no-op
+      }
 
-  @Test
-  public void testApplicationWildcardRejected() throws IOException {
-    IOException e = assertThrows(IOException.class,
-        () -> HttpFSUtils.jsonParse(stubConnection("application/*")));
-    assertEquals("Content-Type \"application/*\" is incompatible with"
-        + " \"application/json\" (parsed=\"application/*\")",
-        e.getMessage());
-  }
+      @Override
+      public void disconnect() {
+        // no-op
+      }
 
-  @Test
-  public void testFullWildcardRejected() throws IOException {
-    IOException e = assertThrows(IOException.class,
-        () -> HttpFSUtils.jsonParse(stubConnection("*/*")));
-    assertEquals("Content-Type \"*/*\" is incompatible with"
-        + " \"application/json\" (parsed=\"*/*\")",
-        e.getMessage());
+      @Override
+      public boolean usingProxy() {
+        return false;
+      }
+
+      @Override
+      public String getContentType() {
+        return contentType;
+      }
+
+      @Override
+      public InputStream getInputStream() {
+        return new ByteArrayInputStream(
+            "{\"key\":\"value\"}".getBytes(StandardCharsets.UTF_8));
+      }
+    };
   }
 }

@@ -90,6 +90,23 @@ public class JsonUtilClient {
   static final String UNSUPPPORTED_EXCEPTION_STR =
       UnsupportedOperationException.class.getName();
 
+  /**
+   * Is the given Content-Type compatible with application/json?
+   * Matches JAX-RS MediaType#isCompatible: media type parameters are ignored,
+   * comparison is case-insensitive and wildcard types are compatible.
+   *
+   * @param contentType a Content-Type header value.
+   * @return true if the content type is compatible with application/json.
+   */
+  public static boolean isJsonCompatible(final String contentType) {
+    final String[] mediaType = StringUtils.toLowerCase(
+        contentType.split(";", 2)[0].trim()).split("/", 2);
+    final String type = mediaType[0].trim();
+    final String subtype = mediaType.length > 1 ? mediaType[1].trim() : "";
+    return type.equals("*") || (type.equals("application")
+        && (subtype.equals("*") || subtype.equals("json")));
+  }
+
   /** Convert a Json map to a RemoteException. */
   static RemoteException toRemoteException(final Map<?, ?> json) {
     final Map<?, ?> m = (Map<?, ?>)json.get(
