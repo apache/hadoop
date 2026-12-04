@@ -80,9 +80,7 @@
                   </message>
 -->
                   <excludes>
-                    <!-- annotations is provided, and both artifacts exclude the tools transitive,
-                         but enforcer still sees it.
-                    -->
+                    <!-- Allow hadoop-annotations from the client dependency tree. -->
                     <exclude>org.apache.hadoop:hadoop-annotations</exclude>
                     <!-- Leave slf4j unshaded so downstream users can configure logging. -->
                     <exclude>org.slf4j:slf4j-api</exclude>
@@ -90,17 +88,14 @@
                     <exclude>commons-logging:commons-logging</exclude>
                     <!-- Leave reload4j unshaded so downstream users can configure logging. -->
                     <exclude>ch.qos.reload4j:reload4j</exclude>
-                    <!-- Leave JUnit unshaded so downstream can use our test helper classes -->
-                    <exclude>junit:junit</exclude>
-                    <!-- JUnit brings in hamcrest -->
-                    <exclude> org.hamcrest:hamcrest-core</exclude>
                     <!-- Leave javax annotations we need exposed -->
                     <exclude>com.google.code.findbugs:jsr305</exclude>
-                    <!-- Leave bouncycastle unshaded because it's signed with a special Oracle certificate so it can be a custom JCE security provider -->
+                    <!-- Preserve the signatures on the Bouncy Castle provider JARs. -->
                     <exclude>org.bouncycastle:*</exclude>
-                    <!-- Leave snappy/zstd-jni that includes native methods which cannot be relocated. -->
+                    <!-- These JNI dependencies use their original class names. -->
                     <exclude>org.xerial.snappy:*</exclude>
                     <exclude>com.github.luben:zstd-jni</exclude>
+                    <exclude>net.java.dev.jna:jna</exclude>
                     <exclude>org.ehcache:*</exclude>
                     <exclude>org.glassfish.jersey:*</exclude>
                   </excludes>
@@ -128,7 +123,7 @@
      for clazz in `find . \( -name '*Keys.java' -o -name '*KeysPublic.java' \) -a -path '*/src/main/*'`; do
        clazz=${clazz#*src/main/java/}
        clazz="${clazz%.java}"
-       javap -cp hadoop-client-modules/hadoop-client-api/target/hadoop-client-api-3.0.0-alpha2-SNAPSHOT.jar:hadoop-client-modules/hadoop-client-runtime/target/hadoop-client-runtime-3.0.0-alpha2-SNAPSHOT.jar:hadoop-client-modules/hadoop-client-minicluster/target/hadoop-client-minicluster-3.0.0-alpha2-SNAPSHOT.jar \
+       javap -cp "hadoop-client-modules/hadoop-client-api/target/*:hadoop-client-modules/hadoop-client-runtime/target/*:hadoop-client-modules/hadoop-client-minicluster/target/*" \
            -constants "${clazz//\//.}" | grep "org.apache.hadoop.shaded"
      done
 -->
@@ -149,10 +144,7 @@
           </execution>
         </executions>
       </plugin>
-      <!-- create a maven pom property that has all of our dependencies.
-         below in the integration-test phase we'll pass this list
-         of paths to our jar checker script.
-      -->
+      <!-- Pass the selected direct dependency paths to the JAR contents check. -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-dependency-plugin</artifactId>
@@ -173,13 +165,7 @@
           </execution>
         </executions>
       </plugin>
-      <!--
-        Check that we actually relocated everything we included.
-        It's critical that we don't ship third party dependencies that haven't
-        been relocated under our pacakge space, since this will lead to
-        difficult to debug classpath errors for downstream. Unfortunately, that
-        means inspecting all the jars.
-        -->
+      <!-- Check the packaged classes and resources against the allowlist. -->
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>

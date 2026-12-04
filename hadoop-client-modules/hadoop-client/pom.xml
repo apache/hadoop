@@ -89,7 +89,7 @@
           <groupId>org.apache.zookeeper</groupId>
           <artifactId>zookeeper</artifactId>
         </exclusion>
-        <!-- No slf4j backends for downstream clients -->
+        <!-- Exclude the legacy SLF4J Log4j binding. -->
         <exclusion>
           <groupId>org.slf4j</groupId>
           <artifactId>slf4j-log4j12</artifactId>
@@ -154,9 +154,6 @@
       <artifactId>hadoop-yarn-client</artifactId>
       <scope>compile</scope>
       <exclusions>
-        <!--Excluding hadoop-yarn-api & hadoop-annotations as they are already
-        included as direct dependencies. Guava,commons-cli and log4j are
-        transitive dependencies -->
         <exclusion>
           <groupId>org.apache.hadoop</groupId>
           <artifactId>hadoop-yarn-api</artifactId>
