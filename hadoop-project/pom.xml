@@ -139,7 +139,7 @@
     <commons-net.version>3.9.0</commons-net.version>
     <commons-text.version>1.14.0</commons-text.version>
 
-    <kerby.version>2.0.3</kerby.version>
+    <kerby.version>2.1.2</kerby.version>
     <ehcache.version>3.8.2</ehcache.version>
     <cache.api.version>1.1.1</cache.api.version>
     <caffeine.version>2.9.3</caffeine.version>
@@ -155,7 +155,7 @@
     <netty4.version>4.1.137.Final</netty4.version>
     <snappy-java.version>1.1.10.12</snappy-java.version>
     <lz4-java.version>1.12.0</lz4-java.version>
-    <zstd-jni.version>1.5.7-8</zstd-jni.version>
+    <zstd-jni.version>1.5.7-29</zstd-jni.version>
     <byte-buddy.version>1.17.6</byte-buddy.version>
 
     <!-- Maven protoc compiler -->
@@ -230,7 +230,7 @@
     <hbase.version>2.6.3-hadoop3</hbase.version>
     <junit.jupiter.version>5.13.3</junit.jupiter.version>
     <junit.platform.version>1.13.3</junit.platform.version>
-    <assertj.version>3.12.2</assertj.version>
+    <assertj.version>3.27.7</assertj.version>
     <jline.version>3.30.14</jline.version>
     <mockito.version>4.11.0</mockito.version>
     <solr.version>8.11.2</solr.version>
@@ -247,6 +247,14 @@
 
   <dependencyManagement>
     <dependencies>
+      <dependency>
+        <!-- Import BOM to align transitive Jetty modules (e.g. jetty-http) with ${jetty.version}. -->
+        <groupId>org.eclipse.jetty</groupId>
+        <artifactId>jetty-bom</artifactId>
+        <version>${jetty.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
       <dependency>
         <groupId>com.squareup.okhttp3</groupId>
         <artifactId>mockwebserver3-junit5</artifactId>
@@ -912,21 +920,6 @@
         </exclusions>
       </dependency>
       <dependency>
-        <groupId>org.eclipse.jetty</groupId>
-        <artifactId>jetty-util</artifactId>
-        <version>${jetty.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.eclipse.jetty</groupId>
-        <artifactId>jetty-servlet</artifactId>
-        <version>${jetty.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.eclipse.jetty</groupId>
-        <artifactId>jetty-webapp</artifactId>
-        <version>${jetty.version}</version>
-      </dependency>
-      <dependency>
         <groupId>org.eclipse.jetty.websocket</groupId>
         <artifactId>javax-websocket-server-impl</artifactId>
         <version>${jetty.version}</version>
@@ -939,12 +932,12 @@
             <groupId>org.eclipse.jetty</groupId>
             <artifactId>jetty-webapp</artifactId>
           </exclusion>
+          <!-- jakarta.annotation-api already provides the javax.annotation classes -->
+          <exclusion>
+            <groupId>javax.annotation</groupId>
+            <artifactId>javax.annotation-api</artifactId>
+          </exclusion>
         </exclusions>
-      </dependency>
-      <dependency>
-        <groupId>org.eclipse.jetty.websocket</groupId>
-        <artifactId>websocket-client</artifactId>
-        <version>${jetty.version}</version>
       </dependency>
       <dependency>
         <groupId>jakarta.servlet.jsp</groupId>
@@ -1070,11 +1063,6 @@
       </dependency>
 
       <dependency>
-        <groupId>org.eclipse.jetty</groupId>
-        <artifactId>jetty-servlet-tester</artifactId>
-        <version>${jetty.version}</version>
-      </dependency>
-      <dependency>
         <groupId>commons-logging</groupId>
         <artifactId>commons-logging</artifactId>
         <version>${commons-logging.version}</version>
@@ -1161,7 +1149,7 @@
       <dependency>
         <groupId>org.apache.mina</groupId>
         <artifactId>mina-core</artifactId>
-        <version>2.0.29</version>
+        <version>2.0.31</version>
       </dependency>
       <dependency>
         <groupId>org.apache.sshd</groupId>
@@ -1988,6 +1976,16 @@
         <dependency>
           <groupId>org.apache.kerby</groupId>
           <artifactId>kerb-util</artifactId>
+          <version>${kerby.version}</version>
+        </dependency>
+        <dependency>
+          <groupId>org.apache.kerby</groupId>
+          <artifactId>kerby-asn1</artifactId>
+          <version>${kerby.version}</version>
+        </dependency>
+        <dependency>
+          <groupId>org.apache.kerby</groupId>
+          <artifactId>kerby-pkix</artifactId>
           <version>${kerby.version}</version>
         </dependency>
         <dependency>
