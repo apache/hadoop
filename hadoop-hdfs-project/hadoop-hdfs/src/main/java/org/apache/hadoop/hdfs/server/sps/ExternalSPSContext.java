@@ -20,7 +20,6 @@ package org.apache.hadoop.hdfs.server.sps;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.hadoop.classification.InterfaceAudience;
@@ -202,14 +201,9 @@ public class ExternalSPSContext implements Context {
   private static class ExternalBlockMovementListener
       implements BlockMovementListener {
 
-    private List<Block> actualBlockMovements = new ArrayList<>();
-
     @Override
     public void notifyMovementTriedBlocks(Block[] moveAttemptFinishedBlks) {
-      for (Block block : moveAttemptFinishedBlks) {
-        actualBlockMovements.add(block);
-      }
-      LOG.info("Movement attempted blocks: {}", actualBlockMovements);
+      LOG.info("Movement attempted blocks: {}", moveAttemptFinishedBlks.length);
     }
   }
 
