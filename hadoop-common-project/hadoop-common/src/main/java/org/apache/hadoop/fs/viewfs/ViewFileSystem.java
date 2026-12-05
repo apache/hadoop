@@ -126,6 +126,19 @@ public class ViewFileSystem extends FileSystem {
       this.fsCreator = fsCreator;
     }
 
+    /**
+     * Returns the cached child filesystem for the given URI, creating it on a
+     * cache miss.
+     *
+     * <p>The instance is created outside the write lock on purpose.
+     * {@link FsGetter#getNewInstance} calls {@code FileSystem#newInstance},
+     * which enters the global {@code FileSystem.CACHE} monitor and can block
+     * for seconds while connecting to the target filesystem. Holding the write
+     * lock across that call lets a concurrent {@code FileSystem.CACHE#closeAll}
+     * path, which holds the CACHE monitor and then calls {@link #clear()}, wait
+     * for the write lock while this thread waits for the CACHE monitor, which
+     * deadlocks the two threads.
+     */
     FileSystem get(URI uri, Configuration config) throws IOException {
       Key key = new Key(uri);
       FileSystem fs = null;
@@ -138,17 +151,34 @@ public class ViewFileSystem extends FileSystem {
       } finally {
         rwLock.readLock().unlock();
       }
+      fs = fsCreator.getNewInstance(uri, config);
+      FileSystem fsToClose = null;
       try {
         rwLock.writeLock().lock();
-        fs = map.get(key);
-        if (fs != null) {
+        FileSystem oldfs = map.get(key);
+        if (oldfs != null) {
+          // Another thread populated the cache first, discard our instance.
+          fsToClose = fs;
+          fs = oldfs;
           return fs;
         }
-        fs = fsCreator.getNewInstance(uri, config);
         map.put(key, fs);
         return fs;
       } finally {
         rwLock.writeLock().unlock();
+        // Closing enters FileSystem.CACHE, so it must happen outside the lock.
+        closeQuietly(fsToClose);
+      }
+    }
+
+    private void closeQuietly(FileSystem fs) {
+      if (fs == null) {
+        return;
+      }
+      try {
+        fs.close();
+      } catch (IOException e) {
+        LOG.warn("Fail closing unused child filesystem " + fs, e);
       }
     }
 
