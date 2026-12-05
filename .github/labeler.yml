@@ -18,42 +18,60 @@
 # under the License.
 #
 # Pull Request Labeler Github Action Configuration: https://github.com/marketplace/actions/labeler
+# Uses the actions/labeler v5+ format; see .github/workflows/labeler.yml.
 
 trunk:
-  - '**'
+  - base-branch: '^trunk$'
 INFRA:
-  - .asf.yaml
-  - .gitattributes
-  - .gitignore
-  - .github/**
-  - dev-support/**
-  - start-build-env.sh
+  - changed-files:
+      - any-glob-to-any-file:
+          - .asf.yaml
+          - .gitattributes
+          - .gitignore
+          - .github/**
+          - dev-support/**
+          - start-build-env.sh
 BUILD:
-  - '**/pom.xml'
+  - changed-files:
+      - any-glob-to-any-file: '**/pom.xml'
 COMMON:
-  - hadoop-common-project/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-common-project/**
 HDFS:
-  - hadoop-hdfs-project/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-hdfs-project/**
 RBF:
-  - hadoop-hdfs-project/hadoop-hdfs-rbf/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-hdfs-project/hadoop-hdfs-rbf/**
 NATIVE:
-  - hadoop-hdfs-project/hadoop-hdfs-native-client/**
-  - hadoop-common-project/hadoop-common/src/main/native/**
+  - changed-files:
+      - any-glob-to-any-file:
+          - hadoop-hdfs-project/hadoop-hdfs-native-client/**
+          - hadoop-common-project/hadoop-common/src/main/native/**
 YARN:
-  - hadoop-yarn-project/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-yarn-project/**
 MAPREDUCE:
-  - hadoop-mapreduce-project/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-mapreduce-project/**
 DISTCP:
-  - hadoop-tools/hadoop-distcp/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-tools/hadoop-distcp/**
 TOOLS:
-  - hadoop-tools/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-tools/**
 AWS:
-  - hadoop-tools/hadoop-aws/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-tools/hadoop-aws/**
 ABFS:
-  - hadoop-tools/hadoop-azure/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-tools/hadoop-azure/**
 DYNAMOMETER:
-  - hadoop-tools/hadoop-dynamometer/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-tools/hadoop-dynamometer/**
 BOS:
-  - hadoop-cloud-storage-project/hadoop-bos/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-cloud-storage-project/hadoop-bos/**
 MAVEN-PLUGINS:
-  - hadoop-maven-plugins/**
+  - changed-files:
+      - any-glob-to-any-file: hadoop-maven-plugins/**

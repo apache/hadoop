@@ -119,8 +119,9 @@ uses the default base repo. branch.
 From November 2026, ASF Infra disables `pull_request_target` for ASF
 repositories[^1]. The PR "Build" check no longer uses it; see
 [Build Checks for Fork Pull Requests](#build-checks-for-fork-pull-requests).
-At the time of writing, `labeler.yml` and `notify_cloud_aws.yml` still use it
-and must be migrated separately.
+Nor does PR labeling; see [Pull Request Labels](#pull-request-labels).
+At the time of writing, `notify_cloud_aws.yml` still uses it and must be
+migrated separately.
 
 #### workflow_run
 
@@ -191,6 +192,24 @@ Contributor setup and rerun steps are in
 [The "Build" Check on Pull Requests](pr-build-check.md), which the check
 links to when it finds no run.
 
+## Pull Request Labels
+
+`labeler.yml` adds component labels to open pull requests from the path
+rules in `.github/labeler.yml`, using _actions/labeler_[^21]. It replaced an
+earlier `pull_request_target` workflow:
+
+- It runs only on `schedule` (every 30 minutes) and `workflow_dispatch`, so
+  a new or updated pull request is labeled within about half an hour.
+  Scheduled runs revisit only pull requests updated in the last two hours; a
+  manual run labels every open pull request by default.
+- Its token has only `contents: read` and `pull-requests: write`. It checks
+  out only `.github` from the trusted branch, without persisting
+  credentials, and reads pull request metadata (base branch and changed file
+  names) through the API. It never checks out or runs pull request code.
+- It only adds labels (`sync-labels: false`). Labels added by hand stay, and
+  a label whose files a pull request no longer changes must be removed by
+  hand.
+
 ## Recent Supply Chain Attacks
 
 Here are a few of the more significant attacks recently exploiting insecure actions:
@@ -238,4 +257,4 @@ to the rest of the links in this document.
 [^18]: https://openssf.org/blog/2024/08/12/mitigating-attack-vectors-in-github-workflows/
 [^19]: https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
 [^20]: https://github.com/apache/infrastructure-actions/tree/fork-ci/v1.0.0/fork-ci
-
+[^21]: https://github.com/actions/labeler
