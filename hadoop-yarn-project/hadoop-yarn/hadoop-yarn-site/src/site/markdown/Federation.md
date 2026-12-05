@@ -265,8 +265,9 @@ SQL-Server scripts are located in **sbin/FederationStateStore/SQLServer/**.
   Note that the JSON is parsed with plain Jackson: the weights of both maps are
   keyed directly by the sub-cluster id and carry numeric values, and
   `headroomAlpha` is numeric. The `entry`-array form used by releases before
-  HADOOP-15984 (e.g. 3.4.x) is not accepted and makes the Router, AMRMProxy or
-  Global Policy Generator fail to initialize its policies at startup.
+  HADOOP-15984 (e.g. 3.4.x) is not accepted. Legacy entry-array parameters
+  stored in the State Store fail when loaded during policy generation, and
+  the affected queue is skipped; the Global Policy Generator keeps running.
 
 ##### How to configure the policy-manager
 
