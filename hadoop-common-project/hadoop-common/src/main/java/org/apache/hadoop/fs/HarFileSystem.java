@@ -47,9 +47,12 @@ import static org.apache.hadoop.fs.impl.PathCapabilitiesSupport.validatePathCapa
  * real files. The index files are of the form _masterindex
  * and _index. The master index is a level of indirection 
  * in to the index file to make the look ups faster. the index
- * file is sorted with hash code of the paths that it contains 
- * and the master index contains pointers to the positions in 
+ * file is sorted with hash code of the paths that it contains
+ * and the master index contains pointers to the positions in
  * index for ranges of hashcodes.
+ * <p>
+ * The file system is read-only: create, append, delete, rename and the other
+ * write operations are not supported.
  */
 
 public class HarFileSystem extends FileSystem {
@@ -409,6 +412,12 @@ public class HarFileSystem extends FileSystem {
     URI tmpURI = fsPath.toUri();
     //change this to Har uri 
     return new Path(uri.getScheme(), harAuth, tmpURI.getPath());
+  }
+
+  // the path of a har URI is the path in the underlying filesystem,
+  // so drop the har scheme and authority before passing it down
+  private Path getUnderlyingPath(Path path) {
+    return new Path(makeQualified(path).toUri().getPath());
   }
 
   /**
@@ -1288,7 +1297,7 @@ public class HarFileSystem extends FileSystem {
   @SuppressWarnings("deprecation")
   @Override
   public long getDefaultBlockSize(Path f) {
-    return fs.getDefaultBlockSize(f);
+    return fs.getDefaultBlockSize(getUnderlyingPath(f));
   }
 
   @SuppressWarnings("deprecation")
@@ -1299,16 +1308,6 @@ public class HarFileSystem extends FileSystem {
 
   @Override
   public short getDefaultReplication(Path f) {
-    return fs.getDefaultReplication(f);
-  }
-
-  @Override
-  public FSDataOutputStreamBuilder createFile(Path path) {
-    return fs.createFile(path);
-  }
-
-  @Override
-  public FSDataOutputStreamBuilder appendFile(Path path) {
-    return fs.appendFile(path);
+    return fs.getDefaultReplication(getUnderlyingPath(f));
   }
 }
