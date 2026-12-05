@@ -544,7 +544,7 @@ public class NMLeveldbStateStoreService extends NMStateStoreService {
   @Override
   public void storeContainerDiagnostics(ContainerId containerId,
       StringBuilder diagnostics) throws IOException {
-    LOG.debug("storeContainerDiagnostics: containerId={}, diagnostics=",
+    LOG.debug("storeContainerDiagnostics: containerId={}, diagnostics={}",
         containerId, diagnostics);
 
     String key = CONTAINERS_KEY_PREFIX + containerId.toString()
