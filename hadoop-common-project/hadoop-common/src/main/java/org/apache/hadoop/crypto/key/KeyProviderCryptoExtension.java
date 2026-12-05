@@ -27,9 +27,12 @@ import java.util.ListIterator;
 
 import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.classification.InterfaceAudience;
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.crypto.CipherSuite;
 import org.apache.hadoop.crypto.CryptoCodec;
 import org.apache.hadoop.crypto.Decryptor;
 import org.apache.hadoop.crypto.Encryptor;
+import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 
 /**
  * A KeyProvider with Cryptographic Extensions specifically for generating
@@ -278,6 +281,31 @@ public class KeyProviderCryptoExtension extends
       }
     };
 
+    /**
+     * Get the crypto codec for the key provider configuration.
+     *
+     * @return the codec.
+     * @throws IOException if no codec is available, for example when the
+     *     only configured codec is the native OpenSSL one and it failed its
+     *     self-test.
+     */
+    private CryptoCodec getCryptoCodec() throws IOException {
+      Configuration conf = keyProvider.getConf();
+      CryptoCodec cc = CryptoCodec.getInstance(conf);
+      if (cc == null) {
+        CipherSuite suite = CipherSuite.convert(conf.get(
+            CommonConfigurationKeysPublic.HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_KEY,
+            CommonConfigurationKeysPublic
+                .HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_DEFAULT));
+        throw new IOException("No crypto codec is available for the key "
+            + "provider. Check the codecs configured in "
+            + CommonConfigurationKeysPublic
+                .HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_KEY_PREFIX
+            + suite.getConfigSuffix() + " and their log messages.");
+      }
+      return cc;
+    }
+
     private DefaultCryptoExtension(KeyProvider keyProvider) {
       this.keyProvider = keyProvider;
     }
@@ -291,7 +319,7 @@ public class KeyProviderCryptoExtension extends
           "No KeyVersion exists for key '%s' ", encryptionKeyName);
       // Generate random bytes for new key and IV
 
-      CryptoCodec cc = CryptoCodec.getInstance(keyProvider.getConf());
+      CryptoCodec cc = getCryptoCodec();
       try {
         final byte[] newKey = new byte[encryptionKey.getMaterial().length];
         cc.generateSecureRandom(newKey);
@@ -343,7 +371,7 @@ public class KeyProviderCryptoExtension extends
       }
 
       final KeyVersion dek = decryptEncryptedKey(ekv);
-      final CryptoCodec cc = CryptoCodec.getInstance(keyProvider.getConf());
+      final CryptoCodec cc = getCryptoCodec();
       try {
         final Encryptor encryptor = cc.createEncryptor();
         return generateEncryptedKey(encryptor, ekNow, dek.getMaterial(),
@@ -360,7 +388,7 @@ public class KeyProviderCryptoExtension extends
       KeyVersion ekNow = null;
       Decryptor decryptor = null;
       Encryptor encryptor = null;
-      try (CryptoCodec cc = CryptoCodec.getInstance(keyProvider.getConf())) {
+      try (CryptoCodec cc = getCryptoCodec()) {
         decryptor = cc.createDecryptor();
         encryptor = cc.createEncryptor();
         ListIterator<EncryptedKeyVersion> iter = ekvs.listIterator();
@@ -449,7 +477,7 @@ public class KeyProviderCryptoExtension extends
           KeyProviderCryptoExtension.EEK,
           encryptedKeyVersion.getEncryptedKeyVersion().getVersionName());
 
-      try (CryptoCodec cc = CryptoCodec.getInstance(keyProvider.getConf())) {
+      try (CryptoCodec cc = getCryptoCodec()) {
         final Decryptor decryptor = cc.createDecryptor();
         return decryptEncryptedKey(decryptor, encryptionKey,
             encryptedKeyVersion);

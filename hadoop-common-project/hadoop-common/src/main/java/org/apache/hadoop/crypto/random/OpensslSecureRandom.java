@@ -18,8 +18,10 @@
 package org.apache.hadoop.crypto.random;
 
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.hadoop.classification.InterfaceAudience;
+import org.apache.hadoop.classification.VisibleForTesting;
 import org.apache.hadoop.util.NativeCodeLoader;
 import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.util.PerformanceAdvisory;
@@ -48,7 +50,9 @@ public class OpensslSecureRandom extends Random {
       LoggerFactory.getLogger(OpensslSecureRandom.class.getName());
   
   /** If native SecureRandom unavailable, use java SecureRandom */
-  private java.security.SecureRandom fallback = null;
+  private volatile java.security.SecureRandom fallback = null;
+  /** Warn once per JVM when the native RAND_bytes call fails. */
+  private static final AtomicBoolean FALLBACK_WARNED = new AtomicBoolean();
   private static boolean nativeEnabled = false;
   static {
     if (NativeCodeLoader.isNativeCodeLoaded() &&
@@ -82,9 +86,28 @@ public class OpensslSecureRandom extends Random {
    */
   @Override
   public void nextBytes(byte[] bytes) {
-    if (!nativeEnabled || !nextRandBytes(bytes)) {
-      fallback.nextBytes(bytes);
+    if (!nativeEnabled || !nativeNextBytes(bytes)) {
+      java.security.SecureRandom f = fallback;
+      if (f == null) {
+        f = createFallback();
+      }
+      f.nextBytes(bytes);
     }
+  }
+
+  /**
+   * The fallback is created eagerly only when native code is unavailable.
+   * Create it on first use when the native RAND_bytes call fails.
+   */
+  private synchronized java.security.SecureRandom createFallback() {
+    if (fallback == null) {
+      if (FALLBACK_WARNED.compareAndSet(false, true)) {
+        LOG.warn("Native OpenSSL RAND_bytes failed, falling back to " +
+            "Java SecureRandom.");
+      }
+      fallback = new java.security.SecureRandom();
+    }
+    return fallback;
   }
   
   @Override
@@ -118,5 +141,11 @@ public class OpensslSecureRandom extends Random {
   }
   
   private native static void initSR();
+  /** Seam over the native call so tests can simulate a RAND_bytes failure. */
+  @VisibleForTesting
+  boolean nativeNextBytes(byte[] bytes) {
+    return nextRandBytes(bytes);
+  }
+
   private native boolean nextRandBytes(byte[] bytes); 
 }

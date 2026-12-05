@@ -25,8 +25,10 @@ import org.apache.commons.codec.binary.Base64;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.classification.InterfaceStability;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.crypto.CipherSuite;
 import org.apache.hadoop.crypto.CryptoCodec;
 import org.apache.hadoop.crypto.CryptoInputStream;
+import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.crypto.CryptoFSDataInputStream;
@@ -62,8 +64,8 @@ public class CryptoUtils {
    * @throws IOException exception in case of error
    */
   public static byte[] createIV(Configuration conf) throws IOException {
-    CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
     if (isEncryptedSpillEnabled(conf)) {
+      CryptoCodec cryptoCodec = getCryptoCodec(conf);
       byte[] iv = new byte[cryptoCodec.getCipherSuite().getAlgorithmBlockSize()];
       cryptoCodec.generateSecureRandom(iv);
       cryptoCodec.close();
@@ -78,12 +80,29 @@ public class CryptoUtils {
     if (!isEncryptedSpillEnabled(conf)) {
       return 0;
     }
-    final CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
+    final CryptoCodec cryptoCodec = getCryptoCodec(conf);
     try {
       return cryptoCodec.getCipherSuite().getAlgorithmBlockSize() + 8;
     } finally {
       cryptoCodec.close();
     }
+  }
+
+  private static CryptoCodec getCryptoCodec(Configuration conf)
+      throws IOException {
+    CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
+    if (cryptoCodec == null) {
+      CipherSuite suite = CipherSuite.convert(conf.get(
+          CommonConfigurationKeysPublic.HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_KEY,
+          CommonConfigurationKeysPublic
+              .HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_DEFAULT));
+      throw new IOException("No crypto codec is available for "
+          + "encrypted intermediate data. Check the codecs configured in "
+          + CommonConfigurationKeysPublic
+              .HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_KEY_PREFIX
+          + suite.getConfigSuffix() + " and their log messages.");
+    }
+    return cryptoCodec;
   }
 
   private static byte[] getEncryptionKey() throws IOException {
@@ -137,7 +156,7 @@ public class CryptoUtils {
         LOG.debug("IV written to Stream ["
             + Base64.encodeBase64URLSafeString(iv) + "]");
       }
-      return new CryptoFSDataOutputStream(out, CryptoCodec.getInstance(conf),
+      return new CryptoFSDataOutputStream(out, getCryptoCodec(conf),
           getBufferSize(conf), getEncryptionKey(), iv, closeOutputStream);
     } else {
       return out;
@@ -173,7 +192,7 @@ public class CryptoUtils {
       byte[] offsetArray = new byte[8];
       IOUtils.readFully(in, offsetArray, 0, 8);
       long offset = ByteBuffer.wrap(offsetArray).getLong();
-      CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
+      CryptoCodec cryptoCodec = getCryptoCodec(conf);
       byte[] iv = 
           new byte[cryptoCodec.getCipherSuite().getAlgorithmBlockSize()];
       IOUtils.readFully(in, iv, 0, 
@@ -204,7 +223,7 @@ public class CryptoUtils {
   public static FSDataInputStream wrapIfNecessary(Configuration conf,
       FSDataInputStream in) throws IOException {
     if (isEncryptedSpillEnabled(conf)) {
-      CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
+      CryptoCodec cryptoCodec = getCryptoCodec(conf);
       int bufferSize = getBufferSize(conf);
       // Not going to be used... but still has to be read...
       // Since the O/P stream always writes it..
