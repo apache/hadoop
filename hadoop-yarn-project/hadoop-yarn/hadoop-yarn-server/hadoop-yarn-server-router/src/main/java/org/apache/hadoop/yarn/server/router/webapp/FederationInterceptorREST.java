@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.CompletionService;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -213,6 +214,12 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
 
   private static final Logger LOG = LoggerFactory.getLogger(FederationInterceptorREST.class);
 
+  /**
+   * Maximum time in seconds to wait for in-flight forwarded calls to finish
+   * before closing the per-subcluster interceptor clients in {@link #shutdown()}.
+   */
+  private static final int SHUTDOWN_TIMEOUT_SECONDS = 30;
+
   private int numSubmitRetries;
   private FederationStateStoreFacade federationFacade;
   private RouterPolicyFacade policyFacade;
@@ -226,6 +233,15 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
 
   private Map<SubClusterId, DefaultRequestInterceptorREST> interceptors;
   private LRUCacheHashMap<RouterAppInfoCacheKey, AppsInfo> appInfosCaches;
+
+  /**
+   * Set to true by {@link #shutdown()} while holding the {@link #interceptors}
+   * creation lock, before the per-subcluster interceptors are closed. Checked
+   * by {@link #getOrCreateInterceptorForSubCluster(SubClusterId, String)} under
+   * the same lock so no interceptor (and therefore no Jersey client) can be
+   * created after shutdown has started.
+   */
+  private volatile boolean isShutdown = false;
 
   /**
    * Thread pool used for asynchronous operations.
@@ -254,7 +270,7 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
         YarnConfiguration.ROUTER_CLIENTRM_SUBMIT_RETRY,
         YarnConfiguration.DEFAULT_ROUTER_CLIENTRM_SUBMIT_RETRY);
 
-    interceptors = new HashMap<>();
+    interceptors = new ConcurrentHashMap<>();
     routerMetrics = RouterMetrics.getMetrics();
     threadpool = HadoopExecutors.newCachedThreadPool(new ThreadFactoryBuilder()
         .setNameFormat("FederationInterceptorREST #%d")
@@ -357,13 +373,38 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
   @VisibleForTesting
   protected DefaultRequestInterceptorREST getOrCreateInterceptorForSubCluster(
       SubClusterId subClusterId, String webAppAddress) {
-    DefaultRequestInterceptorREST interceptor = getInterceptorForSubCluster(subClusterId);
     String webAppAddressWithScheme =
         WebAppUtils.getHttpSchemePrefix(this.getConf()) + webAppAddress;
-    if (interceptor == null || !webAppAddressWithScheme.equals(interceptor.getWebAppAddress())) {
-      interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
+    // Synchronized so concurrent request threads cannot create two
+    // interceptors for the same SubCluster. The map itself is a
+    // ConcurrentHashMap, so shutdown() can iterate it safely while
+    // creation is in progress.
+    synchronized (interceptors) {
+      // Refuse to create new interceptors once shutdown() has started, so no
+      // client can be created after the per-subcluster clients are closed.
+      // The check is inside the synchronized block: a thread that completed
+      // creation before shutdown() took the lock has its interceptor in the
+      // map and gets it closed by shutdown(); a thread arriving later fails
+      // fast here instead of leaking a client.
+      if (isShutdown) {
+        throw new IllegalStateException(
+            "FederationInterceptorREST has been shut down; cannot create "
+                + "interceptor for subcluster " + subClusterId);
+      }
+      DefaultRequestInterceptorREST interceptor = getInterceptorForSubCluster(subClusterId);
+      if (interceptor == null) {
+        interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
+      } else if (!webAppAddressWithScheme.equals(interceptor.getWebAppAddress())) {
+        // The RM web address changed for this SubCluster. Shut down the
+        // displaced interceptor before overwriting the map entry so its
+        // now-persistent Jersey client cannot leak; pipeline shutdown via
+        // RequestInterceptorChainWrapper#finalize would never reach it
+        // once it is removed from the map.
+        interceptor.shutdown();
+        interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
+      }
+      return interceptor;
     }
-    return interceptor;
   }
 
   /**
@@ -3376,7 +3417,31 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
   @Override
   public void shutdown() {
     if (threadpool != null) {
+      // Let in-flight forwarded calls finish before closing the clients
+      // they use. ExecutorService.shutdown() only stops new submissions.
       threadpool.shutdown();
+      try {
+        if (!threadpool.awaitTermination(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+          LOG.warn("Router interceptor threadpool did not terminate within {} seconds.",
+              SHUTDOWN_TIMEOUT_SECONDS);
+          threadpool.shutdownNow();
+        }
+      } catch (InterruptedException e) {
+        threadpool.shutdownNow();
+        Thread.currentThread().interrupt();
+      }
+    }
+    if (interceptors != null) {
+      // Take the creation lock and set the shutdown flag under it before
+      // closing the clients. Any in-flight getOrCreateInterceptorForSubCluster
+      // call either finishes its creation before this lock is taken (its
+      // interceptor is then in the map and is closed below) or blocks and
+      // then fails fast on the flag instead of creating an interceptor whose
+      // client would never be closed.
+      synchronized (interceptors) {
+        isShutdown = true;
+        interceptors.values().forEach(DefaultRequestInterceptorREST::shutdown);
+      }
     }
   }
 
