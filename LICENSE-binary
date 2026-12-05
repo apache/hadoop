@@ -551,6 +551,7 @@ ember-resolver v2.0.3
 ember-spin-spinner v0.2.3
 ember-truth-helpers v1.2.0
 jquery v2.1.4
+jquery v3.7.1 (YARN Application Catalog)
 jquery-ui v1.11.4
 loader.js v3.3.0
 momentjs v2.10.6
