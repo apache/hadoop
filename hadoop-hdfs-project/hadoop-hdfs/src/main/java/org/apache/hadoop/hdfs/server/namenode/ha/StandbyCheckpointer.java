@@ -208,12 +208,6 @@ public class StandbyCheckpointer {
       long prevCheckpointTxId = img.getStorage().getMostRecentCheckpointTxId();
       long thisCheckpointTxId = img.getCorrectLastAppliedOrWrittenTxId();
       assert thisCheckpointTxId >= prevCheckpointTxId;
-      if (thisCheckpointTxId == prevCheckpointTxId) {
-        LOG.info("A checkpoint was triggered but the Standby Node has not " +
-            "received any transactions since the last checkpoint at txid {}. " +
-            "Skipping...", thisCheckpointTxId);
-        return;
-      }
 
       if (namesystem.isRollingUpgrade()
           && !namesystem.getFSImage().hasRollbackFSImage()) {
@@ -222,6 +216,18 @@ public class StandbyCheckpointer {
         imageType = NameNodeFile.IMAGE_ROLLBACK;
       } else {
         imageType = NameNodeFile.IMAGE;
+      }
+      if (imageType == NameNodeFile.IMAGE_ROLLBACK
+          && !namesystem.getEditLogTailer().isRollbackCheckpointReady()) {
+        LOG.info("Waiting for a finalized segment boundary before saving rollback image");
+        return;
+      }
+      if (thisCheckpointTxId == prevCheckpointTxId
+          && imageType != NameNodeFile.IMAGE_ROLLBACK) {
+        LOG.info("A checkpoint was triggered but the Standby Node has not " +
+            "received any transactions since the last checkpoint at txid {}. " +
+            "Skipping...", thisCheckpointTxId);
+        return;
       }
       img.saveNamespace(namesystem, imageType, canceler);
       txid = img.getStorage().getMostRecentCheckpointTxId();
@@ -241,7 +247,11 @@ public class StandbyCheckpointer {
     } finally {
       namesystem.cpUnlock();
     }
+    uploadCheckpoint(imageType, txid);
+  }
 
+  private void uploadCheckpoint(NameNodeFile imageType, long txid)
+      throws InterruptedException, IOException {
     // Upload the saved checkpoint back to remote NNs
     // Do this in a separate thread to avoid blocking transition to active, but don't allow more
     // than the expected number of tasks to run or queue up
@@ -483,6 +493,12 @@ public class StandbyCheckpointer {
             // on all nodes, we build the checkpoint. However, we only ship the checkpoint if have a
             // rollback request, are the checkpointer, are outside the quiet period.
             doCheckpoint();
+            if (needRollbackCheckpoint && !namesystem.getFSImage().hasRollbackFSImage()) {
+              // The tailer must reach END first. Release cpLock and avoid a
+              // busy loop starving replay, even with one transaction per batch.
+              Thread.sleep(1000);
+              continue;
+            }
 
             // reset needRollbackCheckpoint to false only when we finish a ckpt
             // for rollback image
