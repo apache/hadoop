@@ -1364,7 +1364,7 @@ public class RawLocalFileSystem extends FileSystem {
   @Deprecated
   private FileStatus deprecatedGetFileLinkStatusInternal(final Path f)
       throws IOException {
-    String target = FileUtil.readLink(new File(f.toString()));
+    String target = FileUtil.readLink(pathToFile(f));
 
     try {
       FileStatus fs = getFileStatus(f);
@@ -1383,7 +1383,7 @@ public class RawLocalFileSystem extends FileSystem {
           fs.getOwner(),
           fs.getGroup(),
           new Path(target),
-          f);
+          makeQualified(new Path(f.toUri().getPath())));
     } catch (FileNotFoundException e) {
       /* The exists method in the File class returns false for dangling
        * links so we can get a FileNotFoundException for links that exist.
@@ -1393,7 +1393,8 @@ public class RawLocalFileSystem extends FileSystem {
        */
       if (!target.isEmpty()) {
         return new FileStatus(0, false, 0, 0, 0, 0, FsPermission.getDefault(),
-            "", "", new Path(target), f);
+            "", "", new Path(target),
+            makeQualified(new Path(f.toUri().getPath())));
       }
       // f refers to a file or directory that does not exist
       throw e;
