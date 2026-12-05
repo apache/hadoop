@@ -630,11 +630,14 @@ javax.cache:cache-api:1.1.1
 javax.servlet:javax.servlet-api:3.1.0
 javax.servlet.jsp:jsp-api:2.1
 javax.websocket:javax.websocket-api:1.0
+org.glassfish:javax.json:1.1.4
 
 Eclipse Distribution License (EDL) 1.0
 --------------------------
 
+jakarta.json:jakarta.json-api:1.1.6
 jakarta.xml.bind:jakarta.xml.bind-api:2.3.3
+org.eclipse.persistence:org.eclipse.persistence.moxy:2.7.14
 org.glassfish.jaxb:jaxb-runtime:2.3.9
 
 Eclipse Public License 1.0
