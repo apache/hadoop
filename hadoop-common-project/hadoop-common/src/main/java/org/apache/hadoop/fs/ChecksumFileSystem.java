@@ -483,7 +483,10 @@ public abstract class ChecksumFileSystem extends FilterFileSystem {
 
       // If the stream doesn't have checksums, just delegate.
       if (dataStreamToHandleVectorIO()) {
-        LOG.debug("No checksums for vectored read, delegating to inner stream");
+        LOG.debug("Checksums unavailable for vectored read, delegating to inner stream");
+        // The inner stream does not validate overlapping ranges; keep the
+        // range contract of this class on the delegated path too.
+        validateAndSortRanges(ranges, Optional.empty());
         datas.readVectored(ranges, allocate, release);
         return;
       }
@@ -628,7 +631,7 @@ public abstract class ChecksumFileSystem extends FilterFileSystem {
      * the data stream.
      */
     private boolean dataStreamToHandleVectorIO() {
-      return sums == null;
+      return !needChecksum();
     }
 
     /**
