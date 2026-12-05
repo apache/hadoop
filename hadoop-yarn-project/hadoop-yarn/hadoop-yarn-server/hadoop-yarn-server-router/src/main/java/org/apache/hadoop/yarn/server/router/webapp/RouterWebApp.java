@@ -19,6 +19,7 @@
 package org.apache.hadoop.yarn.server.router.webapp;
 
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.JAXBContextResolver;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.JsonProviderFeature;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.yarn.server.router.Router;
 import org.apache.hadoop.yarn.webapp.WebApp;
@@ -60,7 +61,8 @@ public class RouterWebApp extends WebApp implements YarnWebParams {
     config.packages("org.apache.hadoop.yarn.server.router.webapp");
     config.register(new JerseyBinder());
     config.register(RouterWebServices.class);
-    config.register(new JettisonFeature()).register(JAXBContextResolver.class);
+    config.register(new JettisonFeature()).register(JAXBContextResolver.class)
+        .register(JsonProviderFeature.class);
     return config;
   }
 

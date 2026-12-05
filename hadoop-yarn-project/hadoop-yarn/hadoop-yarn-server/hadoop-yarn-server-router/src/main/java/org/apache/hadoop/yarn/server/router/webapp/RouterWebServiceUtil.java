@@ -61,6 +61,8 @@ import org.apache.hadoop.yarn.exceptions.YarnException;
 import org.apache.hadoop.yarn.security.client.RMDelegationTokenIdentifier;
 import org.apache.hadoop.yarn.server.federation.store.records.SubClusterInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.RMWebAppUtil;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.ExcludeRootJSONProvider;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.IncludeRootJSONProvider;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.AppInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.AppsInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ClusterMetricsInfo;
@@ -92,6 +94,26 @@ public final class RouterWebServiceUtil {
       LoggerFactory.getLogger(RouterWebServiceUtil.class.getName());
 
   private final static String PARTIAL_REPORT = "Partial Report ";
+
+  /**
+   * JSON providers shared by forwarded calls, built from the Router's
+   * configuration so the custom-DAO serialization settings honored by the
+   * Router web app's own providers (YARN_HTTP_WEBAPP_CUSTOM_DAO_CLASSES and
+   * the custom-unwrapped-DAO properties) also apply on the forwarding path.
+   * Rebuilt only if the Configuration instance changes, so the
+   * ClassSerialisationConfig sets are normally built once.
+   */
+  private static IncludeRootJSONProvider includeRootJSONProvider;
+  private static ExcludeRootJSONProvider excludeRootJSONProvider;
+  private static Configuration jsonProvidersConf;
+
+  private static synchronized void initJSONProviders(Configuration conf) {
+    if (jsonProvidersConf != conf) {
+      includeRootJSONProvider = new IncludeRootJSONProvider(conf);
+      excludeRootJSONProvider = new ExcludeRootJSONProvider(conf);
+      jsonProvidersConf = conf;
+    }
+  }
 
   /** Disable constructor. */
   private RouterWebServiceUtil() {
@@ -207,6 +229,14 @@ public final class RouterWebServiceUtil {
     String webAddress = scheme + socketAddress.getHostName() + ":"
         + socketAddress.getPort();
     Client client1 = ClientBuilder.newClient();
+    // The same JSON providers the Router web app registers, configured with
+    // the in-scope configuration so custom-DAO serialization settings apply
+    // on forwarded request entities too (e.g. an unwrapped JSON AppState on
+    // updateAppState can be serialized to application/json instead of
+    // failing with MessageBodyWriter not found) (YARN-12086).
+    initJSONProviders(conf);
+    client1.register(includeRootJSONProvider);
+    client1.register(excludeRootJSONProvider);
     WebTarget webResource = client1.target(webAddress);
 
     if (additionalPath != null && !additionalPath.isEmpty()) {
