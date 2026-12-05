@@ -17,7 +17,10 @@
  */
 package org.apache.hadoop.yarn.api.records.timelineservice.writer;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.type.TypeFactory;
+import com.fasterxml.jackson.module.jaxb.JaxbAnnotationIntrospector;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntities;
 
 import javax.ws.rs.Consumes;
@@ -41,7 +44,19 @@ import java.nio.charset.StandardCharsets;
 @Consumes(MediaType.APPLICATION_JSON)
 public class TimelineEntitiesWriter implements MessageBodyWriter<TimelineEntities> {
 
-  private ObjectMapper objectMapper = new ObjectMapper();
+  private static final ObjectMapper OBJECT_MAPPER = newObjectMapper();
+
+  private static ObjectMapper newObjectMapper() {
+    // Mirror YarnJacksonJaxbJsonProvider.configObjectMapper (the 3.4 shape):
+    // JAXB-annotation-driven serialization with NON_NULL inclusion, so the
+    // emitted JSON is identical to what a 3.4.x client sends and is accepted
+    // by both a 3.4.3 collector and this reader.
+    ObjectMapper mapper = new ObjectMapper();
+    mapper.setAnnotationIntrospector(
+        new JaxbAnnotationIntrospector(TypeFactory.defaultInstance()));
+    mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
+    return mapper;
+  }
 
   @Override
   public boolean isWriteable(Class<?> type, Type genericType,
@@ -53,7 +68,7 @@ public class TimelineEntitiesWriter implements MessageBodyWriter<TimelineEntitie
   public void writeTo(TimelineEntities timelineEntities, Class<?> type, Type genericType,
       Annotation[] annotations, MediaType mediaType, MultivaluedMap<String, Object> httpHeaders,
       OutputStream entityStream) throws IOException, WebApplicationException {
-    String entity = objectMapper.writeValueAsString(timelineEntities);
+    String entity = OBJECT_MAPPER.writeValueAsString(timelineEntities);
     entityStream.write(entity.getBytes(StandardCharsets.UTF_8));
   }
 

@@ -31,11 +31,11 @@ import javax.xml.bind.annotation.XmlRootElement;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.classification.InterfaceStability;
 import org.apache.hadoop.yarn.util.TimelineServiceHelper;
-
-import com.fasterxml.jackson.annotation.JsonSetter;
 
 /**
  * The basic timeline entity data structure for timeline service v2. Timeline
@@ -196,7 +196,7 @@ public class TimelineEntity implements Comparable<TimelineEntity> {
   }
 
   @XmlElement(name = "id")
-  @JsonIgnore
+  @JsonProperty("id")
   public String getId() {
     if (real == null) {
       return identifier.id;
@@ -205,6 +205,7 @@ public class TimelineEntity implements Comparable<TimelineEntity> {
     }
   }
 
+  @JsonSetter("id")
   public void setId(String id) {
     if (real == null) {
       identifier.id = id;

@@ -26,7 +26,10 @@ import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlElement;
 import javax.xml.bind.annotation.XmlRootElement;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.classification.InterfaceStability;
 import org.apache.hadoop.yarn.exceptions.YarnRuntimeException;
@@ -94,6 +97,7 @@ public class TimelineMetric {
    */
   // required by JAXB
   @XmlElement(name = "aggregationOp")
+  @JsonProperty("aggregationOp")
   public TimelineMetricOperation getRealtimeAggregationOp() {
     return realtimeAggregationOp;
   }
@@ -104,6 +108,8 @@ public class TimelineMetric {
    * @param op A timeline metric operation that the metric should perform on
    *           real time aggregations
    */
+  @JsonSetter("aggregationOp")
+  @JsonAlias("realtimeAggregationOp")
   public void setRealtimeAggregationOp(
       final TimelineMetricOperation op) {
     this.realtimeAggregationOp = op;
