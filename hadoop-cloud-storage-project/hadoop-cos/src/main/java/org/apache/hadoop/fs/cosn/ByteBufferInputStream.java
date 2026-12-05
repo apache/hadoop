@@ -52,12 +52,12 @@ public class ByteBufferInputStream extends InputStream {
 
   @Override
   public int read(byte[] b, int off, int len) throws IOException {
-    if (null == this.byteBuffer) {
-      throw new IOException("this byte buffer for InputStream is null");
-    }
     Objects.checkFromIndexSize(off, len, b.length);
     if (len == 0) {
       return 0;
+    }
+    if (null == this.byteBuffer) {
+      throw new IOException("this byte buffer for InputStream is null");
     }
     int remaining = this.byteBuffer.remaining();
     if (remaining == 0) {

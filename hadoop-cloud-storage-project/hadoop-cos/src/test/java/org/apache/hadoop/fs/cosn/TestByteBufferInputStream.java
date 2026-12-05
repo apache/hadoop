@@ -132,5 +132,14 @@ public class TestByteBufferInputStream {
         new ByteBufferInputStream(ByteBuffer.wrap(randomBytes(4)));
     in.close();
     assertThrows(IOException.class, () -> in.read(new byte[4], 0, 4));
+    // as with the InputStream default, the arguments are validated and a
+    // zero-length read returns 0 before the closed state is looked at
+    assertEquals(0, in.read(new byte[4], 0, 0));
+    assertEquals(0, in.read(new byte[4], 4, 0));
+    assertThrows(IndexOutOfBoundsException.class,
+        () -> in.read(new byte[4], 0, 5));
+    assertThrows(IndexOutOfBoundsException.class,
+        () -> in.read(new byte[4], -1, 1));
+    assertThrows(NullPointerException.class, () -> in.read(null, 0, 1));
   }
 }
