@@ -19,7 +19,6 @@ package org.apache.hadoop.hdfs.server.namenode.snapshot;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -482,12 +481,16 @@ public class TestSnapshot {
 
     hdfs.allowSnapshot(dir);
     Path snapshotPath = hdfs.createSnapshot(dir, "s1");
-    FileStatus oldSnapshotStatus = hdfs.getFileStatus(snapshotPath);
+    long snapshotMtimeBeforeRename =
+        hdfs.getFileStatus(snapshotPath).getModificationTime();
+    // Snapshot creation and rename can otherwise get the same millisecond timestamp.
+    GenericTestUtils.waitFor(
+        () -> Time.now() > snapshotMtimeBeforeRename, 1, 10000);
     hdfs.renameSnapshot(dir, "s1", "s2");
     Path snapshotRenamePath = new Path("/dir/.snapshot/s2");
     FileStatus newSnapshotStatus = hdfs.getFileStatus(snapshotRenamePath);
-    assertNotEquals(oldSnapshotStatus.getModificationTime(),
-        newSnapshotStatus.getModificationTime());
+    assertTrue("Renaming a snapshot must advance its mtime",
+        newSnapshotStatus.getModificationTime() > snapshotMtimeBeforeRename);
   }
 
   /**
@@ -501,12 +504,16 @@ public class TestSnapshot {
     DFSTestUtil.createFile(hdfs, subFile, BLOCKSIZE, REPLICATION, seed);
 
     hdfs.allowSnapshot(dir);
-    Path snapshotPath = hdfs.createSnapshot(dir, "s1");
-    FileStatus oldSnapshotStatus = hdfs.getFileStatus(snapshotPath);
+    hdfs.createSnapshot(dir, "s1");
+    long dirMtimeBeforeDeletion = hdfs.getFileStatus(dir).getModificationTime();
+    // Snapshot creation and deletion can otherwise get the same millisecond
+    // timestamp, even when deletion correctly updates the directory mtime.
+    GenericTestUtils.waitFor(
+        () -> Time.now() > dirMtimeBeforeDeletion, 1, 10000);
     hdfs.deleteSnapshot(dir, "s1");
     FileStatus dirStatus = hdfs.getFileStatus(dir);
-    assertNotEquals(dirStatus.getModificationTime(),
-        oldSnapshotStatus.getModificationTime());
+    assertTrue("Deleting a snapshot must advance the snapshottable directory mtime",
+        dirStatus.getModificationTime() > dirMtimeBeforeDeletion);
     cluster.restartNameNodes();
     FileStatus newSnapshotStatus = hdfs.getFileStatus(dir);
     assertEquals(dirStatus.getModificationTime(),
