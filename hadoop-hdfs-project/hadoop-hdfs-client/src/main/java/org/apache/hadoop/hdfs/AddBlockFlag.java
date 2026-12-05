@@ -29,6 +29,13 @@ import java.util.EnumSet;
 /**
  * AddBlockFlag provides hints for new block allocation and placement.
  * Users can use this flag to control <em>per DFSOutputStream</em>
+ * <p>
+ * Under Router-based federation the subcluster NameNode takes the writer from
+ * the RPC peer, which is the router host unless the client address is honored
+ * through {@code dfs.namenode.ip-proxy-users}. {@link #NO_LOCAL_RACK} and
+ * {@link #NO_LOCAL_WRITE} are therefore evaluated against the router's
+ * location, not the client's, and have no effect unless that location resolves
+ * to a DataNode or to a rack that holds DataNodes.
  * @see ClientProtocol#addBlock(String, String, ExtendedBlock, DatanodeInfo[],
  *      long, String[], EnumSet)
  */
@@ -55,9 +62,9 @@ public enum AddBlockFlag {
 
   /**
    * Advise that a block replica NOT be written to the local rack DataNode where
-   * 'local' means the same host as the client is being run on.
+   * 'local' means the same rack as the client is being run on.
    *
-   * @see CreateFlag#NO_LOCAL_WRITE
+   * @see CreateFlag#NO_LOCAL_RACK
    */
   NO_LOCAL_RACK((short) 0x03);
 

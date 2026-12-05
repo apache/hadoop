@@ -52,8 +52,6 @@ import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.concurrent.TimeUnit;
 
-import javax.ws.rs.core.MediaType;
-
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.input.BoundedInputStream;
 import org.apache.hadoop.conf.Configuration;
@@ -490,13 +488,10 @@ public class WebHdfsFileSystem extends FileSystem
     // is left intact for the caller to report, and getInputStream is not
     // called for a response that has no input stream to give.
     final String contentType = c.getContentType();
-    if (contentType != null) {
-      final MediaType parsed = MediaType.valueOf(contentType);
-      if (!MediaType.APPLICATION_JSON_TYPE.isCompatible(parsed)) {
-        throw new IOException("Content-Type \"" + contentType
-            + "\" is incompatible with \"" + MediaType.APPLICATION_JSON
-            + "\" (parsed=\"" + parsed + "\")");
-      }
+    if (contentType != null
+        && !JsonUtilClient.isJsonCompatible(contentType)) {
+      throw new IOException("Content-Type \"" + contentType
+          + "\" is incompatible with \"application/json\"");
     }
     final InputStream in = useErrorStream ?
         c.getErrorStream() : c.getInputStream();
@@ -804,7 +799,7 @@ public class WebHdfsFileSystem extends FileSystem
           conn.getOutputStream().close();
         } else {
           conn.setRequestProperty("Content-Type",
-              MediaType.APPLICATION_OCTET_STREAM);
+              "application/octet-stream");
           conn.setChunkedStreamingMode(32 << 10); //32kB-chunk
         }
         break;

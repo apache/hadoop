@@ -2246,7 +2246,7 @@ public final class RouterMetrics {
     numUpdateAppPriorityFailedRetrieved.incr();
   }
 
-  public void incrUpdateApplicationTimeoutsRetrieved() {
+  public void incrUpdateApplicationTimeoutsFailedRetrieved() {
     numUpdateAppTimeoutsFailedRetrieved.incr();
   }
 
