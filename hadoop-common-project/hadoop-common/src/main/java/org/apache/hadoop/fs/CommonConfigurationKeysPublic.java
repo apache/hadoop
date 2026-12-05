@@ -948,6 +948,20 @@ public class CommonConfigurationKeysPublic {
   public static final String HADOOP_SECURITY_OPENSSL_ENGINE_ID_KEY =
           "hadoop.security.openssl.engine.id";
   /**
+   * What to do when the native OpenSSL AES-CTR codec fails its self-test:
+   * "fallback", "fail-in-fips" or "fail".
+   * @see
+   * <a href="{@docRoot}/../hadoop-project-dist/hadoop-common/core-default.xml">
+   * core-default.xml</a>
+   */
+  public static final String
+      HADOOP_SECURITY_CRYPTO_OPENSSL_SELF_TEST_ON_FAILURE_KEY =
+      "hadoop.security.crypto.openssl.self-test.on-failure";
+  /** Default value for {@link
+   * #HADOOP_SECURITY_CRYPTO_OPENSSL_SELF_TEST_ON_FAILURE_KEY}. */
+  public static final String
+      HADOOP_SECURITY_CRYPTO_OPENSSL_SELF_TEST_ON_FAILURE_DEFAULT = "fallback";
+  /**
    * @see
    * <a href="{@docRoot}/../hadoop-project-dist/hadoop-common/core-default.xml">
    * core-default.xml</a>

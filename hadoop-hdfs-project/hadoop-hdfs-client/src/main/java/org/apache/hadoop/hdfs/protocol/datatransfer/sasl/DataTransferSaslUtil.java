@@ -18,6 +18,7 @@
 package org.apache.hadoop.hdfs.protocol.datatransfer.sasl;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_RPC_PROTECTION;
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_KEY_PREFIX;
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_SASL_PROPS_RESOLVER_CLASS;
 import static org.apache.hadoop.hdfs.client.HdfsClientConfigKeys.DFS_DATA_TRANSFER_PROTECTION_KEY;
 import static org.apache.hadoop.hdfs.client.HdfsClientConfigKeys.DFS_DATA_TRANSFER_SASL_PROPS_RESOLVER_CLASS_KEY;
@@ -338,12 +339,11 @@ public final class DataTransferSaslUtil {
           int keyLen = conf.getInt(
               DFS_ENCRYPT_DATA_TRANSFER_CIPHER_KEY_BITLENGTH_KEY,
               DFS_ENCRYPT_DATA_TRANSFER_CIPHER_KEY_BITLENGTH_DEFAULT) / 8;
-          CryptoCodec codec = CryptoCodec.getInstance(conf, suite);
+          CryptoCodec codec = getCryptoCodec(conf, suite);
           byte[] inKey = new byte[keyLen];
           byte[] inIv = new byte[suite.getAlgorithmBlockSize()];
           byte[] outKey = new byte[keyLen];
           byte[] outIv = new byte[suite.getAlgorithmBlockSize()];
-          assert codec != null;
           codec.generateSecureRandom(inKey);
           codec.generateSecureRandom(inIv);
           codec.generateSecureRandom(outKey);
@@ -400,8 +400,7 @@ public final class DataTransferSaslUtil {
       boolean isServer) throws IOException {
     LOG.debug("Creating IOStreamPair of CryptoInputStream and "
         + "CryptoOutputStream.");
-    CryptoCodec codec = CryptoCodec.getInstance(conf,
-        cipherOption.getCipherSuite());
+    CryptoCodec codec = getCryptoCodec(conf, cipherOption.getCipherSuite());
     byte[] inKey = cipherOption.getInKey();
     byte[] inIv = cipherOption.getInIv();
     byte[] outKey = cipherOption.getOutKey();
@@ -411,6 +410,18 @@ public final class DataTransferSaslUtil {
     OutputStream cOut = new CryptoOutputStream(out, codec,
         isServer ? outKey : inKey, isServer ? outIv : inIv);
     return new IOStreamPair(cIn, cOut);
+  }
+
+  private static CryptoCodec getCryptoCodec(Configuration conf,
+      CipherSuite suite) throws IOException {
+    CryptoCodec codec = CryptoCodec.getInstance(conf, suite);
+    if (codec == null) {
+      throw new IOException("No crypto codec is available for cipher suite "
+          + suite.getName() + ". Check the codecs configured in "
+          + HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_KEY_PREFIX
+          + suite.getConfigSuffix() + " and their log messages.");
+    }
+    return codec;
   }
 
   /**

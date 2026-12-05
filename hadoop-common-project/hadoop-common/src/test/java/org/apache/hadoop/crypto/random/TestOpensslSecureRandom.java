@@ -17,10 +17,13 @@
  */
 package org.apache.hadoop.crypto.random;
 
+import java.lang.reflect.Field;
 import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 public class TestOpensslSecureRandom {
   
@@ -115,6 +118,34 @@ public class TestOpensslSecureRandom {
     double rand2 = random.nextDouble();
     while (rand1 == rand2) {
       rand2 = random.nextDouble();
+    }
+  }
+
+  /**
+   * When native code is loaded but RAND_bytes fails, nextBytes must use the
+   * Java fallback instead of failing with a NullPointerException.
+   */
+  @Test
+  @Timeout(value = 120)
+  public void testFallbackWhenNativeRandBytesFails() throws Exception {
+    Field nativeEnabled =
+        OpensslSecureRandom.class.getDeclaredField("nativeEnabled");
+    nativeEnabled.setAccessible(true);
+    boolean saved = nativeEnabled.getBoolean(null);
+    nativeEnabled.setBoolean(null, true);
+    try {
+      OpensslSecureRandom random = new OpensslSecureRandom() {
+        @Override
+        boolean nativeNextBytes(byte[] bytes) {
+          return false;
+        }
+      };
+      byte[] bytes = new byte[32];
+      random.nextBytes(bytes);
+      assertFalse(Arrays.equals(new byte[32], bytes),
+          "The Java fallback must fill the array");
+    } finally {
+      nativeEnabled.setBoolean(null, saved);
     }
   }
 }
