@@ -1235,13 +1235,21 @@ public class INodeFile extends INodeWithAdditionalFields
 
   /**
    * This function is only called when block list is stored in snapshot
-   * diffs. Note that this can only happen when truncation happens with
-   * snapshots. Since we do not support truncation with striped blocks,
-   * we only need to handle contiguous blocks here.
+   * diffs. This happens when a file in a snapshot is truncated, and also
+   * when a file in a snapshot is renamed (HDFS-15246), which applies to
+   * both contiguous and striped files.
+   *
+   * Blocks shared with the snapshot are kept, the remaining blocks of the
+   * file are collected for deletion. Blocks are compared by reference, so
+   * the same logic works for contiguous blocks and striped block groups.
+   * Striped files cannot be truncated, so for them the two block lists can
+   * only differ when block groups were appended (with
+   * {@code CreateFlag.NEW_BLOCK}) after the block list was stored in the
+   * snapshot, which are then collected, or when lease recovery removed the
+   * last block group, in which case nothing is collected here.
    */
   public void collectBlocksBeyondSnapshot(BlockInfo[] snapshotBlocks,
                                           BlocksMapUpdateInfo collectedBlocks) {
-    Preconditions.checkState(!isStriped());
     BlockInfo[] oldBlocks = getBlocks();
     if(snapshotBlocks == null || oldBlocks == null)
       return;
