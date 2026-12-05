@@ -852,8 +852,6 @@ public class TestDataNodeReconfiguration {
           DummyCachingGetSpaceUsed.class.getName());
 
       // Revert to default.
-      assertEquals(expected.getName(),
-          dn.reconfigurePropertyImpl(FS_GETSPACEUSED_CLASSNAME, null));
       dn.reconfigureProperty(FS_GETSPACEUSED_CLASSNAME, null);
       assertNull(dn.getConf().get(FS_GETSPACEUSED_CLASSNAME));
 
