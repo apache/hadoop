@@ -920,6 +920,98 @@ public class TestRMNodeTransitions {
     assertEquals(0, node.getRunningApps().size());
   }
 
+  /**
+   * Returns a RUNNING node that already tracks the given application
+   * through a heartbeat with one of its containers in RUNNING state.
+   */
+  private RMNodeImpl getRunningNodeWithRunningApp(ApplicationId appId) {
+    RMNodeImpl rmNode = getRunningNode();
+    NodeId nodeId = rmNode.getNodeID();
+    rmContext.getRMApps().put(appId, mock(RMApp.class));
+    ContainerId containerId = BuilderUtils.newContainerId(
+        BuilderUtils.newApplicationAttemptId(appId, 0), 0);
+    ContainerStatus status = ContainerStatus.newInstance(containerId,
+        ContainerState.RUNNING, "", 0);
+    NodeHealthStatus nodeHealth = NodeHealthStatus.newInstance(true,
+        "", System.currentTimeMillis());
+    NodeStatus nodeStatus = NodeStatus.newInstance(nodeId, 0,
+        Collections.singletonList(status), null, nodeHealth, null, null, null);
+    rmNode.handle(new RMNodeStatusEvent(nodeId, nodeStatus, null));
+    assertEquals(Collections.singletonList(appId), rmNode.getRunningApps(),
+        "App should be tracked after the heartbeat");
+    return rmNode;
+  }
+
+  @Test
+  @Timeout(value = 20)
+  public void testReconnectWithRunningAppDoesNotLeaveStaleApp() {
+    ApplicationId appId = BuilderUtils.newApplicationId(0, 1);
+    RMNodeImpl rmNode = getRunningNodeWithRunningApp(appId);
+    NodeId nodeId = rmNode.getNodeID();
+
+    // NM restarts with recovery and reports the app as running again.
+    rmNode.handle(new RMNodeReconnectEvent(nodeId, rmNode,
+        Collections.singletonList(appId), null));
+    assertEquals(NodeState.RUNNING, rmNode.getState(),
+        "Node should stay RUNNING after the reconnect");
+    assertEquals(Collections.singletonList(appId), rmNode.getRunningApps(),
+        "App should be tracked once after the reconnect");
+
+    // The app finishes.
+    rmNode.handle(new RMNodeCleanAppEvent(nodeId, appId));
+    assertEquals(Collections.emptyList(), rmNode.getRunningApps(),
+        "No app should be left after the app finished");
+  }
+
+  @Test
+  @Timeout(value = 20)
+  public void testReconnectWithNewRunningAppDoesNotDuplicateApp() {
+    RMNodeImpl rmNode = getRunningNode();
+    NodeId nodeId = rmNode.getNodeID();
+    ApplicationId appId = BuilderUtils.newApplicationId(0, 1);
+    rmContext.getRMApps().put(appId, mock(RMApp.class));
+    ContainerId containerId = BuilderUtils.newContainerId(
+        BuilderUtils.newApplicationAttemptId(appId, 0), 0);
+    NMContainerStatus nmContainerStatus = NMContainerStatus.newInstance(
+        containerId, 0, ContainerState.RUNNING,
+        Resource.newInstance(1024, 1), "", 0, Priority.newInstance(0), 0);
+
+    // The app is first seen in the reconnect: both in the container
+    // statuses and in the running applications reported by the NM.
+    rmNode.handle(new RMNodeReconnectEvent(nodeId, rmNode,
+        Collections.singletonList(appId),
+        Collections.singletonList(nmContainerStatus)));
+    assertEquals(Collections.singletonList(appId), rmNode.getRunningApps(),
+        "App should be tracked once after the reconnect");
+
+    // The app finishes.
+    rmNode.handle(new RMNodeCleanAppEvent(nodeId, appId));
+    assertEquals(Collections.emptyList(), rmNode.getRunningApps(),
+        "No app should be left after the app finished");
+  }
+
+  @Test
+  @Timeout(value = 20)
+  public void testDecommissioningAfterReconnectWithFinishedApp() {
+    ApplicationId appId = BuilderUtils.newApplicationId(0, 1);
+    RMNodeImpl rmNode = getRunningNodeWithRunningApp(appId);
+    NodeId nodeId = rmNode.getNodeID();
+    rmNode.handle(new RMNodeReconnectEvent(nodeId, rmNode,
+        Collections.singletonList(appId), null));
+    rmNode.handle(new RMNodeCleanAppEvent(nodeId, appId));
+
+    rmNode.handle(new RMNodeEvent(nodeId,
+        RMNodeEventType.GRACEFUL_DECOMMISSION));
+    assertEquals(NodeState.DECOMMISSIONING, rmNode.getState(),
+        "Node should enter DECOMMISSIONING");
+
+    // No containers, no keep-alive apps and no AM containers in the
+    // scheduler: the node should be decommissioned.
+    rmNode.handle(getMockRMNodeStatusEventWithoutRunningApps());
+    assertEquals(NodeState.DECOMMISSIONED, rmNode.getState(),
+        "Node without running apps should be DECOMMISSIONED");
+  }
+
   @Test
   public void testUnknownNodeId() {
     NodeId nodeId =
