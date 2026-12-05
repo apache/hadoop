@@ -1869,6 +1869,17 @@ public class DistributedFileSystem extends FileSystem
   }
 
   /**
+   * Refresh the network location of a datanode.
+   * Requires super-user privileges.
+   * @param ipAddr the IP address or the host name of the datanode to refresh
+   * @return true if refresh is successful, false otherwise.
+   * @throws IOException If an I/O error occurred
+   */
+  public boolean refreshTopology(String ipAddr) throws IOException {
+    return dfs.refreshTopology(ipAddr);
+  }
+
+  /**
    * Finalize previously upgraded files system state.
    * @throws IOException
    */

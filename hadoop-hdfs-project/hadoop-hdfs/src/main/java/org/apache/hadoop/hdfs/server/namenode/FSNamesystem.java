@@ -5241,6 +5241,16 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     logAuditEvent(true, operationName, null);
   }
 
+  boolean refreshTopology(String ipAddr) throws IOException {
+    String operationName = "refreshTopology";
+    checkOperation(OperationCategory.UNCHECKED);
+    checkSuperuserPrivilege(operationName);
+    boolean result = getBlockManager().getDatanodeManager()
+        .refreshTopology(ipAddr);
+    logAuditEvent(result, operationName, ipAddr);
+    return result;
+  }
+
   void setBalancerBandwidth(long bandwidth) throws IOException {
     String operationName = "setBalancerBandwidth";
     checkOperation(OperationCategory.WRITE);

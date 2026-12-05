@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,6 +67,7 @@ import org.apache.hadoop.hdfs.server.protocol.SlowDiskReports;
 import org.apache.hadoop.hdfs.server.protocol.SlowPeerReports;
 import org.apache.hadoop.hdfs.server.protocol.StorageReport;
 import org.apache.hadoop.hdfs.util.RwLockMode;
+import org.apache.hadoop.net.CachedDNSToSwitchMapping;
 import org.apache.hadoop.net.DNSToSwitchMapping;
 import org.apache.hadoop.net.NetworkTopology;
 import org.apache.hadoop.util.Shell;
@@ -80,6 +82,7 @@ import org.mockito.ArgumentMatchers;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -442,6 +445,84 @@ public class TestDatanodeManager {
 
     @Override
     public void reloadCachedMappings(List<String> names) {  
+    }
+  }
+
+  /**
+   * Refreshing the topology of a datanode by host name must also drop the
+   * mapping cached by CachedDNSToSwitchMapping, which is keyed by IP address.
+   */
+  @Test
+  @Timeout(value = 100)
+  public void testRefreshTopologyWithCachedMapping() throws IOException {
+    FSNamesystem fsn = Mockito.mock(FSNamesystem.class);
+    Mockito.when(fsn.hasWriteLock()).thenReturn(true);
+    Mockito.when(fsn.hasWriteLock(RwLockMode.BM)).thenReturn(true);
+
+    Configuration conf = new Configuration();
+    conf.setClass(
+        CommonConfigurationKeysPublic.NET_TOPOLOGY_NODE_SWITCH_MAPPING_IMPL_KEY,
+        CachedIpResolver.class, DNSToSwitchMapping.class);
+
+    String ip = "10.0.0.1";
+    String hostName = "host1.example.com";
+    CachedIpResolver.RACKS.clear();
+    CachedIpResolver.RACKS.put(ip, "/rack1");
+
+    DatanodeManager dm = mockDatanodeManager(fsn, conf);
+    dm.registerDatanode(new DatanodeRegistration(
+        new DatanodeID(ip, hostName, "someStorageID", 9000, 0, 0, 0),
+        null, null, "version"));
+    DatanodeDescriptor dn = dm.getDatanodeByHostName(hostName);
+    assertNotNull(dn);
+    assertEquals("/rack1", dn.getNetworkLocation());
+
+    // The rack changes while the IP address stays the same.
+    CachedIpResolver.RACKS.put(ip, "/rack2");
+
+    // Unknown datanode: nothing is refreshed.
+    assertFalse(dm.refreshTopology("10.0.0.2"));
+    assertEquals("/rack1", dn.getNetworkLocation());
+
+    // Refresh by host name, matched case-insensitively.
+    assertTrue(dm.refreshTopology("HOST1.example.com"));
+    assertEquals("/rack2", dn.getNetworkLocation());
+    assertTrue(dm.getNetworkTopology().contains(dn));
+    assertEquals(1, dm.getNetworkTopology().getNumOfRacks());
+
+    // Refresh by IP address.
+    CachedIpResolver.RACKS.put(ip, "/rack3");
+    assertTrue(dm.refreshTopology(ip));
+    assertEquals("/rack3", dn.getNetworkLocation());
+    assertEquals(1, dm.getNetworkTopology().getNumOfRacks());
+  }
+
+  /**
+   * A CachedDNSToSwitchMapping backed by a static IP address to rack map,
+   * which a test can change after the mapping has been cached.
+   */
+  public static class CachedIpResolver extends CachedDNSToSwitchMapping {
+    private static final Map<String, String> RACKS = new ConcurrentHashMap<>();
+
+    public CachedIpResolver() {
+      super(new DNSToSwitchMapping() {
+        @Override
+        public List<String> resolve(List<String> names) {
+          List<String> racks = new ArrayList<>(names.size());
+          for (String name : names) {
+            racks.add(RACKS.getOrDefault(name, NetworkTopology.DEFAULT_RACK));
+          }
+          return racks;
+        }
+
+        @Override
+        public void reloadCachedMappings() {
+        }
+
+        @Override
+        public void reloadCachedMappings(List<String> names) {
+        }
+      });
     }
   }
 
