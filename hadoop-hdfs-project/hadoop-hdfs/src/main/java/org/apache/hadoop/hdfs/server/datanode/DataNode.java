@@ -3660,7 +3660,7 @@ public class DataNode extends ReconfigurableBase
 
     //get replica information
     try (AutoCloseableLock lock = dataSetLockManager.readLock(
-        LockLevel.BLOCK_POOl, b.getBlockPoolId())) {
+        LockLevel.BLOCK_POOL, b.getBlockPoolId())) {
       Block storedBlock = data.getStoredBlock(b.getBlockPoolId(),
           b.getBlockId());
       if (null == storedBlock) {

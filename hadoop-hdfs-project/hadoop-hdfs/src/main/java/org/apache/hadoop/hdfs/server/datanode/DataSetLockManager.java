@@ -85,7 +85,7 @@ public class DataSetLockManager implements DataNodeLockManager<AutoCloseDataSetL
    * @return lock order string concatenates with lock name.
    */
   private String generateLockName(LockLevel level, String... resources) {
-    if (resources.length == 1 && level == LockLevel.BLOCK_POOl) {
+    if (resources.length == 1 && level == LockLevel.BLOCK_POOL) {
       if (resources[0] == null) {
         throw new IllegalArgumentException("acquire a null block pool lock");
       }
@@ -161,10 +161,10 @@ public class DataSetLockManager implements DataNodeLockManager<AutoCloseDataSetL
 
   @Override
   public AutoCloseDataSetLock readLock(LockLevel level, String... resources) {
-    if (level == LockLevel.BLOCK_POOl) {
+    if (level == LockLevel.BLOCK_POOL) {
       return getReadLock(level, resources[0]);
     } else if (level == LockLevel.VOLUME){
-      AutoCloseDataSetLock bpLock = getReadLock(LockLevel.BLOCK_POOl, resources[0]);
+      AutoCloseDataSetLock bpLock = getReadLock(LockLevel.BLOCK_POOL, resources[0]);
       AutoCloseDataSetLock volLock = getReadLock(level, resources);
       volLock.setParentLock(bpLock);
       if (openLockTrace) {
@@ -173,7 +173,7 @@ public class DataSetLockManager implements DataNodeLockManager<AutoCloseDataSetL
       }
       return volLock;
     } else {
-      AutoCloseDataSetLock bpLock = getReadLock(LockLevel.BLOCK_POOl, resources[0]);
+      AutoCloseDataSetLock bpLock = getReadLock(LockLevel.BLOCK_POOL, resources[0]);
       AutoCloseDataSetLock volLock = getReadLock(LockLevel.VOLUME, resources[0], resources[1]);
       volLock.setParentLock(bpLock);
       AutoCloseDataSetLock dirLock = getReadLock(level, resources);
@@ -188,10 +188,10 @@ public class DataSetLockManager implements DataNodeLockManager<AutoCloseDataSetL
 
   @Override
   public AutoCloseDataSetLock writeLock(LockLevel level, String... resources) {
-    if (level == LockLevel.BLOCK_POOl) {
+    if (level == LockLevel.BLOCK_POOL) {
       return getWriteLock(level, resources[0]);
     } else if (level == LockLevel.VOLUME) {
-      AutoCloseDataSetLock bpLock = getReadLock(LockLevel.BLOCK_POOl, resources[0]);
+      AutoCloseDataSetLock bpLock = getReadLock(LockLevel.BLOCK_POOL, resources[0]);
       AutoCloseDataSetLock volLock = getWriteLock(level, resources);
       volLock.setParentLock(bpLock);
       if (openLockTrace) {
@@ -200,7 +200,7 @@ public class DataSetLockManager implements DataNodeLockManager<AutoCloseDataSetL
       }
       return volLock;
     } else {
-      AutoCloseDataSetLock bpLock = getReadLock(LockLevel.BLOCK_POOl, resources[0]);
+      AutoCloseDataSetLock bpLock = getReadLock(LockLevel.BLOCK_POOL, resources[0]);
       AutoCloseDataSetLock volLock = getReadLock(LockLevel.VOLUME, resources[0], resources[1]);
       volLock.setParentLock(bpLock);
       AutoCloseDataSetLock dirLock = getWriteLock(level, resources);
@@ -262,7 +262,7 @@ public class DataSetLockManager implements DataNodeLockManager<AutoCloseDataSetL
   @Override
   public void addLock(LockLevel level, String... resources) {
     String lockName = generateLockName(level, resources);
-    if (level == LockLevel.BLOCK_POOl) {
+    if (level == LockLevel.BLOCK_POOL) {
       lockMap.addLock(lockName, new ReentrantReadWriteLock(isFair));
     } else if (level == LockLevel.VOLUME) {
       lockMap.addLock(resources[0], new ReentrantReadWriteLock(isFair));
