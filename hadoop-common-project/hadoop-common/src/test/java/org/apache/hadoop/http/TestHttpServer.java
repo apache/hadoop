@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.http;
 
+import org.apache.commons.io.IOUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configuration.IntegerRanges;
 import org.apache.hadoop.fs.CommonConfigurationKeys;
@@ -29,6 +30,7 @@ import org.apache.hadoop.security.Groups;
 import org.apache.hadoop.security.ShellBasedUnixGroupsMapping;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.authorize.AccessControlList;
+import org.apache.hadoop.test.GenericTestUtils;
 
 import org.assertj.core.api.Assertions;
 import org.eclipse.jetty.server.ServerConnector;
@@ -55,6 +57,7 @@ import javax.servlet.http.HttpServletRequestWrapper;
 import javax.servlet.http.HttpServletResponse;
 import javax.ws.rs.core.MediaType;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.lang.reflect.Field;
 import java.net.HttpURLConnection;
@@ -280,9 +283,20 @@ public class TestHttpServer extends HttpServerFunctionalTest {
     final HttpURLConnection conn =
         (HttpURLConnection)servletUrl.openConnection();
     conn.connect();
-    Assertions.assertThat(conn.getResponseCode()).isEqualTo(200);
-    final int after = metrics.responses2xx();
-    Assertions.assertThat(after).isGreaterThan(before);
+    try {
+      Assertions.assertThat(conn.getResponseCode()).isEqualTo(200);
+      // Drain the body so the exchange completes on the server side.
+      try (InputStream in = conn.getInputStream()) {
+        IOUtils.consume(in);
+      }
+    } finally {
+      conn.disconnect();
+    }
+    // Jetty's StatisticsHandler records the response when the request
+    // completes on the server, which can be after the client has read the
+    // status line, so wait for the counter rather than reading it once.
+    GenericTestUtils.waitFor(() -> metrics.responses2xx() > before, 10, 10000,
+        "responses2xx did not increase above " + before);
   }
 
   /**
