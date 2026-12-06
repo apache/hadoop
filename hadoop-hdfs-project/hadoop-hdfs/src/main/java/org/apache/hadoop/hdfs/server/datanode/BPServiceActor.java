@@ -688,6 +688,10 @@ class BPServiceActor implements Runnable {
     while (shouldRun()) {
       try {
         DataNodeFaultInjector.get().startOfferService();
+        if (ibrManager.takeFullBlockReportRequest()) {
+          // Request a lease on a heartbeat and keep the report due until it succeeds.
+          scheduler.scheduleBlockReport(0, true);
+        }
         final long startTime = scheduler.monotonicNow();
 
         //
@@ -763,14 +767,6 @@ class BPServiceActor implements Runnable {
             (ibrManager.sendImmediately()|| sendHeartbeat)) {
           ibrManager.sendIBRs(bpNamenode, bpRegistration,
               bpos.getBlockPoolId(), getRpcMetricSuffix());
-        }
-
-        // Guard against unbounded IBR growth when this NameNode is
-        // unreachable: if the queue was cleared to prevent OOM, schedule a
-        // full block report so the NameNode gets a consistent view once it
-        // becomes reachable again.
-        if (ibrManager.clearIBRsIfNeeded()) {
-          scheduler.forceFullBlockReportNow();
         }
 
         List<DatanodeCommand> cmds = null;
