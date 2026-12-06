@@ -240,7 +240,7 @@
     <jcip-annotations.version>1.0-1</jcip-annotations.version>
     <nodejs.version>v12.22.1</nodejs.version>
     <yarnpkg.version>v1.22.5</yarnpkg.version>
-    <apache-ant.version>1.10.13</apache-ant.version>
+    <apache-ant.version>1.10.18</apache-ant.version>
     <jmh.version>1.20</jmh.version>
   </properties>
 
