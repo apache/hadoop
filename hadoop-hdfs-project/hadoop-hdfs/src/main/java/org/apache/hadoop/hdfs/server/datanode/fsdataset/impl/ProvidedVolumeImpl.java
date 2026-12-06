@@ -125,7 +125,6 @@ class ProvidedVolumeImpl extends FsVolumeImpl {
     private BlockAliasMap<FileRegion> aliasMap;
     private Configuration conf;
     private String bpid;
-    private ReplicaMap bpVolumeMap;
     private ProvidedVolumeDF df;
     private AtomicLong numOfBlocks = new AtomicLong();
     private int numRetries;
@@ -133,7 +132,6 @@ class ProvidedVolumeImpl extends FsVolumeImpl {
     ProvidedBlockPoolSlice(String bpid, ProvidedVolumeImpl volume,
         Configuration conf) {
       this.providedVolume = volume;
-      bpVolumeMap = new ReplicaMap();
       Class<? extends BlockAliasMap> fmt =
           conf.getClass(DFSConfigKeys.DFS_PROVIDED_ALIASMAP_CLASS,
               TextFileRegionAliasMap.class, BlockAliasMap.class);
@@ -141,7 +139,6 @@ class ProvidedVolumeImpl extends FsVolumeImpl {
       this.conf = conf;
       this.bpid = bpid;
       this.df = new ProvidedVolumeDF();
-      bpVolumeMap.initBlockPool(bpid);
       this.numRetries = conf.getInt(DFS_PROVIDED_ALIASMAP_LOAD_RETRIES, 0);
       LOG.info("Created alias map using class: " + aliasMap.getClass());
     }
@@ -202,7 +199,6 @@ class ProvidedVolumeImpl extends FsVolumeImpl {
               volumeMap.get(bpid, newReplica.getBlockId());
           if (oldReplica == null) {
             volumeMap.add(bpid, newReplica);
-            bpVolumeMap.add(bpid, newReplica);
             incrNumBlocks();
             incDfsUsed(region.getBlock().getNumBytes());
           } else {
@@ -218,7 +214,7 @@ class ProvidedVolumeImpl extends FsVolumeImpl {
     }
 
     public boolean isEmpty() {
-      return bpVolumeMap.size(bpid) == 0;
+      return numOfBlocks.get() == 0;
     }
 
     public void shutdown(BlockListAsLongs blocksListsAsLongs) {
