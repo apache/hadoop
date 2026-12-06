@@ -529,6 +529,19 @@ public class TestRouterWebServiceUtil {
         metrics.getShutdownNodes());
   }
 
+  @Test
+  public void testMergeMetricsWithPendingResources() {
+    ClusterMetricsInfo metrics = new ClusterMetricsInfo();
+    metrics.setPendingMB(1024);
+    metrics.setPendingVirtualCores(2);
+    ClusterMetricsInfo metricsResponse = new ClusterMetricsInfo();
+    metricsResponse.setPendingMB(3072);
+    metricsResponse.setPendingVirtualCores(5);
+    RouterWebServiceUtil.mergeMetrics(metrics, metricsResponse);
+    assertEquals(4096L, metrics.getPendingMB());
+    assertEquals(7L, metrics.getPendingVirtualCores());
+  }
+
   private ClusterMetricsInfo createClusterMetricsClone(
       ClusterMetricsInfo metrics) {
     ClusterMetricsInfo metricsClone = new ClusterMetricsInfo();
