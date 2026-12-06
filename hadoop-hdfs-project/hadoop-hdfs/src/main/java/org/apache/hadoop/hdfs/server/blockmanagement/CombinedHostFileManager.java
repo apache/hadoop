@@ -96,24 +96,31 @@ public class CombinedHostFileManager extends HostConfigManager {
     }
 
     /**
-     * @return the address the hosts file lists this address under. An
-     *     explicit entry wins over an alias.
+     * @return the address the hosts file lists this datanode under. An entry
+     *     for its own address wins over an alias, if the entry's port matches.
      */
-    synchronized InetAddress entryAddress(InetAddress addr) {
-      return allDNs.containsKey(addr) ? addr : aliases.getOrDefault(addr, addr);
+    synchronized InetAddress entryAddress(InetSocketAddress address) {
+      InetAddress addr = address.getAddress();
+      InetAddress listed = aliases.get(addr);
+      return listed == null || matchesPort(addr, address.getPort())
+          || !matchesPort(listed, address.getPort()) ? addr : listed;
+    }
+
+    private boolean matchesPort(InetAddress addr, int port) {
+      return allDNs.get(addr).stream().anyMatch(e -> e.getPort() == 0 || e.getPort() == port);
     }
 
     // If the includes list is empty, act as if everything is in the
     // includes list.
     synchronized boolean isIncluded(final InetSocketAddress address) {
       return emptyInServiceNodeLists
-          || allDNs.get(entryAddress(address.getAddress())).stream().anyMatch(
+          || allDNs.get(entryAddress(address)).stream().anyMatch(
               input -> input.getPort() == 0 ||
                   input.getPort() == address.getPort());
     }
 
     synchronized boolean isExcluded(final InetSocketAddress address) {
-      return allDNs.get(entryAddress(address.getAddress())).stream().anyMatch(
+      return allDNs.get(entryAddress(address)).stream().anyMatch(
           input -> input.getAdminState().equals(
               AdminStates.DECOMMISSIONED) &&
               (input.getPort() == 0 ||
@@ -122,7 +129,7 @@ public class CombinedHostFileManager extends HostConfigManager {
 
     synchronized String getUpgradeDomain(final InetSocketAddress address) {
       Iterable<DatanodeAdminProperties> datanode =
-          allDNs.get(entryAddress(address.getAddress())).stream().filter(
+          allDNs.get(entryAddress(address)).stream().filter(
               input -> (input.getPort() == 0 ||
                   input.getPort() == address.getPort())).collect(
               Collectors.toList());
@@ -150,7 +157,7 @@ public class CombinedHostFileManager extends HostConfigManager {
     synchronized long getMaintenanceExpireTimeInMS(
         final InetSocketAddress address) {
       Iterable<DatanodeAdminProperties> datanode =
-          allDNs.get(entryAddress(address.getAddress())).stream().filter(
+          allDNs.get(entryAddress(address)).stream().filter(
               input -> input.getAdminState().equals(
                   AdminStates.IN_MAINTENANCE) &&
                   (input.getPort() == 0 ||
@@ -261,7 +268,7 @@ public class CombinedHostFileManager extends HostConfigManager {
       final DatanodeID dn) {
     InetSocketAddress addr = dn.getResolvedAddress();
     return new InetSocketAddress(
-        hostProperties.entryAddress(addr.getAddress()), addr.getPort());
+        hostProperties.entryAddress(addr), addr.getPort());
   }
 
   @Override

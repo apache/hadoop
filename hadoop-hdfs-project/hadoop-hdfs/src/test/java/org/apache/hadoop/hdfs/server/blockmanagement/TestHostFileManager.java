@@ -78,13 +78,39 @@ public class TestHostFileManager {
     props.add(InetAddress.getByName("192.0.2.9"), normal, Collections.emptyList());
 
     // A datanode registering over IPv6 matches the entry listed by its IPv4 address.
-    assertEquals(v4, props.entryAddress(v6));
+    assertEquals(v4, props.entryAddress(new InetSocketAddress(v6, 9866)));
     assertTrue(props.isExcluded(new InetSocketAddress(v6, 9866)));
     assertTrue(props.isIncluded(new InetSocketAddress(v6, 9866)));
     // Addresses of hosts that are not listed still do not match.
-    assertEquals(unlisted, props.entryAddress(unlisted));
+    assertEquals(unlisted, props.entryAddress(new InetSocketAddress(unlisted, 9866)));
     assertFalse(props.isIncluded(new InetSocketAddress(unlisted, 9866)));
     assertFalse(props.isExcluded(new InetSocketAddress(unlisted, 9866)));
+  }
+
+  @Test
+  public void testCombinedHostsAliasWinsOverExplicitEntryOnOtherPort() throws IOException {
+    InetAddress v4 = InetAddress.getByName("192.0.2.1");
+    InetAddress v6 = InetAddress.getByName("2001:db8::1");
+    DatanodeAdminProperties byV4 = new DatanodeAdminProperties();
+    byV4.setHostName("192.0.2.1");
+    byV4.setPort(9866);
+    DatanodeAdminProperties byV6 = new DatanodeAdminProperties();
+    byV6.setHostName("2001:db8::1");
+    byV6.setPort(9867);
+    byV6.setAdminState(AdminStates.DECOMMISSIONED);
+    CombinedHostFileManager.HostProperties props = new CombinedHostFileManager.HostProperties();
+    props.add(v4, byV4, Collections.singletonList(v6));
+    props.add(v6, byV6, Collections.singletonList(v4));
+
+    // The datanode listed by IPv4 on 9866 still matches its entry when it registers over IPv6.
+    assertEquals(v4, props.entryAddress(new InetSocketAddress(v6, 9866)));
+    assertTrue(props.isIncluded(new InetSocketAddress(v6, 9866)));
+    assertFalse(props.isExcluded(new InetSocketAddress(v6, 9866)));
+    // The datanode listed by IPv6 on 9867 keeps its explicit entry.
+    assertEquals(v6, props.entryAddress(new InetSocketAddress(v6, 9867)));
+    assertTrue(props.isExcluded(new InetSocketAddress(v6, 9867)));
+    // A port neither entry lists matches nothing.
+    assertFalse(props.isIncluded(new InetSocketAddress(v6, 9999)));
   }
 
   @Test
@@ -110,7 +136,7 @@ public class TestHostFileManager {
     props.add(v4, byV4, Collections.singletonList(v6));
     props.add(v6, byV6, Collections.singletonList(v4));
 
-    assertEquals(v6, props.entryAddress(v6));
+    assertEquals(v6, props.entryAddress(new InetSocketAddress(v6, 9866)));
     assertFalse(props.isExcluded(new InetSocketAddress(v6, 9866)));
     assertTrue(props.isExcluded(new InetSocketAddress(v4, 9866)));
   }
