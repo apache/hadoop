@@ -307,14 +307,12 @@ public class LogAggregationIndexedFileController
     loadUUIDFromLogFile(session.fc, remoteLogFile.getParent(), appId, nodeId);
     Path currentRemoteLogFile = getCurrentRemoteLogFile(
         session.fc, remoteLogFile.getParent(), nodeId);
-    // check checksum file
+    // Check the checksum file for an interrupted aggregation cycle.
     boolean overwriteCheckSum = true;
+    long lastCommittedLogFileLength = 0;
     session.remoteLogCheckSumFile = new Path(remoteLogFile.getParent(),
         (remoteLogFile.getName() + CHECK_SUM_FILE_SUFFIX));
-    if(session.fc.util().exists(session.remoteLogCheckSumFile)) {
-      // if the checksum file exists, we should reset cached
-      // indexedLogsMeta.
-      session.indexedLogsMeta.getLogMetas().clear();
+    if (session.fc.util().exists(session.remoteLogCheckSumFile)) {
       if (currentRemoteLogFile != null) {
         FSDataInputStream checksumFileInputStream = null;
         try {
@@ -359,19 +357,23 @@ public class LogAggregationIndexedFileController
       createdNew = true;
     } else {
       aggregatedLogFile = currentRemoteLogFile;
+      if (overwriteCheckSum) {
+        // Successful cycles remove the checksum file. Recover their index
+        // from the file footer before appending a new cycle.
+        long fileLength = session.fc.getFileStatus(aggregatedLogFile).getLen();
+        if (fileLength > UUID_LENGTH) {
+          session.indexedLogsMeta =
+              loadIndexedLogsMeta(aggregatedLogFile, fileLength, appId);
+          lastCommittedLogFileLength = fileLength;
+        }
+        // A header-only file has no committed index.
+      }
       session.fsDataOStream = session.fc.create(currentRemoteLogFile,
           EnumSet.of(CreateFlag.CREATE, CreateFlag.APPEND),
           new Options.CreateOpts[] {});
     }
     // recreate checksum file if needed before aggregate the logs
     if (overwriteCheckSum) {
-      long currentAggregatedLogFileLength;
-      if (createdNew) {
-        currentAggregatedLogFileLength = 0;
-      } else {
-        currentAggregatedLogFileLength = session.fc
-            .getFileStatus(aggregatedLogFile).getLen();
-      }
       FSDataOutputStream checksumFileOutputStream = null;
       try {
         checksumFileOutputStream = session.fc.create(
@@ -383,7 +385,7 @@ public class LogAggregationIndexedFileController
         checksumFileOutputStream.write(fileName.getBytes(
             StandardCharsets.UTF_8));
         checksumFileOutputStream.writeLong(
-            currentAggregatedLogFileLength);
+            lastCommittedLogFileLength);
         checksumFileOutputStream.flush();
       } finally {
         IOUtils.cleanupWithLogger(LOG, checksumFileOutputStream);

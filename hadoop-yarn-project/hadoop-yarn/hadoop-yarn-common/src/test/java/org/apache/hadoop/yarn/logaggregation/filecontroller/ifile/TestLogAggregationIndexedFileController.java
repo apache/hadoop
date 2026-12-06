@@ -651,6 +651,44 @@ public class TestLogAggregationIndexedFileController
         "Expected one container log meta entry after rolling init");
   }
 
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testSuccessfulRollingAppendPreservesPreviousLogs() throws Exception {
+    Configuration ifileConf = newIFileConfiguration();
+    String user = USER_UGI.getShortUserName();
+    ContainerId nextContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+
+    LogAggregationIndexedFileController writer =
+        new LogAggregationIndexedFileController();
+    writer.initialize(ifileConf, "IFile");
+    uploadAppLogsWithController(writer, appId, containerId, user, true);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    Path logFile = findAggregatedLogFile(appDir);
+
+    uploadAppLogsWithController(writer, appId, nextContainer, user, false);
+    assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+        .containsExactly(logFile);
+
+    LogAggregationFileController reader =
+        new LogAggregationFileControllerFactory(ifileConf)
+            .getFileControllerForRead(appId, user);
+    ContainerLogsRequest request = new ContainerLogsRequest();
+    request.setAppId(appId);
+    request.setAppOwner(user);
+    request.setBytes(Long.MAX_VALUE);
+    assertThat(reader.readAggregatedLogsMeta(request))
+        .extracting(ContainerLogMeta::getContainerId)
+        .containsExactlyInAnyOrder(containerId.toString(), nextContainer.toString());
+
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    try (PrintStream out = new PrintStream(output, false, StandardCharsets.UTF_8.name())) {
+      assertTrue(reader.readAggregatedLogs(request, out));
+    }
+    assertThat(output.toString(StandardCharsets.UTF_8.name()))
+        .contains(logMessage(containerId, "syslog"), logMessage(nextContainer, "syslog"));
+  }
+
   private Configuration newIFileConfiguration() {
     Configuration ifileConf = new YarnConfiguration();
     ifileConf.setBoolean(YarnConfiguration.LOG_AGGREGATION_ENABLED, true);
@@ -941,6 +979,13 @@ public class TestLogAggregationIndexedFileController
               + "checksum), got " + TrackingLocalFs.CREATE_CALLS.get());
 
       assertStreamsClosedByInitializeWriterCatch(fileFormat);
+
+      // The first attempt left only the UUID header. A retry must be
+      // able to append even though there is no previous index to load.
+      TrackingLocalFs.reset();
+      String user = USER_UGI.getShortUserName();
+      uploadAppLogsWithController(fileFormat, appId, containerId, user, false);
+      assertReadAggregatedLogsMeta(fileFormat, appId, user, containerId);
     });
   }
 
