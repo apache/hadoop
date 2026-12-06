@@ -252,7 +252,7 @@ SQL-Server scripts are located in **sbin/FederationStateStore/SQLServer/**.
 ```xml
   <property>
      <name>yarn.federation.policy-manager-params</name>
-     <value>{"routerPolicyWeights":{"entry":[{"key":{"id":"SC-2"},"value":"0.3"},{"key":{"id":"SC-1"},"value":"0.7"}]},"amrmPolicyWeights":{"entry":[{"key":{"id":"SC-2"},"value":"0.4"},{"key":{"id":"SC-1"},"value":"0.6"}]},"headroomAlpha":"1.0"}</value>
+     <value>{"routerPolicyWeights":{"SC-1":0.7,"SC-2":0.3},"amrmPolicyWeights":{"SC-1":0.6,"SC-2":0.4},"headroomAlpha":1.0}</value>
   </property>
 ```
 
@@ -261,6 +261,13 @@ SQL-Server scripts are located in **sbin/FederationStateStore/SQLServer/**.
   - The `routerPolicyWeights` section specifies the weightings for router policies. For instance, with a weight of `0.3` assigned to `SC-2` and `0.7` assigned to `SC-1`, this configuration will allocate `30%` of submitted application requests to `SC-2` and `70%` to `SC-1`.
   - The `amrmPolicyWeights` represents the allocation ratios for Application Master when request containers from different subclusters' RM. For instance, when an AM requests containers, it will request `40%` of the containers from `SC-2` and `60%` of the containers from `SC-1`.
   - The `headroomAlpha` used by policies that balance weight-based and load-based considerations in their decisions. For policies that use this parameter, values close to 1 indicate that most of the decision should be based on currently observed headroom from various sub-clusters, values close to zero, indicate that the decision should be mostly based on weights and practically ignore current load.
+
+  Note that the JSON is parsed with plain Jackson: the weights of both maps are
+  keyed directly by the sub-cluster id and carry numeric values, and
+  `headroomAlpha` is numeric. The `entry`-array form used by releases before
+  HADOOP-15984 (e.g. 3.4.x) is not accepted. Legacy entry-array parameters
+  stored in the State Store fail when loaded during policy generation, and
+  the affected queue is skipped; the Global Policy Generator keeps running.
 
 ##### How to configure the policy-manager
 
