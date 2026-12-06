@@ -138,7 +138,11 @@ public abstract class OpensslCtrCryptoCodec extends CryptoCodec{
       Preconditions.checkNotNull(key);
       Preconditions.checkNotNull(iv);
       contextReset = false;
-      cipher.init(mode, key, iv);
+      try {
+        cipher.init(mode, key, iv);
+      } catch (InternalError | UnsatisfiedLinkError e) {
+        throw new IOException(e);
+      }
     }
 
     /**
@@ -176,7 +180,7 @@ public abstract class OpensslCtrCryptoCodec extends CryptoCodec{
           contextReset = true;
           cipher.doFinal(outBuffer);
         }
-      } catch (Exception e) {
+      } catch (Exception | InternalError | UnsatisfiedLinkError e) {
         throw new IOException(e);
       }
     }
