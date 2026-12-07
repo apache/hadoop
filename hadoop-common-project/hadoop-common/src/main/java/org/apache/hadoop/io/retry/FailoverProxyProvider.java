@@ -18,6 +18,7 @@
 package org.apache.hadoop.io.retry;
 
 import java.io.Closeable;
+import java.lang.reflect.Method;
 
 import org.apache.hadoop.classification.InterfaceStability;
 
@@ -85,4 +86,16 @@ public interface FailoverProxyProvider<T> extends Closeable {
    *         {@link FailoverProxyProvider#getProxy()}
    */
   public Class<T> getInterface();
+
+  /**
+   * Optional synchronous logical-call deadline, covering all retry attempts.
+   * Zero preserves the existing caller-thread invocation behavior.
+   *
+   * @param method operation being invoked
+   * @return timeout in milliseconds, or zero to disable
+   */
+  default long getCallTimeoutMillis(Method method) {
+    return 0;
+  }
+
 }
