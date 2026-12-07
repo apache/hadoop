@@ -95,7 +95,6 @@
                     <!-- These JNI dependencies use their original class names. -->
                     <exclude>org.xerial.snappy:*</exclude>
                     <exclude>com.github.luben:zstd-jni</exclude>
-                    <exclude>net.java.dev.jna:jna</exclude>
                     <exclude>org.ehcache:*</exclude>
                     <exclude>org.glassfish.jersey:*</exclude>
                   </excludes>

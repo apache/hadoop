@@ -51,11 +51,12 @@
       <artifactId>zstd-jni</artifactId>
       <scope>runtime</scope>
     </dependency>
-    <!-- The NodeManager's NEC device plugin uses JNA to access libudev. -->
+    <!-- Only the NodeManager's NEC device plugin uses JNA, to access libudev. -->
     <dependency>
       <groupId>net.java.dev.jna</groupId>
       <artifactId>jna</artifactId>
       <scope>runtime</scope>
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>
