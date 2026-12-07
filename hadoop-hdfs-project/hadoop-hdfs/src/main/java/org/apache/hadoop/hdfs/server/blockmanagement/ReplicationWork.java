@@ -23,12 +23,22 @@ import java.util.List;
 import java.util.Set;
 
 class ReplicationWork extends BlockReconstructionWork {
+  private final BlockPlacementPolicy capturedPolicy;
+
   public ReplicationWork(BlockInfo block, BlockCollection bc,
       DatanodeDescriptor[] srcNodes, List<DatanodeDescriptor> containingNodes,
       List<DatanodeStorageInfo> liveReplicaStorages, int additionalReplRequired,
       int priority) {
+    this(block, bc, srcNodes, containingNodes, liveReplicaStorages, additionalReplRequired,
+        priority, null);
+  }
+
+  ReplicationWork(BlockInfo block, BlockCollection bc, DatanodeDescriptor[] srcNodes,
+      List<DatanodeDescriptor> containingNodes, List<DatanodeStorageInfo> liveReplicaStorages,
+      int additionalReplRequired, int priority, BlockPlacementPolicy capturedPolicy) {
     super(block, bc, srcNodes, containingNodes,
         liveReplicaStorages, additionalReplRequired, priority);
+    this.capturedPolicy = capturedPolicy;
     assert getSrcNodes().length == 1 :
         "There should be exactly 1 source node that have been selected";
     getSrcNodes()[0].incrementPendingReplicationWithoutTargets();
@@ -47,7 +57,8 @@ class ReplicationWork extends BlockReconstructionWork {
       // BlockCommand.NO_ACK (LONG.MAX_VALUE) . This kind of block we don't need
       // to send for replication or reconstruction
       if (!getBlock().isDeleted()) {
-        chosenTargets = blockplacement.chooseTarget(getSrcPath(),
+        BlockPlacementPolicy selected = capturedPolicy == null ? blockplacement : capturedPolicy;
+        chosenTargets = selected.chooseTarget(getSrcPath(),
             getAdditionalReplRequired(), getSrcNodes()[0],
             getLiveReplicaStorages(), false, excludedNodes, getBlockSize(),
             storagePolicySuite.getPolicy(getStoragePolicyID()), null);

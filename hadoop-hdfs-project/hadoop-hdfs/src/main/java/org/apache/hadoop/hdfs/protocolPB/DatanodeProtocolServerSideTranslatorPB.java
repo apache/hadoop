@@ -19,8 +19,14 @@
 package org.apache.hadoop.hdfs.protocolPB;
 
 import java.io.IOException;
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.DatacenterAsyncAuthorityRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.DatacenterAsyncInstallationRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.DatacenterAsyncInstallationResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.DatacenterAsyncAuthorityResponseProto;
 import java.util.List;
 
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.CheckDatacenterBlockMovementRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.CheckDatacenterBlockMovementResponseProto;
 import org.apache.hadoop.hdfs.protocol.BlockListAsLongs;
 import org.apache.hadoop.hdfs.protocol.DatanodeID;
 import org.apache.hadoop.hdfs.protocol.LocatedBlock;
@@ -88,6 +94,49 @@ public class DatanodeProtocolServerSideTranslatorPB implements
       int maxDataLength) {
     this.impl = impl;
     this.maxDataLength = maxDataLength;
+  }
+
+  @Override
+  public DatacenterAsyncInstallationResponseProto confirmDatacenterAsyncInstallation(
+      RpcController controller, DatacenterAsyncInstallationRequestProto request)
+      throws ServiceException {
+    try {
+      if (request.getProtocolVersion() != 1 || request.getFreshWriterProtocol() > 1
+          || request.getFreshWriterProtocol() < 0 || !request.getUnknownFields().asMap().isEmpty()
+          || !request.getRegistration().getUnknownFields().asMap().isEmpty()
+          || !request.getBootBytes().isValidUtf8() || request.getBootBytes().size() != 36
+          || request.getAuthorityWitness().isEmpty() || request.getAuthorityWitness().size()
+              > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAuthorityProof.MAX_BYTES) {
+        throw new IOException("Invalid DN installation acknowledgement encoding/version");
+      }
+      impl.confirmDatacenterAsyncInstallation(PBHelper.convert(request.getRegistration()),
+          request.getBoot(), request.getAuthorityWitness().toByteArray(), request.getProtocolVersion(),
+          request.getFreshWriterProtocol());
+      return DatacenterAsyncInstallationResponseProto.getDefaultInstance();
+    } catch (IOException invalid) {
+      throw new ServiceException(invalid);
+    }
+  }
+
+  @Override
+  public DatacenterAsyncAuthorityResponseProto requestDatacenterAsyncAuthority(
+      RpcController controller, DatacenterAsyncAuthorityRequestProto request) throws ServiceException {
+    try {
+      if (!request.getUnknownFields().asMap().isEmpty()
+          || !request.getChallengeBytes().isValidUtf8() || request.getChallenge().length() != 36) {
+        throw new IOException("Invalid DN authority request encoding");
+      }
+      byte[] proof = impl.requestDatacenterAsyncAuthority(PBHelper.convert(request.getRegistration()),
+          request.getChallenge(), request.getNotAfterMs(), request.getProtocolVersion());
+      if (proof == null || proof.length == 0 || proof.length
+          > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAuthorityProof.MAX_BYTES) {
+        throw new IOException("Invalid DN authority witness response size");
+      }
+      return DatacenterAsyncAuthorityResponseProto.newBuilder().setAuthorityProof(
+              org.apache.hadoop.thirdparty.protobuf.ByteString.copyFrom(proof)).build();
+    } catch (IOException invalid) {
+      throw new ServiceException(invalid);
+    }
   }
 
   @Override
@@ -257,6 +306,19 @@ public class DatanodeProtocolServerSideTranslatorPB implements
       throw new ServiceException(e);
     }
     return VOID_ERROR_REPORT_RESPONSE_PROTO;
+  }
+
+  @Override
+  public CheckDatacenterBlockMovementResponseProto checkDatacenterBlockMovement(RpcController unused,
+      CheckDatacenterBlockMovementRequestProto request) throws ServiceException {
+    try {
+      return CheckDatacenterBlockMovementResponseProto.newBuilder().setAllowed(
+          impl.checkDatacenterBlockMovement(PBHelper.convert(request.getTarget()),
+              PBHelperClient.convert(request.getBlock()), request.getSourceUuid(),
+              PBHelperClient.convertStorageType(request.getStorageType()))).build();
+    } catch (IOException unavailable) {
+      throw new ServiceException(unavailable);
+    }
   }
 
   @Override

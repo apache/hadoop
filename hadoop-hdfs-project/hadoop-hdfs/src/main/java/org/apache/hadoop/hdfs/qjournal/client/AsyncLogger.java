@@ -65,6 +65,13 @@ interface AsyncLogger {
       final int numTxns, final byte[] data);
 
   /**
+   * Confirm that this logger still accepts the established writer epoch.
+   * No transaction is appended. This is an observation, not an authority lease.
+   * @return completion of the epoch-checked heartbeat
+   */
+  ListenableFuture<Void> confirmWriterEpoch();
+
+  /**
    * Begin writing a new log segment.
    * 
    * @param txid the first txid to be written to the new log

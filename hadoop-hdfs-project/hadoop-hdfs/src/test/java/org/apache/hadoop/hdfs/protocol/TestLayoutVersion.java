@@ -131,7 +131,12 @@ public class TestLayoutVersion {
         NameNodeLayoutVersion.Feature.ERASURE_CODING,
         NameNodeLayoutVersion.Feature.EXPANDED_STRING_TABLE,
         NameNodeLayoutVersion.Feature.SNAPSHOT_MODIFICATION_TIME,
-        NameNodeLayoutVersion.Feature.NVDIMM_SUPPORT);
+        NameNodeLayoutVersion.Feature.NVDIMM_SUPPORT,
+        NameNodeLayoutVersion.Feature.DATACENTER_FILE_POLICY,
+        NameNodeLayoutVersion.Feature.DATACENTER_MOVEMENT_GUARD,
+        // Older rolling layouts retain their old representation. A pending
+        // truncate checkpoint is refused until recovery completes.
+        NameNodeLayoutVersion.Feature.TRUNCATE_RECOVERY_STATE);
     for (LayoutFeature f : compatibleFeatures) {
       assertEquals(baseLV, f.getInfo().getMinimumCompatibleLayoutVersion(),
           String.format("Expected minimum compatible layout version "

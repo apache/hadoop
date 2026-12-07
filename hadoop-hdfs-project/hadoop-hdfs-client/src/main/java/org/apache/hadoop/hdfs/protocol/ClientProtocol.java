@@ -135,6 +135,13 @@ public interface ClientProtocol {
   LocatedBlocks getBlockLocations(String src, long offset, long length)
       throws IOException;
 
+  @Idempotent
+  @ReadOnly(atimeAffected = true, isCoordinated = true)
+  default LocatedBlocks getBlockLocations(String src, long offset, long length,
+      boolean acceptConfirmedAsyncPrefix) throws IOException {
+    return getBlockLocations(src, offset, length);
+  }
+
   /**
    * Get server default values for a number of configuration params.
    * @return a set of server default configuration values
@@ -1854,6 +1861,17 @@ public interface ClientProtocol {
   HAServiceProtocol.HAServiceState getHAServiceState() throws IOException;
 
   /**
+   * Local capability accessor, not a separate RPC. Client translators return
+   * the capability advertised by the last successful HA state probe. Missing
+   * capability on an older server means false; callers must probe first.
+   * @return whether coordinated Standby reads are enabled on the endpoint
+   */
+  default boolean isStandbyReadEnabled() {
+    return false;
+  }
+
+
+  /**
    * Called by client to wait until the server has reached the state id of the
    * client. The client and server state id are given by client side and server
    * side alignment context respectively. This can be a blocking call.
@@ -1863,6 +1881,169 @@ public interface ClientProtocol {
   @Idempotent
   @ReadOnly(activeOnly = true)
   void msync() throws IOException;
+
+  /** Explicit restricted born-v2 create; never silently use legacy create. */
+  @AtMostOnce
+  default HdfsFileStatus createDatacenterAsyncFile(String src, FsPermission permission,
+      String holder, short replication, long blockSize) throws IOException {
+    throw new IOException("Async file creation RPC unsupported");
+  }
+
+  /** Options-aware create; older implementations must refuse rather than drop options. */
+  @AtMostOnce
+  default HdfsFileStatus createDatacenterAsyncFile(String src, FsPermission permission,
+      String holder, short replication, long blockSize, EnumSet<CreateFlag> flags,
+      boolean createParent) throws IOException {
+    throw new IOException("Options-aware async file creation RPC unsupported");
+  }
+
+  /** Exact previous seal or idempotent allocation retry, never legacy allocation fallback. */
+  @Idempotent
+  default byte[] allocateDatacenterAsyncBlock(String src, long fileId, String holder,
+      ExtendedBlock previous, org.apache.hadoop.util.DataChecksum checksum) throws IOException {
+    throw new IOException("Async allocation RPC unsupported");
+  }
+
+  /** Explicit active-only checkpoint authority, after native file/lease/WRITE admission. */
+  @Idempotent
+  default byte[] getDatacenterAsyncCheckpointAuthority(String src, long fileId, String holder,
+      ExtendedBlock block, boolean sync) throws IOException {
+    throw new IOException("Async checkpoint authority RPC unsupported");
+  }
+
+  /** Success means native shared-journal commit, not just local packet delivery. */
+  @Idempotent
+  default void commitDatacenterAsyncPrefix(String src, long fileId, String holder,
+      ExtendedBlock prefix, String boundary, boolean sync, List<byte[]> receipts)
+      throws IOException {
+    throw new IOException("Async prefix commit RPC unsupported");
+  }
+
+  /** Commit authenticated FINALIZED copies to the shared journal before file close. */
+  @Idempotent
+  default void commitDatacenterAsyncSeal(String src, long fileId, String holder,
+      ExtendedBlock block, String boundary, boolean sync, List<byte[]> receipts)
+      throws IOException {
+    throw new IOException("Async seal commit RPC unsupported");
+  }
+
+  /** Publish every recovered replica and return the exact native resume header. */
+  @Idempotent
+  default byte[] publishDatacenterAsyncWriter(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    throw new IOException("Async writer publication RPC unsupported");
+  }
+
+  /** Migrate the native block and delivery debt using fresh status of each adopted replica. */
+  @Idempotent
+  default void migrateDatacenterAsyncWriter(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    throw new IOException("Async writer migration RPC unsupported");
+  }
+
+  /** Commit a common, signed physical adoption outcome for the target. */
+  @Idempotent
+  default void adoptDatacenterAsyncWriterTarget(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    throw new IOException("Async writer adoption RPC unsupported");
+  }
+
+  /** Physically prepare every replica and persist the first common target. */
+  @Idempotent
+  default void prepareDatacenterAsyncWriterTarget(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    throw new IOException("Async writer target preparation RPC unsupported");
+  }
+
+  /** Inspect the frozen source pipeline and persist its successor decision. */
+  @Idempotent
+  default void prepareDatacenterAsyncWriterSuccessor(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    throw new IOException("Async writer successor preparation RPC unsupported");
+  }
+
+  /** Stop and drain each member of the committed recovery operation. */
+  @Idempotent
+  default void freezeDatacenterAsyncWriterPipeline(String src, long fileId, String holder,
+      ExtendedBlock block, String operation) throws IOException {
+    throw new IOException("Async writer pipeline freeze RPC unsupported");
+  }
+
+  /** Persist the client's recovery bounds for the original unsealed block. */
+  @Idempotent
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  default void beginDatacenterAsyncWriterRecovery(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, long acknowledged, long sent) throws IOException {
+    throw new IOException("Async writer recovery RPC unsupported");
+  }
+
+  /**
+   * Commit a recovered writer's exact final block. An empty receipt list is valid only for
+   * replay of the same already committed boundary.
+   */
+  @Idempotent
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  default void commitDatacenterAsyncWriterSuccessorSeal(String src, long fileId, String holder,
+      ExtendedBlock origin, ExtendedBlock block, String boundary, List<byte[]> receipts)
+      throws IOException {
+    throw new IOException("Async recovered writer seal RPC unsupported");
+  }
+
+  /** Explicit aware close; unsupported servers must never fall back to ordinary complete. */
+  @Idempotent
+  default boolean completeDatacenterAsyncFile(String src, long fileId, String holder,
+      ExtendedBlock last) throws IOException {
+    throw new IOException("Async complete RPC unsupported");
+  }
+
+  /**
+   * Obtain privileged autonomous-read preparation evidence from the active.
+   * Callers must measure elapsed time from before this RPC;the reply is not a lease.
+   * @param receiverId bounded receiver/request incarnation correlation
+   * @param minimumTxId minimum acceptable synced prefix
+   * @return synced prefix and quorum-confirmed writer epoch
+   * @throws IOException when disabled,unauthorized,unavailable or unsupported
+   */
+  @Idempotent
+  @ReadOnly(activeOnly = true)
+  default AutonomousReadBoundary getAutonomousReadBoundary(String receiverId,
+      long minimumTxId) throws IOException {
+    throw new IOException("Autonomous boundary RPC unsupported by this implementation");
+  }
+
+  /**
+   * Explicit degraded-session bootstrap on an electable standby, not a block permit.
+   * Both opt-ins are mandatory. Max proof age applies to the ORIGINAL confirmation;
+   * opens/reads/retries never renew it. Request lifetime is an additional session cap.
+   * @return full-principal-owned scope with a remaining, nonrenewable budget
+   * @throws IOException when unavailable, unqualified or unsupported
+   */
+  @AtMostOnce
+  @ReadOnly
+  default AutonomousReadSession openAutonomousReadSession(boolean optedIn,
+      boolean allowStaleAuthorization, long minimumTxId, long epochFloor,
+      long lifetimeMs, long maxProofAgeMs) throws IOException {
+    throw new IOException("Autonomous session RPC unsupported by this implementation");
+  }
+
+  /** One-block descriptor at this session's unchanged cut; ordinary tokens are forbidden. */
+  @Idempotent
+  @ReadOnly(isCoordinated = false)
+  default AutonomousReadBlock getAutonomousReadBlock(String pool, String boot, String handle,
+      String src, long offset, long minimumTxId, String datacenter) throws IOException {
+    throw new IOException("Autonomous block grants are not supported");
+  }
+
+  /**
+   * Idempotent cleanup of this principal's ephemeral scope; never grants access.
+   * @throws IOException when scope/authentication is invalid or unsupported
+   */
+  @Idempotent
+  @ReadOnly
+  default void closeAutonomousReadSession(String blockPoolId, String serverBootId, String handle)
+      throws IOException {
+    throw new IOException("Autonomous session RPC unsupported by this implementation");
+  }
 
   /**
    * Satisfy the storage policy for a file/directory.

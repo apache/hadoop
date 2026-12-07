@@ -294,6 +294,11 @@ public class DatanodeAdminManager {
       return true;
     }
 
+    if (block.isComplete() && blockManager.hasRecordedDatacenterProfile(block)) {
+      // The generic relaxed counts below can hide a missing required DC or rack.
+      return false;
+    }
+
     final int numExpected = blockManager.getExpectedLiveRedundancyNum(block,
         numberReplicas);
     final int numLive = numberReplicas.liveReplicas();

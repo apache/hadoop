@@ -539,6 +539,11 @@ class DataStreamer extends Daemon {
   protected final LoadingCache<DatanodeInfo, DatanodeInfo> excludedNodes;
   private final String[] favoredNodes;
   private final EnumSet<AddBlockFlag> addBlockFlags;
+  private DatacenterAsyncWriteSession datacenterAsyncSession;
+
+  void setDatacenterAsyncSession(DatacenterAsyncWriteSession session) {
+    this.datacenterAsyncSession = session;
+  }
 
   private DataStreamer(HdfsFileStatus stat, ExtendedBlock block,
                        DFSClient dfsClient, String src,
@@ -767,6 +772,9 @@ class DataStreamer extends Daemon {
         }
 
         if (one.isLastPacketInBlock()) {
+          if (datacenterAsyncSession != null) {
+            datacenterAsyncSession.beginEnd();
+          }
           // wait for all data packets have been successfully acked
           waitForAllAcks();
           if(shouldStop()) {
@@ -840,6 +848,9 @@ class DataStreamer extends Daemon {
             continue;
           }
 
+          if (datacenterAsyncSession != null) {
+            datacenterAsyncSession.seal(block.getCurrentBlock());
+          }
           endBlock();
         }
         if (progress != null) { progress.progress(); }
@@ -860,6 +871,11 @@ class DataStreamer extends Daemon {
           }
         }
         lastException.set(e);
+        if (datacenterAsyncSession != null && !canRetryDatacenterAsyncWrite(e)) {
+          datacenterAsyncSession.fail(e instanceof IOException ? (IOException) e
+              : new IOException("Async streamer failed", e));
+          streamerClosed = true;
+        }
         assert !(e instanceof NullPointerException);
         errorState.setInternalError();
         if (!errorState.isNodeMarked()) {
@@ -919,6 +935,9 @@ class DataStreamer extends Daemon {
   }
 
   private void closeInternal() {
+    if (datacenterAsyncSession != null) {
+      datacenterAsyncSession.streamerClosed();
+    }
     closeResponder();       // close and join
     closeStream();
     streamerClosed = true;
@@ -1374,6 +1393,14 @@ class DataStreamer extends Daemon {
     if (!errorState.hasDatanodeError() && !shouldHandleExternalError()) {
       return false;
     }
+    if (datacenterAsyncSession != null) {
+      if (stage == BlockConstructionStage.PIPELINE_CLOSE) {
+        reconcileDatacenterAsyncClose();
+      } else {
+        recoverDatacenterAsyncPipeline();
+      }
+      return false;
+    }
     LOG.debug("start process datanode/external error, {}", this);
     if (response != null) {
       LOG.info("Error Recovery for " + block +
@@ -1440,6 +1467,71 @@ class DataStreamer extends Daemon {
     }
 
     return false;
+  }
+
+  private boolean canRetryDatacenterAsyncWrite(Throwable failure) {
+    if (!(failure instanceof IOException) || !errorState.isNodeMarked()) {
+      return false;
+    }
+    return stage == BlockConstructionStage.PIPELINE_CLOSE
+        || (stage == BlockConstructionStage.DATA_STREAMING
+            && datacenterAsyncSession.canRecover(block.getCurrentBlock()));
+  }
+
+  private void reconcileDatacenterAsyncClose() throws IOException {
+    final DFSPacket last;
+    synchronized (dataQueue) {
+      if (ackQueue.size() != 1 || !ackQueue.getFirst().isLastPacketInBlock()
+          || ackQueue.getFirst().getLastByteOffsetBlock() != block.getNumBytes()
+          || ackQueue.getFirst().getSeqno() != lastAckedSeqno + 1) {
+        throw new IOException("Async close recovery requires one exact final packet");
+      }
+      last = ackQueue.getFirst();
+    }
+    stage = BlockConstructionStage.PIPELINE_SETUP_STREAMING_RECOVERY;
+    closeStream();
+    datacenterAsyncSession.seal(block.getCurrentBlock());
+    // Use the journaled seal as the proof that every replica finalized.
+    synchronized (dataQueue) {
+      ackQueue.removeFirst();
+      packetSendTime.remove(last.getSeqno());
+      lastAckedSeqno = last.getSeqno();
+      if (last.getSpan() != null) {
+        last.getSpan().finish();
+        last.setSpan(null);
+      }
+      last.releaseBuffer(byteArrayManager);
+      errorState.reset();
+      lastException.clear();
+      endBlock();
+      dataQueue.notifyAll();
+    }
+  }
+
+  private void recoverDatacenterAsyncPipeline() throws IOException {
+    if (stage != BlockConstructionStage.DATA_STREAMING
+        || !datacenterAsyncSession.canRecover(block.getCurrentBlock())) {
+      throw new IOException("Async writer cannot recover at this pipeline stage");
+    }
+    // Do not classify a control RPC failure as another error in the old pipeline.
+    stage = BlockConstructionStage.PIPELINE_SETUP_STREAMING_RECOVERY;
+    closeStream();
+    synchronized (dataQueue) {
+      dataQueue.addAll(0, ackQueue);
+      ackQueue.clear();
+      packetSendTime.clear();
+    }
+    var recovered = datacenterAsyncSession.recover(block.getCurrentBlock(), bytesSent);
+    block.setCurrentBlock(new ExtendedBlock(recovered.getBlock()));
+    bytesSent = recovered.getBlock().getNumBytes();
+    accessToken = recovered.getBlockToken();
+    setPipeline(recovered);
+    if (!createBlockOutputStream(nodes, storageTypes, storageIDs, 0L, false)) {
+      lastException.check(false);
+      throw new IOException("Async recovered pipeline setup refused");
+    }
+    errorState.reset();
+    initDataStreaming();
   }
 
   void setHflush() {
@@ -1614,6 +1706,9 @@ class DataStreamer extends Daemon {
    * This boolean is used upstream on whether to continue creating pipeline or throw exception
    */
   private boolean setupPipelineForAppendOrRecovery() throws IOException {
+    if (datacenterAsyncSession != null) {
+      throw new IOException("Async pipeline cannot use legacy append/recovery");
+    }
     // Check number of datanodes. Note that if there is no healthy datanode,
     // this must be internal error because we mark external error in striped
     // outputstream only when all the streamers are in the DATA_STREAMING stage
@@ -1815,6 +1910,18 @@ class DataStreamer extends Daemon {
    * Returns the list of target datanodes.
    */
   protected void setupPipelineForCreate() throws IOException {
+    if (datacenterAsyncSession != null) {
+      var initial = datacenterAsyncSession.nextBlock(block.getCurrentBlock());
+      block.setCurrentBlock(new ExtendedBlock(initial.getBlock()));
+      bytesSent = 0;
+      accessToken = initial.getBlockToken();
+      setPipeline(initial);
+      if (!createBlockOutputStream(nodes, storageTypes, storageIDs, 0L, false)) {
+        lastException.check(false);
+        throw new IOException("Async initial pipeline setup refused");
+      }
+      return;
+    }
     LocatedBlock lb;
     DatanodeInfo[] nodes;
     StorageType[] nextStorageTypes;
@@ -1920,12 +2027,16 @@ class DataStreamer extends Daemon {
 
         boolean[] targetPinnings = getPinnings(nodes);
         // send the request
-        new Sender(out).writeBlock(blockCopy, nodeStorageTypes[0], accessToken,
-            dfsClient.clientName, nodes, nodeStorageTypes, null, bcs,
-            nodes.length, block.getNumBytes(), bytesSent, newGS,
-            checksum4WriteBlock, cachingStrategy.get(), isLazyPersistFile,
-            (targetPinnings != null && targetPinnings[0]), targetPinnings,
-            nodeStorageIDs[0], nodeStorageIDs);
+        if (datacenterAsyncSession != null) {
+          datacenterAsyncSession.writeHeader(out);
+        } else {
+          new Sender(out).writeBlock(blockCopy, nodeStorageTypes[0], accessToken,
+              dfsClient.clientName, nodes, nodeStorageTypes, null, bcs,
+              nodes.length, block.getNumBytes(), bytesSent, newGS,
+              checksum4WriteBlock, cachingStrategy.get(), isLazyPersistFile,
+              (targetPinnings != null && targetPinnings[0]), targetPinnings,
+              nodeStorageIDs[0], nodeStorageIDs);
+        }
 
         // receive ack for connect
         BlockOpResponseProto resp = BlockOpResponseProto.parseFrom(

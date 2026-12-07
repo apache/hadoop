@@ -289,7 +289,9 @@ class FSEditLogAsync extends FSEditLog implements Runnable {
     final Edit edit;
     final Server.Call rpcCall = Server.getCurCall().get();
     // only rpc calls not explicitly sync'ed on the log will be async.
-    if (rpcCall != null && !Thread.holdsLock(this)) {
+    // Async-state callbacks require durability before returning to their coordinator.
+    if (rpcCall != null && !Thread.holdsLock(this)
+        && op.opCode != FSEditLogOpCodes.OP_DATACENTER_ASYNC_STATE) {
       edit = new RpcEdit(this, op, rpcCall);
     } else {
       edit = new SyncEdit(this, op);
@@ -308,6 +310,9 @@ class FSEditLogAsync extends FSEditLog implements Runnable {
 
     // return whether edit log wants to sync.
     boolean logEdit() {
+      if (op != null && op.opCode == FSEditLogOpCodes.OP_DATACENTER_ASYNC_STATE) {
+        DatacenterAsyncEditLogOp.beforeNativeWrite();
+      }
       return log.doEditTransaction(op);
     }
 

@@ -30,6 +30,7 @@ import java.net.URI;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -91,11 +92,14 @@ import org.apache.hadoop.hdfs.server.datanode.ReplicaBuilder;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaHandler;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaInPipeline;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaInfo;
+import org.apache.hadoop.hdfs.server.datanode.ReplicaBeingWritten;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaNotFoundException;
 import org.apache.hadoop.hdfs.server.datanode.StorageLocation;
 import org.apache.hadoop.hdfs.server.datanode.UnexpectedReplicaStateException;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsDatasetSpi;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsVolumeReference;
+import org.apache.hadoop.hdfs.server.datanode.fsdataset.FinalizedReplicaRead;
+import org.apache.hadoop.hdfs.server.datanode.fsdataset.FinalizedReplicaEvidence;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsVolumeSpi;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsVolumeSpi.ScanInfo;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.LengthInputStream;
@@ -187,6 +191,1785 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
     return reports.toArray(new StorageReport[reports.size()]);
   }
 
+  /**
+   * A pool write lock also excludes concurrent cross-volume replacement between
+   * lookup and hardlink capture. It spans only local capture, never client I/O.
+   * Existing native append/truncate hardlink breakage protects the retained pair.
+   */
+  @Override
+  public FinalizedReplicaRead pinFinalizedReplicaRead(ExtendedBlock block, long notAfterMs)
+      throws IOException {
+    if (block == null || block.getBlockPoolId() == null || block.getGenerationStamp() < 0
+        || block.getNumBytes() < 0 || Time.now() >= notAfterMs) {
+      throw new IOException("Invalid or expired finalized-read request");
+    }
+    try (AutoCloseableLock lock = lockManager.writeLock(
+        LockLevel.BLOCK_POOl, block.getBlockPoolId())) {
+      if (Time.now() >= notAfterMs) {
+        throw new IOException("Finalized-read deadline expired waiting for dataset lock");
+      }
+      ReplicaInfo source = getReplicaInfo(block);
+      if (!(source instanceof FinalizedReplica) || source.getState() != ReplicaState.FINALIZED
+          || source.getGenerationStamp() != block.getGenerationStamp()
+          || source.getNumBytes() != block.getNumBytes()
+          || source.getBlockDataLength() != block.getNumBytes()
+          || !source.metadataExists() || !(source.getVolume() instanceof FsVolumeImpl)) {
+        throw new IOException("Finalized-read version/state/files do not match");
+      }
+      FsVolumeImpl volume = (FsVolumeImpl) source.getVolume();
+      FsVolumeReference reference = volume.obtainReference();
+      File directory = null;
+      boolean success = false;
+      try {
+        try {
+          directory = Files.createTempDirectory(volume.getTmpDir(block.getBlockPoolId()).toPath(),
+              ".autonomous-read-", PosixFilePermissions.asFileAttribute(
+                  PosixFilePermissions.fromString("rwx------"))).toFile();
+        } catch (UnsupportedOperationException unsupported) {
+          throw new IOException("Finalized-read capture requires private POSIX directories",
+              unsupported);
+        }
+        FinalizedReplica pinned = new FinalizedReplica(source, volume, directory);
+        hardLinkBlockFiles(source, pinned.getMetaFile(), pinned.getBlockFile());
+        if (pinned.getBlockDataLength() != block.getNumBytes() || !pinned.metadataExists()
+            || Time.now() >= notAfterMs) {
+          throw new IOException("Finalized-read capture expired or files changed");
+        }
+        FinalizedReplicaRead read = new OwnedFinalizedRead(
+            block.getBlockPoolId(), pinned, source, directory, reference);
+        success = true;
+        return read;
+      } finally {
+        if (!success) {
+          try {
+            if (directory != null && !FileUtil.fullyDelete(directory)) {
+              LOG.warn("Could not remove failed finalized-read capture {}", directory);
+            }
+          } finally {
+            reference.close();
+          }
+        }
+      }
+    }
+  }
+
+  @Override
+  public FinalizedReplicaRead pinDatacenterAsyncImportedPrefixRead(ExtendedBlock block,
+      long deadline) throws IOException {
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, block.getBlockPoolId())) {
+      var replica = volumeMap.get(block.getBlockPoolId(), block.getBlockId());
+      if (replica == null || !isImportedPrefix(block.getBlockPoolId(), replica)) {
+        return null;
+      }
+      if (replica.getGenerationStamp() != block.getGenerationStamp()) {
+        throw new IOException("Imported prefix read requires exact generation");
+      }
+      return pinFinalizedReplicaRead(new ExtendedBlock(block.getBlockPoolId(),
+          new Block(replica)), deadline);
+    }
+  }
+
+  private boolean isImportedPrefix(String pool, ReplicaInfo replica) throws IOException {
+    if (!datanode.isDatacenterAsyncStorageActivated(pool)) {
+      return false;
+    }
+    if (!DatacenterAsyncReplicaProtection.isProtected(pool, replica)) {
+      return false;
+    }
+    var store = datanode.openDatacenterAsyncReplicaStateStore(pool, replica.getVolume());
+    if (store == null || store.hasPendingPublication(replica.getBlockId())) {
+      throw new IOException("Unclassified or pending protected native read");
+    }
+    return store.read(replica.getBlockId()).isImportedPrefix();
+  }
+
+  private void requireUnpinnedReadAllowed(String pool, ReplicaInfo replica) throws IOException {
+    if (replica != null && isImportedPrefix(pool, replica)) {
+      throw new IOException("Growing imported prefix requires paired version-pinned read");
+    }
+  }
+
+  @Override
+  public void publishDatacenterAsyncPrefix(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncDeliveryStage stage)
+      throws IOException {
+    String pool = stage.prefixPublicationState().getBlock().getBlockPoolId();
+    long blockId = stage.prefixPublicationState().getBlock().getBlockId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      for (var volume : volumes) {
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if (volume != stage.publicationVolume() && store != null
+            && (store.hasState(blockId) || store.hasPendingPublication(blockId))) {
+          throw new IOException("Prefix has retained state on another native volume");
+        }
+      }
+      DatacenterAsyncPrefixPublisher.publish(datanode, volumeMap, stage);
+    }
+  }
+
+  @Override
+  public FinalizedReplicaRead pinDatacenterAsyncPrefixRead(ExtendedBlock prefix,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext writer,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      byte[] expectedHash, long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard authority)
+      throws IOException {
+    if (prefix == null || writer == null || grant == null || expectedHash == null
+        || expectedHash.length != 32 || authority == null || prefix.getNumBytes() <= 0) {
+      throw new IOException("Confirmed-prefix capture needs native writer/authority/hash");
+    }
+    // Same lock order as packet/checkpoint/finalization. No network IO under either lock.
+    try (var io = writer.lockIoForCapture(deadline);
+        AutoCloseableLock lock = lockManager.writeLock(LockLevel.BLOCK_POOl,
+            prefix.getBlockPoolId())) {
+      authority.check();
+      writer.check();
+      var intent = writer.getRequest().getIntent();
+      grant.requirePipelineIntent(intent);
+      var local = writer.checkpointLocalState();
+      local.requireSourceInspection(grant);
+      ReplicaInfo nativeSource = getReplicaInfo(prefix);
+      var cap = intent.getCapacity();
+      if (!(nativeSource instanceof LocalReplica) || nativeSource.getState() != ReplicaState.RBW
+          || !(nativeSource.getVolume() instanceof FsVolumeImpl)
+          || !prefix.getBlockPoolId().equals(cap.getBlockPoolId())
+          || prefix.getBlockId() != cap.getBlockId()
+          || prefix.getGenerationStamp() != cap.getGenerationStamp()
+          || nativeSource.getGenerationStamp() != prefix.getGenerationStamp()
+          || !nativeSource.getStorageUuid().equals(writer.getRequest().getWrite().getStorageId())
+          || local.isFinalized() || prefix.getNumBytes() > local.getVisiblePrefix()
+          || nativeSource.getNumBytes() > cap.getNumBytes()
+          || nativeSource.getBlockDataLength() != nativeSource.getNumBytes()) {
+        throw new IOException("Confirmed prefix changes native RBW version/storage/visible bound");
+      }
+      var source = (LocalReplica) nativeSource;
+      var physical = new ExtendedBlock(prefix);
+      physical.setNumBytes(source.getNumBytes());
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard check = () -> {
+        authority.check();
+        writer.check();
+        grant.requirePipelineIntent(intent);
+      };
+      byte[] actual = DatacenterAsyncReplicaVerifier.verifyPrefix(source, physical,
+          prefix.getNumBytes(), false, deadline, local, check);
+      if (!java.security.MessageDigest.isEqual(actual, expectedHash)) {
+        throw new IOException("Native source differs from requested confirmed prefix hash");
+      }
+      return snapshotWriterPrefix(source, prefix, local.getChecksum(), expectedHash, deadline,
+          check);
+    }
+  }
+
+  private FinalizedReplicaRead snapshotWriterPrefix(LocalReplica source, ExtendedBlock prefix,
+      org.apache.hadoop.util.DataChecksum checksum, byte[] expectedHash, long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard check)
+      throws IOException {
+    FsVolumeImpl volume = (FsVolumeImpl) source.getVolume();
+    long reserved;
+    try {
+      reserved = Math.addExact(prefix.getNumBytes(), Math.addExact(4096,
+          Math.multiplyExact(4, 1 + (prefix.getNumBytes() - 1)
+              / checksum.getBytesPerChecksum())));
+    } catch (ArithmeticException overflow) {
+      throw new IOException("Prefix capture reservation overflow", overflow);
+    }
+    if (volume.getAvailable() < reserved) {
+      throw new IOException("Insufficient native volume space for prefix capture");
+    }
+    FsVolumeReference reference = volume.obtainReference();
+    File directory = null;
+    boolean success = false;
+    volume.reserveSpaceForReplica(reserved);
+    try {
+      directory = Files.createTempDirectory(volume.getTmpDir(prefix.getBlockPoolId()).toPath(),
+          ".async-prefix-send-", PosixFilePermissions.asFileAttribute(
+              PosixFilePermissions.fromString("rwx------"))).toFile();
+      var captured = DatacenterAsyncPrefixSnapshot.copy(source, prefix, checksum,
+          expectedHash, directory.toPath(), deadline, check);
+      check.check();
+      var read = new ReservedPrefixRead(new OwnedFinalizedRead(prefix.getBlockPoolId(), captured,
+          source, directory, reference), volume, reserved);
+      success = true;
+      return read;
+    } finally {
+      if (!success) {
+        try {
+          if (directory != null && !FileUtil.fullyDelete(directory)) {
+            LOG.warn("Could not remove failed prefix capture {}", directory);
+          }
+        } finally {
+          volume.releaseReservedSpace(reserved);
+          reference.close();
+        }
+      }
+    }
+  }
+
+  @Override
+  public FinalizedReplicaRead pinDatacenterAsyncFrozenPrefix(ExtendedBlock prefix,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent intent,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      String storage, byte[] digest, long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard check)
+      throws IOException {
+    var capacity = intent.getCapacity();
+    String pool = capacity.getBlockPoolId();
+    if (!prefix.equals(capacity)
+        || prefix.getGenerationStamp() != capacity.getGenerationStamp()
+        || prefix.getNumBytes() <= 0 || prefix.getNumBytes() > capacity.getNumBytes()) {
+      throw new IOException("Frozen prefix capture changes its block identity or length");
+    }
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      check.check();
+      var mapped = volumeMap.get(pool, prefix.getBlockId());
+      for (var volume : volumes) {
+        if (!volume.getStorageID().equals(storage)) {
+          continue;
+        }
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if (store == null || !(volume instanceof FsVolumeImpl)) {
+          throw new IOException("Frozen prefix capture requires activated native storage");
+        }
+        boolean resumed = store.hasWriterTransition(prefix.getBlockId());
+        var state = readFrozenInspectionState(store, intent, resumed);
+        state.requireFrozenWriterIntent(intent);
+        state.requireSourceInspection(grant);
+        if (state.getDurablePrefix() != prefix.getNumBytes()
+            || !java.security.MessageDigest.isEqual(state.getDurableHash(), digest)) {
+          throw new IOException("Frozen export requires the exact durable bytes");
+        }
+        var nativeVolume = (FsVolumeImpl) volume;
+        File directory = resumed
+            ? store.writerCutPiece(prefix.getBlockId(), prefix.getGenerationStamp(), false)
+                .getParent().toFile()
+            : nativeVolume.getRbwDir(pool);
+        var source = new ReplicaBeingWritten(prefix.getLocalBlock(), volume, directory, null);
+        if (mapped != null && (mapped.getState() != ReplicaState.RBW
+            || mapped.getGenerationStamp() != prefix.getGenerationStamp()
+            || !mapped.getStorageUuid().equals(storage)
+            || !source.getBlockURI().equals(mapped.getBlockURI())
+            || !source.getMetadataURI().equals(mapped.getMetadataURI()))) {
+          throw new IOException("Frozen export refuses changed native inventory");
+        }
+        var physical = new ExtendedBlock(prefix);
+        physical.setNumBytes(java.nio.file.Files.size(source.getBlockFile().toPath()));
+        byte[] actual = DatacenterAsyncReplicaVerifier.verifyPrefix(source, physical,
+            prefix.getNumBytes(), false, deadline, state, check);
+        if (!java.security.MessageDigest.isEqual(digest, actual)) {
+          throw new IOException("Frozen source differs from its durable checkpoint");
+        }
+        return snapshotWriterPrefix(source, prefix, state.getChecksum(), digest, deadline, check);
+      }
+    }
+    throw new IOException("Frozen prefix capture lost its native storage");
+  }
+
+  private static final class ReservedPrefixRead implements FinalizedReplicaRead {
+    private final FinalizedReplicaRead captured;
+    private final FsVolumeSpi volume;
+    private final long reserved;
+    private final java.util.concurrent.atomic.AtomicBoolean closed =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    private ReservedPrefixRead(FinalizedReplicaRead captured, FsVolumeSpi volume, long reserved) {
+      this.captured = captured;
+      this.volume = volume;
+      this.reserved = reserved;
+    }
+    @Override
+    public String getBlockPoolId() {
+      return captured.getBlockPoolId();
+    }
+    @Override
+    public FinalizedReplica getReplica() throws IOException {
+      return captured.getReplica();
+    }
+    @Override
+    public void close() throws IOException {
+      if (closed.compareAndSet(false, true)) {
+        try {
+          captured.close();
+        } finally {
+          volume.releaseReservedSpace(reserved);
+        }
+      }
+    }
+  }
+
+  private static final class OwnedFinalizedRead implements FinalizedReplicaRead {
+    private final String blockPoolId;
+    private final FinalizedReplica replica;
+    private final ReplicaInfo source;
+    private final File directory;
+    private FsVolumeReference reference;
+    private boolean closed;
+
+    private OwnedFinalizedRead(String blockPoolId, FinalizedReplica replica, ReplicaInfo source,
+        File directory, FsVolumeReference reference) {
+      this.blockPoolId = blockPoolId;
+      this.replica = replica;
+      this.source = source;
+      this.directory = directory;
+      this.reference = reference;
+    }
+
+    @Override
+    public String getBlockPoolId() {
+      return blockPoolId;
+    }
+
+    @Override
+    public synchronized FinalizedReplica getReplica() throws IOException {
+      if (closed) {
+        throw new IOException("Finalized-read capture is closed");
+      }
+      return replica;
+    }
+
+    @Override
+    public synchronized void close() throws IOException {
+      closed = true;
+      try {
+        if (!FileUtil.fullyDelete(directory)) {
+          throw new IOException("Could not remove finalized-read capture");
+        }
+      } finally {
+        if (reference != null) {
+          FsVolumeReference owned = reference;
+          reference = null;
+          owned.close();
+        }
+      }
+    }
+  }
+
+  @Override
+  public void checkLegacyReplicaMutationAllowed(ExtendedBlock block, String operation)
+      throws IOException {
+    ReplicaInfo replica = volumeMap.get(block.getBlockPoolId(), block.getBlockId());
+    if (replica != null) {
+      DatacenterAsyncReplicaProtection.requireLegacyMutable(block.getBlockPoolId(), replica,
+          operation);
+    }
+    if (datanode.isDatacenterAsyncStorageActivated(block.getBlockPoolId())) {
+      try (FsVolumeReferences references = getFsVolumeReferences()) {
+        for (FsVolumeSpi volume : references) {
+          org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaStateStore store =
+              datanode.openDatacenterAsyncReplicaStateStore(block.getBlockPoolId(), volume);
+          if (store != null && store.hasState(block.getBlockId())) {
+            throw new IOException("Protected async block cannot use legacy mutation: " + operation);
+          }
+        }
+      }
+    }
+  }
+
+  @Override
+  public boolean supportsDatacenterAsyncStorageFormat() {
+    return true;
+  }
+
+  @Override
+  public void pinDatacenterAsyncResumedWriter(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context,
+      String boot, byte[] frozenIntent) throws IOException {
+    var block = context.getCapacity();
+    String pool = block.getBlockPoolId();
+    long id = block.getBlockId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var references = getFsVolumeReferences()) {
+      context.check();
+      var prepared = preparedAsyncWriter(pool, id);
+      if (!fsRunning || prepared == null || volumeMap.get(pool, id) != prepared.replica()) {
+        throw new IOException("Recovered packet admission requires the activated RBW");
+      }
+      for (var volume : references) {
+        if (volume == prepared.replica().getVolume()
+            && volume.getStorageID().equals(context.getRequest().getWrite().getStorageId())) {
+          var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+          if (store == null) {
+            throw new IOException("Recovered packet admission requires activated storage");
+          }
+          var resumed = store.readCurrentWriterResume(id);
+          var head = resumed.getMigration().getTarget().getDecision().getHead();
+          var source = head.getSource().getPipelineIntent();
+          if (frozenIntent != null && !java.util.Arrays.equals(frozenIntent, source.toBytes())) {
+            throw new IOException("Recovered packet admission changes the locally frozen source");
+          }
+          var installed = store.readWriterAdoptedState(head.getSource().getAllocatedBlock());
+          var replica = DatacenterAsyncWriterAdopter.checkPreparedReplica(prepared,
+              (FsVolumeImpl) volume, store, installed, context::check);
+          byte[] binding = org.apache.hadoop.hdfs.security.token.block
+              .DatacenterAsyncWriterInspection.hash(resumed.toBytes());
+          if (!java.util.Arrays.equals(prepared.binding(), binding)
+              || replica.getBytesAcked() != context.getRequest().getResumeOffset()) {
+            throw new IOException("Recovered packet admission changes the installed cut");
+          }
+          context.confirmResumeState(store, boot, binding);
+          context.attachLocalState(store, volume.obtainReference());
+          context.bindResumedReplica(replica);
+          return;
+        }
+      }
+    }
+    throw new IOException("Recovered packet admission lost its prepared storage");
+  }
+
+  @Override
+  public ReplicaHandler openDatacenterAsyncResumedRbw(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    var block = context.getCapacity();
+    String pool = block.getBlockPoolId();
+    long id = block.getBlockId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool)) {
+      context.check();
+      var prepared = preparedAsyncWriter(pool, id);
+      if (!fsRunning || prepared == null || volumeMap.get(pool, id) != prepared.replica()) {
+        throw new IOException("Recovered writer lost its admitted RBW");
+      }
+      var replica = prepared.replica();
+      var volume = replica.getVolume();
+      long cut = context.getRequest().getResumeOffset();
+      if (!context.getRequest().isResume()
+          || replica.getGenerationStamp() != block.getGenerationStamp()
+          || replica.getNumBytes() != cut || replica.getBytesOnDisk() != cut
+          || replica.getBytesAcked() != cut
+          || !replica.getStorageUuid().equals(context.getRequest().getWrite().getStorageId())) {
+        throw new IOException("Recovered writer changed its admitted GS or cut");
+      }
+      var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+      if (store == null || store.readWriterProgress(id).getRevision() != 1) {
+        throw new IOException("Recovered writer no longer has initial progress");
+      }
+      var resumed = store.readCurrentWriterResume(id);
+      var source = resumed.getMigration().getTarget().getDecision().getHead().getSource();
+      var state = store.readWriterAdoptedState(source.getAllocatedBlock());
+      DatacenterAsyncWriterAdopter.checkPreparedReplica(prepared, (FsVolumeImpl) volume,
+          store, state, context::check);
+      FsVolumeReference reference = volume.obtainReference();
+      try {
+        context.claimResumedStreams(replica);
+        return new ReplicaHandler(replica, reference);
+      } catch (IOException failure) {
+        try {
+          reference.close();
+        } catch (IOException closeFailure) {
+          failure.addSuppressed(closeFailure);
+        }
+        throw failure;
+      }
+    }
+  }
+
+  @Override
+  public ReplicaHandler createDatacenterAsyncRbw(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    if (context == null) {
+      throw new IOException("Missing native async writer context");
+    }
+    context.check();
+    ExtendedBlock capacity = context.getCapacity();
+    String pool = capacity.getBlockPoolId();
+    String storage = context.getRequest().getWrite().getStorageId();
+    StorageType type = org.apache.hadoop.hdfs.protocolPB.PBHelperClient.convertStorageType(
+        context.getRequest().getWrite().getStorageType());
+    try (AutoCloseableLock lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        FsVolumeReferences references = getFsVolumeReferences()) {
+      if (volumeMap.get(pool, capacity.getBlockId()) != null) {
+        throw new IOException("Async fresh admission cannot reopen an existing replica");
+      }
+      for (FsVolumeSpi volume : references) {
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if ((store != null && store.hasState(capacity.getBlockId()))
+            || ((FsVolumeImpl) volume).getBlockPoolSlice(pool)
+                .protectedPendingLocation(capacity.getBlockId()) != null) {
+          throw new IOException("Async fresh admission cannot replace retained local state/tail");
+        }
+      }
+      FsVolumeReference reference = volumes.getExactAsyncVolume(type, storage, capacity.getNumBytes());
+      try {
+        FsVolumeImpl volume = (FsVolumeImpl) reference.getVolume();
+        if (!storage.equals(volume.getStorageID()) || volume.isTransientStorage()
+            || volume.getStorageType() == StorageType.PROVIDED) {
+          throw new IOException("Async writer requires exact persistent native storage");
+        }
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if (store == null) {
+          throw new IOException("Async writer storage was not durably activated");
+        }
+        context.attachLocalState(store, volume.obtainReference());
+        context.check();
+        context.persistInitialState(); // Durable protection BEFORE raw creation/packet ACK.
+        context.check();
+        ReplicaInPipeline replica = volume.createRbw(capacity);
+        context.check();
+        volumeMap.add(pool, replica.getReplicaInfo());
+        ReplicaHandler handler = new ReplicaHandler(replica, reference);
+        reference = null;
+        return handler;
+      } finally {
+        if (reference != null) {
+          reference.close();
+        }
+      }
+    }
+  }
+
+  @Override
+  public byte[] checkpointDatacenterAsyncPrefix(ExtendedBlock prefix,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      boolean sync, long deadline, String boundary) throws IOException {
+    try (var io = context.lockIo();
+        AutoCloseableLock lock = lockManager.writeLock(LockLevel.BLOCK_POOl,
+            prefix.getBlockPoolId())) {
+      context.check();
+      var capacity = context.getCapacity();
+      ReplicaInfo replica = getReplicaInfo(prefix);
+      if (!capacity.getBlockPoolId().equals(prefix.getBlockPoolId())
+          || capacity.getBlockId() != prefix.getBlockId()
+          || capacity.getGenerationStamp() != prefix.getGenerationStamp()
+          || replica.getState() != ReplicaState.RBW || !(replica instanceof LocalReplica)
+          || replica.getGenerationStamp() != prefix.getGenerationStamp()
+          || !replica.getStorageUuid().equals(context.getRequest().getWrite().getStorageId())
+          || replica.getNumBytes() > capacity.getNumBytes()
+          || prefix.getNumBytes() <= 0 || prefix.getNumBytes() > replica.getNumBytes()) {
+        throw new IOException("Native prefix checkpoint changes live writer version/storage");
+      }
+      var before = context.checkpointLocalState();
+      var physical = new ExtendedBlock(prefix);
+      physical.setNumBytes(replica.getNumBytes());
+      boolean force = sync || context.requiresSync() || grant.getClaims().getSync();
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard check = () -> {
+        context.check();
+        DatacenterAsyncReplicaVerifier.checkDeadline(deadline);
+        grant.requirePipelineIntent(context.getRequest().getIntent());
+        if (context.getRequest().isResume() && grant.getClaims().getPurpose()
+            != org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+                .Purpose.BOUND_SOURCE_INSPECTION_GRANT) {
+          throw new IOException("Recovered checkpoint requires a source inspection grant");
+        }
+      };
+      check.check();
+      byte[] digest = DatacenterAsyncReplicaVerifier.verifyPrefix((LocalReplica) replica, physical,
+          prefix.getNumBytes(), force, deadline, before, check);
+      if (force) {
+        DatacenterAsyncReplicaVerifier.syncLocation((LocalReplica) replica, prefix.getBlockPoolId());
+      }
+      check.check();
+      context.confirmInspectedPrefix(grant, prefix.getNumBytes(), digest, force, boundary);
+      check.check();
+      return digest;
+    }
+  }
+
+  @Override
+  public void sealDatacenterAsyncResumedRbw(ExtendedBlock block,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    try (var io = context.lockIo();
+        var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, block.getBlockPoolId())) {
+      if (!context.getRequest().isResume()) {
+        throw new IOException("Successor seal requires recovered writer authority");
+      }
+      var replica = (LocalReplica) requireAsyncFinalizationReplica(block, context);
+      var prepared = preparedAsyncWriter(block.getBlockPoolId(), block.getBlockId());
+      if (prepared == null || replica != prepared.replica()) {
+        throw new IOException("Successor seal requires the admitted recovered RBW");
+      }
+      var before = context.checkpointLocalState();
+      byte[] digest = DatacenterAsyncReplicaVerifier.verifyAdmitted(replica, block, true,
+          before, context::check);
+      DatacenterAsyncReplicaVerifier.syncLocation(replica, block.getBlockPoolId());
+      context.confirmResumedSeal(block.getNumBytes(), digest);
+    }
+  }
+
+  @Override
+  public void placeDatacenterAsyncSealedWriter(ExtendedBlock block,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    String pool = block.getBlockPoolId();
+    try (var io = context.lockIo();
+        var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool)) {
+      if (!context.getRequest().isResume()) {
+        throw new IOException("Final placement requires a recovered writer");
+      }
+      long id = block.getBlockId();
+      var replica = getReplicaInfo(block);
+      var state = context.checkpointLocalState();
+      var sealed = state.getBlock();
+      if (!state.isFinalized() || !sealed.equals(block)
+          || sealed.getGenerationStamp() != block.getGenerationStamp()
+          || sealed.getNumBytes() != block.getNumBytes()
+          || !state.getStorageId().equals(replica.getStorageUuid())) {
+        throw new IOException("Final placement requires the exact admitted sealed block");
+      }
+      var volume = (FsVolumeImpl) replica.getVolume();
+      var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+      if (store == null) {
+        throw new IOException("Final placement requires the original activated volume");
+      }
+      var directory = DatanodeUtil.idToBlockDir(volume.getFinalizedDir(pool), id);
+      if (replica.getState() == ReplicaState.FINALIZED) {
+        var retained = store.readPlacedWriter(id);
+        var expectedPath = new File(directory, block.getBlockName()).toURI();
+        if (!java.util.Arrays.equals(retained.toBytes(), state.toBytes())
+            || replica.getGenerationStamp() != block.getGenerationStamp()
+            || replica.getNumBytes() != block.getNumBytes()
+            || !expectedPath.equals(replica.getBlockURI())) {
+          throw new IOException("Final placement retry changes the committed result");
+        }
+        return;
+      }
+      var prepared = preparedAsyncWriter(pool, id);
+      if (prepared == null
+          || requireAsyncFinalizationReplica(block, context) != prepared.replica()) {
+        throw new IOException("Final placement requires the admitted sealed RBW");
+      }
+      store.placeSealedWriter(id, false, context::check,
+          (sealedState, destination) -> DatacenterAsyncReplicaVerifier.verifyWriterPlacement(
+              volume, sealedState, destination, context::check));
+      context.check();
+      store.readPlacedWriter(id);
+      var finalized = new FinalizedReplica(block.getLocalBlock(), volume, directory);
+      volumeMap.add(pool, finalized);
+      var slice = volume.getBlockPoolSlice(pool);
+      slice.protectedPublished(finalized);
+      slice.protectedPublicationRecovered(id);
+      removePreparedAsyncWriter(pool, id);
+    }
+  }
+
+  @Override
+  public void finalizeDatacenterAsyncBlock(ExtendedBlock block,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context,
+      boolean sync) throws IOException {
+    if (context.getRequest().isResume()) {
+      sealDatacenterAsyncResumedRbw(block, context);
+      placeDatacenterAsyncSealedWriter(block, context);
+      return;
+    }
+    try (var io = context.lockIo();
+        AutoCloseableLock lock = lockManager.writeLock(LockLevel.BLOCK_POOl,
+            block.getBlockPoolId())) {
+      context.check();
+      ReplicaInfo replica = requireAsyncFinalizationReplica(block, context);
+      var before = context.currentLocalState();
+      boolean actualSync = sync || context.requiresSync();
+      byte[] hash = DatacenterAsyncReplicaVerifier.verifyAdmitted((LocalReplica) replica,
+          block, actualSync, before, context::check);
+      context.check();
+      LocalReplica finalized = (LocalReplica) finalizeReplica(block.getBlockPoolId(), replica);
+      context.check();
+      DatacenterAsyncReplicaVerifier.syncLocation(finalized, block.getBlockPoolId());
+      context.check();
+      context.confirmFinalized(block.getNumBytes(), hash, actualSync);
+    }
+  }
+
+  private ReplicaInfo requireAsyncFinalizationReplica(ExtendedBlock block,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    var expected = context.getCapacity();
+    ReplicaInfo replica = getReplicaInfo(block);
+    if (!expected.getBlockPoolId().equals(block.getBlockPoolId())
+        || expected.getBlockId() != block.getBlockId()
+        || expected.getGenerationStamp() != block.getGenerationStamp()
+        || block.getNumBytes() <= 0 || block.getNumBytes() > expected.getNumBytes()
+        || replica.getState() != ReplicaState.RBW || !(replica instanceof LocalReplica)
+        || replica.getGenerationStamp() != block.getGenerationStamp()
+        || replica.getNumBytes() != block.getNumBytes()
+        || !replica.getStorageUuid().equals(context.getRequest().getWrite().getStorageId())) {
+      throw new IOException("Native async finalization changes admitted storage/version/length");
+    }
+    return replica;
+  }
+
+  @Override
+  public org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementStatus
+      inspectDatacenterAsyncRetirementStatus(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    String pool = command.getTarget().getIntent().getCapacity().getBlockPoolId();
+    try (var lock = lockManager.readLock(LockLevel.BLOCK_POOl, pool)) {
+      return DatacenterAsyncRetirementMover.inspect(datanode, volumeMap, command, grant,
+          deadline, guard);
+    }
+  }
+
+  @Override
+  public void quarantineDatacenterAsyncRetirement(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    String pool = command.getTarget().getIntent().getCapacity().getBlockPoolId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool)) {
+      DatacenterAsyncRetirementMover.quarantine(datanode, volumeMap, command, grant,
+          deadline, guard);
+    }
+  }
+
+  @Override
+  public void cancelDatacenterAsyncRetirement(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    String pool = command.getTarget().getIntent().getCapacity().getBlockPoolId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool)) {
+      DatacenterAsyncRetirementMover.cancel(datanode, volumeMap, command, grant,
+          deadline, guard);
+    }
+  }
+
+  @Override
+  public void prepareDatacenterAsyncBlockRelease(
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var claims = grant.getClaims();
+    var block = claims.getBlock();
+    String pool = block.getBlockPoolId();
+    String storage = claims.getTargets().get(0).getStorageId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool)) {
+      guard.check();
+      var replica = volumeMap.get(pool, block.getBlockId());
+      if (!(replica instanceof FinalizedReplica) || !storage.equals(replica.getStorageUuid())
+          || replica.getGenerationStamp() != block.getGenerationStamp()
+          || replica.getNumBytes() != block.getNumBytes()) {
+        throw new IOException("Block release requires the exact native finalized replica");
+      }
+      var volume = (FsVolumeImpl) replica.getVolume();
+      try (var reference = volume.obtainReference()) {
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if (store == null || volume.isTransientStorage()
+            || volume.getStorageType() == StorageType.PROVIDED
+            || store.hasPendingPublication(block.getBlockId())) {
+          throw new IOException("Block release requires persistent published protected state");
+        }
+        var directory = DatanodeUtil.idToBlockDir(volume.getFinalizedDir(pool),
+            block.getBlockId()).toPath();
+        var data = directory.resolve(block.getBlockName());
+        var meta = directory.resolve(DatanodeUtil.getMetaName(block.getBlockName(),
+            block.getGenerationStamp()));
+        var noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS;
+        var attributes = Files.readAttributes(data,
+            java.nio.file.attribute.BasicFileAttributes.class, noFollow);
+        if (!data.toUri().equals(replica.getBlockURI())
+            || !meta.toUri().equals(replica.getMetadataURI())
+            || !attributes.isRegularFile() || !Files.isRegularFile(meta, noFollow)
+            || attributes.size() != block.getNumBytes()) {
+          throw new IOException("Block release requires the exact native DATA/META pair");
+        }
+        store.prepareBlockRelease(grant, guard::check);
+      }
+    }
+  }
+
+  @Override
+  public void purgeDatacenterAsyncBlockRelease(
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var claims = grant.getClaims();
+    var block = claims.getBlock();
+    String pool = block.getBlockPoolId();
+    String storage = claims.getTargets().get(0).getStorageId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      guard.check();
+      for (var item : volumes) {
+        if (storage.equals(item.getStorageID())) {
+          purgeReleasedBlockOnVolume(grant, guard, block, (FsVolumeImpl) item);
+          return;
+        }
+      }
+      throw new IOException("Block release storage is no longer available");
+    }
+  }
+
+  private void purgeReleasedBlockOnVolume(
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard,
+      ExtendedBlock block, FsVolumeImpl volume) throws IOException {
+    String pool = block.getBlockPoolId();
+    long id = block.getBlockId();
+    var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+    if (store == null || volume.isTransientStorage()
+        || volume.getStorageType() == StorageType.PROVIDED) {
+      throw new IOException("Block release requires persistent protected storage");
+    }
+    var directory = DatanodeUtil.idToBlockDir(volume.getFinalizedDir(pool), id).toPath();
+    var data = directory.resolve(block.getBlockName());
+    var meta = directory.resolve(DatanodeUtil.getMetaName(block.getBlockName(),
+        block.getGenerationStamp()));
+    var replica = volumeMap.get(pool, id);
+    var noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS;
+    if (replica == null && (store.hasAbsentBlockRelease(id) || !store.hasState(id))
+        && Files.notExists(data, noFollow) && Files.notExists(meta, noFollow)) {
+      store.recordAbsentBlockRelease(grant, guard::check);
+      return;
+    }
+    if (replica == null ? !store.hasArmedBlockRelease(id)
+        : !(replica instanceof FinalizedReplica) || replica.getVolume() != volume
+            || replica.getGenerationStamp() != block.getGenerationStamp()
+            || replica.getNumBytes() != block.getNumBytes()
+            || !data.toUri().equals(replica.getBlockURI())
+            || !meta.toUri().equals(replica.getMetadataURI())) {
+      throw new IOException("Block release conflicts with local replica ownership");
+    }
+    if (!store.hasArmedBlockRelease(id)) {
+      store.prepareBlockRelease(grant, guard::check);
+    }
+    var slice = volume.getBlockPoolSlice(pool);
+    store.purgeBlockRelease(grant, data, meta, () -> {
+      volumeMap.remove(pool, id);
+      slice.protectedWithdraw(id);
+      datanode.getShortCircuitRegistry().processBlockInvalidation(
+          ExtendedBlockId.fromExtendedBlock(block));
+      cacheManager.uncacheBlock(pool, id);
+    }, guard::check);
+    var usage = slice.getDfsUsage();
+    if (usage instanceof ReplicaCachingGetSpaceUsed
+        && !((ReplicaCachingGetSpaceUsed) usage).refreshProtectedUsage()) {
+      throw new IOException("Protected block release accounting is unavailable");
+    }
+  }
+
+  @Override
+  public void reclaimDatacenterAsyncRetirement(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    String pool = command.getTarget().getIntent().getCapacity().getBlockPoolId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool)) {
+      DatacenterAsyncRetirementMover.reclaim(datanode, volumeMap, command, grant,
+          deadline, guard);
+    }
+  }
+
+  @Override
+  public byte[] inspectDatacenterAsyncWriterAdoption(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand command,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var block = command.getScope().getIntent().getCapacity();
+    String pool = block.getBlockPoolId();
+    try (var lock = lockManager.readLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      guard.check();
+      var mapped = volumeMap.get(pool, block.getBlockId());
+      var prepared = preparedAsyncWriter(pool, block.getBlockId());
+      if (mapped != null && (prepared == null || mapped != prepared.replica())) {
+        throw new IOException("Adopted-status refuses unrelated native inventory");
+      }
+      for (var volume : volumes) {
+        if (volume.getStorageID().equals(command.getScope().getReceiver().getStorageId())) {
+          var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+          if (store == null) {
+            throw new IOException("Adopted-status requires original activated storage");
+          }
+          return DatacenterAsyncWriterAdopter.status((FsVolumeImpl) volume, store, command,
+              deadline, guard);
+        }
+      }
+    }
+    throw new IOException("Adopted-status storage disappeared");
+  }
+
+  @Override
+  public byte[] beginDatacenterAsyncWriterPublication(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var block = command.getScope().getIntent().getCapacity();
+    String pool = block.getBlockPoolId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      guard.check();
+      long id = block.getBlockId();
+      var mapped = volumeMap.get(pool, id);
+      var current = preparedAsyncWriter(pool, id);
+      if (mapped != null && (current == null || mapped != current.replica())) {
+        throw new IOException("Writer preparation refuses unrelated native inventory");
+      }
+      for (var volume : volumes) {
+        if (volume.getStorageID().equals(command.getScope().getReceiver().getStorageId())) {
+          var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+          if (store == null) {
+            throw new IOException("Physical adoption requires original activated storage");
+          }
+          var nativeVolume = (FsVolumeImpl) volume;
+          if (mapped != null) {
+            DatacenterAsyncWriterAdopter.checkPreparedActivation(current, nativeVolume, store,
+                command, guard);
+            return signPreparedAsyncWriter(command, current, grant, deadline, guard);
+          }
+          removePreparedAsyncWriter(pool, id);
+          var prepared = DatacenterAsyncWriterAdopter.beginPublication(nativeVolume,
+              store, command, grant, deadline, guard);
+          guard.check();
+          preparedAsyncWriters.compute(pool, (ignored, writers) -> {
+            if (!fsRunning) {
+              return writers;
+            }
+            var entries = writers == null
+                ? new ConcurrentHashMap<Long, DatacenterAsyncWriterAdopter.PreparedWriter>()
+                : writers;
+            entries.put(id, prepared);
+            return entries;
+          });
+          if (!fsRunning) {
+            throw new IOException("Dataset stopped while registering a prepared writer");
+          }
+          try {
+            return signPreparedAsyncWriter(command, prepared, grant, deadline, guard);
+          } catch (IOException failure) {
+            removePreparedAsyncWriter(pool, id);
+            throw failure;
+          }
+        }
+      }
+    }
+    throw new IOException("Physical adoption storage disappeared");
+  }
+
+  private byte[] signPreparedAsyncWriter(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand command,
+      DatacenterAsyncWriterAdopter.PreparedWriter prepared,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    guard.check();
+    var claims = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+        .writerReady(command, prepared.binding());
+    String pool = claims.getBlock().getBlockPoolId();
+    byte[] receipt = datanode.getBlockPoolTokenSecretManager().get(pool)
+        .generateDatacenterAsyncWriterReadyReceipt(claims, grant, deadline);
+    guard.check();
+    return receipt;
+  }
+
+  @Override
+  public void activateDatacenterAsyncWriter(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    finishDatacenterAsyncWriterPublication(command, grant, guard, false);
+  }
+
+  @Override
+  public void persistDatacenterAsyncWriterResume(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    finishDatacenterAsyncWriterPublication(command, grant, guard, true);
+  }
+
+  private void finishDatacenterAsyncWriterPublication(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard,
+      boolean resume)
+      throws IOException {
+    var scope = command.getScope();
+    var block = scope.getIntent().getCapacity();
+    String pool = block.getBlockPoolId();
+    long id = block.getBlockId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var references = getFsVolumeReferences()) {
+      guard.check();
+      var prepared = preparedAsyncWriter(pool, id);
+      if (!fsRunning || prepared == null) {
+        throw new IOException("Writer activation requires a locally prepared RBW");
+      }
+      var mapped = volumeMap.get(pool, id);
+      if (resume && mapped != prepared.replica()) {
+        throw new IOException("Writer resume requires the activated RBW");
+      }
+      if (mapped != null && mapped != prepared.replica()) {
+        throw new IOException("Writer activation refuses to replace native inventory");
+      }
+      for (var volume : references) {
+        if (volume == prepared.replica().getVolume()
+            && volume.getStorageID().equals(scope.getReceiver().getStorageId())) {
+          var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+          if (store == null) {
+            throw new IOException("Writer activation requires original activated storage");
+          }
+          var nativeVolume = (FsVolumeImpl) volume;
+          if (!resume) {
+            grant.requireWriterActivation(command, prepared.binding());
+          }
+          var replica = DatacenterAsyncWriterAdopter.checkPreparedActivation(prepared,
+              nativeVolume, store, command, guard);
+          guard.check();
+          if (resume) {
+            store.commitWriterResume(id, scope.getBoot(), grant);
+            guard.check();
+          } else if (mapped == null) {
+            volumeMap.add(pool, replica);
+            nativeVolume.getBlockPoolSlice(pool).incrNumBlocks();
+          }
+          return;
+        }
+      }
+      throw new IOException("Prepared writer storage disappeared");
+    }
+  }
+
+  private DatacenterAsyncWriterAdopter.PreparedWriter preparedAsyncWriter(String pool, long id) {
+    var writers = preparedAsyncWriters.get(pool);
+    return writers == null ? null : writers.get(id);
+  }
+
+  private void removePreparedAsyncWriter(String pool, long block) {
+    preparedAsyncWriters.computeIfPresent(pool, (ignored, writers) -> {
+      writers.remove(block);
+      return writers.isEmpty() ? null : writers;
+    });
+  }
+
+  @VisibleForTesting
+  ReplicaBeingWritten getPreparedAsyncWriterForTesting(String pool, long block) {
+    var writers = preparedAsyncWriters.get(pool);
+    var entry = writers == null ? null : writers.get(block);
+    return entry == null ? null : new ReplicaBeingWritten(entry.replica());
+  }
+
+  @Override
+  public byte[] commitDatacenterAsyncWriterAdoption(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var block = command.getScope().getIntent().getCapacity();
+    String pool = block.getBlockPoolId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      guard.check();
+      long id = block.getBlockId();
+      var mapped = volumeMap.get(pool, id);
+      var prepared = preparedAsyncWriter(pool, id);
+      if (mapped != null && (prepared == null || mapped != prepared.replica())) {
+        throw new IOException("Physical adoption refuses unrelated native inventory");
+      }
+      for (var volume : volumes) {
+        if (volume.getStorageID().equals(command.getScope().getReceiver().getStorageId())) {
+          var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+          if (store == null) {
+            throw new IOException("Physical adoption requires original activated storage");
+          }
+          store.requireAdoptionBeyondPublication(block, command.getRevision());
+          guard.check();
+          if (mapped != null) {
+            if (mapped.getVolume() != volume) {
+              throw new IOException("Physical adoption changes the activated writer volume");
+            }
+            volumeMap.remove(pool, id);
+            ((FsVolumeImpl) volume).getBlockPoolSlice(pool).decrNumBlocks();
+          }
+          removePreparedAsyncWriter(pool, id);
+          return DatacenterAsyncWriterAdopter.commit((FsVolumeImpl) volume, store, command, grant,
+              deadline, guard);
+        }
+      }
+    }
+    throw new IOException("Physical adoption storage disappeared");
+  }
+
+  @Override
+  public byte[] beginDatacenterAsyncWriterAdoption(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var target = org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTarget
+        .fromBytes(command.getTarget());
+    var block = command.getScope().getIntent().getCapacity();
+    String pool = block.getBlockPoolId();
+    String storage = command.getScope().getReceiver().getStorageId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      guard.check();
+      var mapped = volumeMap.get(pool, block.getBlockId());
+      var prepared = preparedAsyncWriter(pool, block.getBlockId());
+      if (mapped != null && (!target.getDecision().isReplacement() || prepared == null
+          || mapped != prepared.replica() || !storage.equals(mapped.getStorageUuid()))) {
+        throw new IOException("Adoption requires PREPARED inventory withdrawal");
+      }
+      for (var volume : volumes) {
+        if (!volume.getStorageID().equals(storage)) {
+          continue;
+        }
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if (store == null) {
+          throw new IOException("Adoption requires original activated storage");
+        }
+        if (store.hasWriterAdoptedState(block)) {
+          store.requireAdoptionBeyondPublication(block, command.getRevision());
+          var adopted = store.readWriterAdoptedState(block).getPlan();
+          var plan = new org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncWriterAdoptionPlan(
+              target, adopted.getMarker());
+          plan.requireCommand(command);
+          adopted.requireSuccessor(plan);
+          guard.check();
+          return org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection
+              .hash(plan.toBytes()); // Commit must still verify the physical pair.
+        }
+        if (mapped != null) {
+          throw new IOException("Replacement inventory has no retained adopted state");
+        }
+        var marker = store.readWriterTransition(block);
+        var plan = new org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncWriterAdoptionPlan(
+            target, marker);
+        plan.requireCommand(command);
+        var source = marker.getSource();
+        if (source.isImportedPrefix() && store.hasWriterAdoptionPlan(block.getBlockId())) {
+          // A retry can see the pair between the two renames. The commit revalidates it.
+          var pinned = store.readWriterAdoptionPlan(block);
+          pinned.requireSuccessor(plan);
+          guard.check();
+          return store.beginWriterAdoption(plan, command, grant);
+        }
+        var nativeVolume = (FsVolumeImpl) volume;
+        File finalized = org.apache.hadoop.hdfs.server.datanode.DatanodeUtil.idToBlockDir(
+            nativeVolume.getFinalizedDir(pool), block.getBlockId());
+        if (!source.isImportedPrefix() && (new File(finalized, block.getBlockName()).exists()
+            || new File(finalized, org.apache.hadoop.hdfs.server.datanode.DatanodeUtil.getMetaName(
+                block.getBlockName(), block.getGenerationStamp())).exists())) {
+          throw new IOException("Adoption refuses duplicate finalized source pair");
+        }
+        var replica = DatacenterAsyncWriterAdopter.sourceReplica(nativeVolume, store, marker);
+        byte[] digest = DatacenterAsyncWriterAdopter.verifyAdoptionSource(replica, plan, deadline,
+            guard);
+        if (!java.util.Arrays.equals(digest, target.getDecision().getContentDigest())) {
+          throw new IOException("Adoption physical prefix differs from committed cut");
+        }
+        guard.check();
+        byte[] intent = store.beginWriterAdoption(plan, command, grant);
+        guard.check();
+        return intent; // Intent forced before any future DATA/meta/STATE mutation.
+      }
+    }
+    throw new IOException("Adoption original storage disappeared");
+  }
+
+  @Override
+  public byte[] prepareDatacenterAsyncWriterTransition(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterTransitionCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var decision = org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterSuccessor
+        .fromBytes(command.getDecision());
+    var scope = command.getScope();
+    var head = decision.getHead();
+    if (decision.isReplacement() && java.util.Arrays.equals(scope.getIntent().toBytes(),
+        decision.replacementPrefixIntent().toBytes())) {
+      return prepareImportedWriterTransition(decision, command, grant, deadline, guard);
+    }
+    if (!java.util.Arrays.equals(head.getSource().getPipelineIntent().toBytes(),
+        scope.getIntent().toBytes()) || !head.getOperationId().equals(scope.getOperationId())
+        || !java.util.Arrays.equals(head.digest(), scope.getHeadDigest())) {
+      throw new IOException("Writer transition changes its frozen head/intent");
+    }
+    var block = scope.getIntent().getCapacity();
+    String pool = block.getBlockPoolId();
+    String storage = scope.getReceiver().getStorageId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      guard.check();
+      var mapped = volumeMap.get(pool, block.getBlockId());
+      if (mapped != null && (mapped.getState() != ReplicaState.RBW
+          || mapped.getGenerationStamp() != block.getGenerationStamp()
+          || !mapped.getStorageUuid().equals(storage))) {
+        throw new IOException("Writer transition refuses changed native inventory");
+      }
+      for (var volume : volumes) {
+        if (!volume.getStorageID().equals(storage)) {
+          continue;
+        }
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if (store == null) {
+          throw new IOException("Writer transition requires original activated storage");
+        }
+        boolean transitioning = store.hasWriterTransition(block.getBlockId());
+        boolean resumed = transitioning && store.readWriterTransition(block.getBlockId())
+            .getSource().getBlock().getGenerationStamp() != block.getGenerationStamp();
+        var known = resumed ? store.readResumedWriterForFreeze(scope.getIntent())
+            : transitioning ? store.readWriterTransitionSource(block.getBlockId())
+                : store.read(block.getBlockId());
+        var marker = new org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncWriterTransition(
+            decision, known);
+        if (transitioning && !resumed && !java.util.Arrays.equals(marker.toBytes(),
+                store.readWriterTransition(block).toBytes())) {
+          throw new IOException("A different writer decision owns the prepared marker");
+        }
+        var nativeVolume = (FsVolumeImpl) volume;
+        File finalized = org.apache.hadoop.hdfs.server.datanode.DatanodeUtil.idToBlockDir(
+            nativeVolume.getFinalizedDir(pool), block.getBlockId());
+        if (new File(finalized, block.getBlockName()).exists()
+            || new File(finalized, org.apache.hadoop.hdfs.server.datanode.DatanodeUtil.getMetaName(
+                block.getBlockName(), block.getGenerationStamp())).exists()) {
+          throw new IOException("Writer transition refuses a duplicate finalized pair");
+        }
+        File sourceDir = resumed
+            ? store.writerCutPiece(block.getBlockId(), block.getGenerationStamp(), false)
+                .getParent().toFile()
+            : nativeVolume.getRbwDir(pool);
+        var source = new org.apache.hadoop.hdfs.server.datanode.ReplicaBeingWritten(
+            block.getLocalBlock(), volume, sourceDir, null);
+        if (mapped != null && (!source.getBlockURI().equals(mapped.getBlockURI())
+            || !source.getMetadataURI().equals(mapped.getMetadataURI()))) {
+          throw new IOException("Writer transition source files differ from native inventory");
+        }
+        byte[] digest = DatacenterAsyncFrozenWriterInspection.inspect(source, head, known,
+            decision.getCut(), deadline, guard);
+        if (!java.util.Arrays.equals(digest, decision.getContentDigest())) {
+          throw new IOException("Writer transition physical cut differs from committed decision");
+        }
+        guard.check();
+        byte[] fingerprint = store.prepareWriterTransition(marker, command, grant);
+        guard.check(); // Marker must precede inventory withdrawal and any future pair mutation.
+        if (mapped != null) {
+          volumeMap.remove(pool, block.getBlockId());
+          nativeVolume.getBlockPoolSlice(pool).decrNumBlocks();
+        }
+        nativeVolume.getBlockPoolSlice(pool).protectedWithdraw(block.getBlockId());
+        guard.check();
+        return fingerprint;
+      }
+    }
+    throw new IOException("Writer transition original storage disappeared");
+  }
+
+  private byte[] prepareImportedWriterTransition(
+      org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterSuccessor decision,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterTransitionCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var block = command.getScope().getIntent().getCapacity();
+    String pool = block.getBlockPoolId();
+    long id = block.getBlockId();
+    String storage = command.getScope().getReceiver().getStorageId();
+    try (var lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      guard.check();
+      var mapped = volumeMap.get(pool, id);
+      for (var volume : volumes) {
+        if (!volume.getStorageID().equals(storage)) {
+          continue;
+        }
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if (store == null || !(volume instanceof FsVolumeImpl)) {
+          throw new IOException("Replacement PREPARE requires activated native storage");
+        }
+        boolean prepared = store.hasWriterTransition(id);
+        var known = prepared ? store.readWriterTransitionSource(id) : store.read(id);
+        var marker = new org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncWriterTransition(
+            decision, known);
+        var nativeVolume = (FsVolumeImpl) volume;
+        var directory = org.apache.hadoop.hdfs.server.datanode.DatanodeUtil.idToBlockDir(
+            nativeVolume.getFinalizedDir(pool), id);
+        var source = new FinalizedReplica(block.getLocalBlock(), volume, directory);
+        if (mapped != null && (mapped.getState() != ReplicaState.FINALIZED
+            || mapped.getGenerationStamp() != block.getGenerationStamp()
+            || mapped.getVolume() != volume
+            || !source.getBlockURI().equals(mapped.getBlockURI())
+            || !source.getMetadataURI().equals(mapped.getMetadataURI()))) {
+          throw new IOException("Replacement PREPARE found unrelated native inventory");
+        }
+        byte[] digest;
+        if (prepared && store.hasWriterAdoptionPlan(id)) {
+          if (mapped != null) {
+            throw new IOException("Imported adoption requires withdrawn inventory");
+          }
+          digest = DatacenterAsyncWriterAdopter.verifyImportedPreparedPair(nativeVolume, store,
+              block, deadline, guard);
+        } else {
+          digest = DatacenterAsyncReplicaVerifier.verify(source, block, false, deadline,
+              org.apache.hadoop.hdfs.server.datanode.BlockMetadataHeader.DATACENTER_ASYNC_VERSION,
+              known.getChecksum());
+        }
+        if (!java.util.Arrays.equals(digest, decision.getContentDigest())) {
+          throw new IOException("Replacement PREPARE found changed prefix bytes");
+        }
+        guard.check();
+        byte[] result = store.prepareWriterTransition(marker, command, grant);
+        guard.check();
+        if (mapped != null) {
+          volumeMap.remove(pool, id);
+          nativeVolume.getBlockPoolSlice(pool).decrNumBlocks();
+        }
+        nativeVolume.getBlockPoolSlice(pool).protectedWithdraw(id);
+        return result;
+      }
+    }
+    throw new IOException("Replacement PREPARE lost its selected storage");
+  }
+
+  @Override
+  public org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection.Result
+      inspectDatacenterAsyncFrozenWriter(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection command,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var barrier = command.getBarrier();
+    var head = org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterRecovery
+        .fromBytes(command.getHead());
+    if (!java.util.Arrays.equals(head.getSource().getPipelineIntent().toBytes(),
+        barrier.getIntent().toBytes()) || !head.getOperationId().equals(barrier.getOperationId())
+        || !java.util.Arrays.equals(head.digest(), barrier.getHeadDigest())) {
+      throw new IOException("Writer inspection head does not match its original intent");
+    }
+    var block = barrier.getIntent().getCapacity();
+    String pool = block.getBlockPoolId();
+    String storage = barrier.getReceiver().getStorageId();
+    try (var lock = lockManager.readLock(LockLevel.BLOCK_POOl, pool);
+        var volumes = getFsVolumeReferences()) {
+      guard.check();
+      var mapped = volumeMap.get(pool, block.getBlockId());
+      if (mapped != null && (mapped.getState() != ReplicaState.RBW
+          || mapped.getGenerationStamp() != block.getGenerationStamp()
+          || !mapped.getStorageUuid().equals(storage))) {
+        throw new IOException("Writer inspection refuses changed native inventory");
+      }
+      for (var volume : volumes) {
+        if (!volume.getStorageID().equals(storage)) {
+          continue;
+        }
+        var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+        if (store == null) {
+          throw new IOException("Writer inspection requires activated source storage");
+        }
+        boolean resumed = store.hasWriterTransition(block.getBlockId());
+        var known = readFrozenInspectionState(store, barrier.getIntent(), resumed);
+        byte[] state = known.toBytes();
+        var nativeVolume = (FsVolumeImpl) volume;
+        File finalized = org.apache.hadoop.hdfs.server.datanode.DatanodeUtil.idToBlockDir(
+            nativeVolume.getFinalizedDir(pool), block.getBlockId());
+        if (new File(finalized, block.getBlockName()).exists()
+            || new File(finalized, org.apache.hadoop.hdfs.server.datanode.DatanodeUtil.getMetaName(
+                block.getBlockName(), block.getGenerationStamp())).exists()) {
+          throw new IOException("Writer inspection refuses a duplicate finalized physical pair");
+        }
+        var sourceDir = resumed
+            ? store.writerCutPiece(block.getBlockId(), block.getGenerationStamp(), false)
+                .getParent().toFile()
+            : nativeVolume.getRbwDir(pool);
+        var source = new org.apache.hadoop.hdfs.server.datanode.ReplicaBeingWritten(
+            block.getLocalBlock(), volume, sourceDir, null);
+        if (mapped != null && (!source.getBlockURI().equals(mapped.getBlockURI())
+            || !source.getMetadataURI().equals(mapped.getMetadataURI()))) {
+          throw new IOException("Frozen writer files differ from native inventory");
+        }
+        long physical = java.nio.file.Files.size(source.getBlockFile().toPath());
+        byte[] digest = DatacenterAsyncFrozenWriterInspection.inspect(source, head, known,
+            command.getCut(), deadline, guard);
+        guard.check();
+        if (volumeMap.get(pool, block.getBlockId()) != mapped
+            || !java.util.Arrays.equals(state,
+                readFrozenInspectionState(store, barrier.getIntent(), resumed).toBytes())
+            || physical != java.nio.file.Files.size(source.getBlockFile().toPath())) {
+          throw new IOException("Frozen writer STATE or physical pair changed during inspection");
+        }
+        return new org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection
+            .Result(
+            command, physical, digest,
+            org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection.hash(state),
+            new byte[0]);
+      }
+    }
+    throw new IOException("Writer inspection lost its original native storage");
+  }
+
+  private static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaState
+      readFrozenInspectionState(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaStateStore store,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent intent,
+      boolean resumed) throws IOException {
+    if (resumed) {
+      return store.readResumedWriterForFreeze(intent);
+    }
+    long block = intent.getCapacity().getBlockId();
+    if (store.hasPendingPublication(block)) {
+      throw new IOException("Writer inspection refuses pending publication");
+    }
+    return store.read(block);
+  }
+
+  @Override
+  public byte[] inspectDatacenterAsyncRetirement(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementInspection inspection,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    var intent = inspection.getIntent();
+    var block = intent.getCapacity();
+    String pool = block.getBlockPoolId();
+    String storage = intent.getMembers().get(0).getStorageId();
+    ReplicaInfo owned;
+    byte[] label;
+    try (var lock = lockManager.readLock(LockLevel.BLOCK_POOl, pool)) {
+      guard.check();
+      owned = volumeMap.get(pool, block.getBlockId());
+      if (owned == null || owned.getState() != ReplicaState.FINALIZED
+          || !storage.equals(owned.getStorageUuid())
+          || owned.getGenerationStamp() != block.getGenerationStamp()
+          || owned.getNumBytes() != block.getNumBytes()) {
+        throw new IOException("Retirement inspection requires the exact native finalized replica");
+      }
+      var store = datanode.openDatacenterAsyncReplicaStateStore(pool, owned.getVolume());
+      if (store == null || store.hasPendingPublication(block.getBlockId())) {
+        throw new IOException("Retirement inspection refuses unknown or pending native state");
+      }
+      var state = store.read(block.getBlockId());
+      state.requireRetirementInspection(grant, inspection);
+      label = state.toBytes();
+    }
+    guard.check();
+    var evidence = inspectFinalizedReplica(block, storage, true, deadline);
+    guard.check();
+    if (!evidence.isSynced() || !java.security.MessageDigest.isEqual(evidence.getContentDigest(),
+        inspection.getContentDigest())) {
+      throw new IOException("Retirement inspection physical content differs from sealed cut");
+    }
+    try (var lock = lockManager.readLock(LockLevel.BLOCK_POOl, pool)) {
+      guard.check();
+      var store = datanode.openDatacenterAsyncReplicaStateStore(pool, owned.getVolume());
+      if (volumeMap.get(pool, block.getBlockId()) != owned
+          || store.hasPendingPublication(block.getBlockId())
+          || !java.util.Arrays.equals(label, store.read(block.getBlockId()).toBytes())) {
+        throw new IOException("Retirement physical state changed during inspection");
+      }
+    }
+    return org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementInspection
+        .fingerprint(label);
+  }
+
+  @Override
+  public FinalizedReplicaEvidence inspectExistingDatacenterAsyncDelivery(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent intent,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Guard authority)
+      throws IOException {
+    var block = intent.getCapacity();
+    String pool = block.getBlockPoolId();
+    var member = intent.getMembers().get(0);
+    ReplicaInfo owned;
+    byte[] label;
+    try (AutoCloseableLock lock = lockManager.readLock(LockLevel.BLOCK_POOl, pool);
+        FsVolumeReferences references = getFsVolumeReferences()) {
+      authority.check();
+      owned = volumeMap.get(pool, block.getBlockId());
+      if (owned == null) {
+        for (var volume : references) {
+          var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+          var nativeVolume = (FsVolumeImpl) volume;
+          File directory = DatanodeUtil.idToBlockDir(nativeVolume.getFinalizedDir(pool),
+              block.getBlockId());
+          if (store != null && store.hasPendingPublication(block.getBlockId())
+              && member.getStorageId().equals(volume.getStorageID())) {
+            var pending = store.pendingPrefixPublication(block.getBlockId());
+            if (pending.isImportedPrefix()) {
+              pending.requireCopyReplacement(grant, intent);
+            } else {
+              pending.requireImportedInspection(grant, intent);
+            }
+            continue; // Requires verified full transfer; no published-copy receipt is returned.
+          }
+          if (store != null && store.hasState(block.getBlockId())
+              && member.getStorageId().equals(volume.getStorageID())) {
+            var retained = store.read(block.getBlockId());
+            if (retained.isOriginalSealedWriter()
+                || (retained.isImportedCopy() && !retained.isImportedPrefix())) {
+              retained.repairedSealedCopy(grant, intent);
+              continue; // Only a verified full transfer may change the writer to a copy.
+            }
+          }
+          if ((store != null && store.hasState(block.getBlockId()))
+              || nativeVolume.getBlockPoolSlice(pool).protectedPendingLocation(block.getBlockId())
+                  != null || new File(directory, block.getBlockName()).exists()) {
+            throw new IOException("Retained native state requires explicit physical recovery");
+          }
+        }
+        return null;
+      }
+      if (owned.getState() != ReplicaState.FINALIZED
+          || !member.getStorageId().equals(owned.getStorageUuid())) {
+        throw new IOException("Existing delivery has a conflicting live native version/storage");
+      }
+      var store = datanode.openDatacenterAsyncReplicaStateStore(pool, owned.getVolume());
+      if (store == null) {
+        throw new IOException("Existing delivery has no protected native state");
+      }
+      var state = store.read(block.getBlockId());
+      if (state.isOriginalSealedWriter()) {
+        state.repairedOriginalSealedCopy(grant, intent);
+        return null; // Reinspect cannot attest the old writer as a copy.
+      }
+      if (state.isImportedPrefix()) {
+        if (grant.getClaims().getPurpose() == org.apache.hadoop.hdfs.security.token.block
+            .DatacenterAsyncProof.Purpose.DELIVERY_PREFIX_GRANT
+            && state.getVisiblePrefix() == block.getNumBytes()) {
+          state.requireImportedPrefixInspection(grant, intent);
+        } else {
+          state.requireCopyReplacement(grant, intent);
+          return null; // Classified extension/promotion requires full verified transfer.
+        }
+      } else {
+        state.requireImportedInspection(grant, intent);
+        if (!owned.blockDataExists() || !owned.metadataExists()) {
+          state.repairedSealedCopy(grant, intent);
+          return null; // Classified missing sealed pair needs a full verified replacement.
+        }
+      }
+      label = state.toBytes();
+    }
+    authority.check();
+    var evidence = inspectFinalizedReplica(block, member.getStorageId(), true, deadline);
+    authority.check();
+    if (!java.security.MessageDigest.isEqual(evidence.getContentDigest(),
+        grant.getClaims().getContentDigest()) || !evidence.isSynced()) {
+      throw new IOException("Existing native copy differs from expected signed content");
+    }
+    try (AutoCloseableLock lock = lockManager.readLock(LockLevel.BLOCK_POOl, pool)) {
+      authority.check();
+      var store = datanode.openDatacenterAsyncReplicaStateStore(pool, owned.getVolume());
+      if (volumeMap.get(pool, block.getBlockId()) != owned
+          || !java.util.Arrays.equals(label, store.read(block.getBlockId()).toBytes())) {
+        throw new IOException("Existing delivery changed during physical inspection");
+      }
+    }
+    return evidence;
+  }
+
+  @Override
+  public void publishDatacenterAsyncDelivery(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncDeliveryStage stage)
+      throws IOException {
+    var state = stage.publicationState();
+    ExtendedBlock block = state.getBlock();
+    String pool = block.getBlockPoolId();
+    try (AutoCloseableLock lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        FsVolumeReferences references = getFsVolumeReferences()) {
+      stage.checkPublication();
+      var targetVolume = stage.publicationVolume();
+      var targetStore = datanode.openDatacenterAsyncReplicaStateStore(pool, targetVolume);
+      if (targetStore != null && targetStore.hasArmedBlockRelease(block.getBlockId())) {
+        throw new IOException("Delivery refuses a released native replica");
+      }
+      if (targetStore != null && (targetStore.hasPendingPublication(block.getBlockId())
+          || (volumeMap.get(pool, block.getBlockId()) != null
+              && targetStore.hasState(block.getBlockId())
+              && targetStore.read(block.getBlockId()).isImportedPrefix())
+          || (targetStore.hasState(block.getBlockId())
+              && (targetStore.read(block.getBlockId()).isOriginalSealedWriter()
+                  || targetStore.read(block.getBlockId()).isImportedCopy())))) {
+        for (var candidate : references) {
+          var other = datanode.openDatacenterAsyncReplicaStateStore(pool, candidate);
+          if (candidate != targetVolume && other != null
+              && (other.hasState(block.getBlockId())
+                  || other.hasPendingPublication(block.getBlockId()))) {
+            throw new IOException("Seal promotion conflicts with retained state on another volume");
+          }
+        }
+        DatacenterAsyncPrefixPublisher.publish(datanode, volumeMap, stage);
+        return;
+      }
+      if (volumeMap.get(pool, block.getBlockId()) != null) {
+        throw new IOException("Delivery import cannot replace a live native replica");
+      }
+      for (FsVolumeSpi candidate : references) {
+        var label = datanode.openDatacenterAsyncReplicaStateStore(pool, candidate);
+        if ((label != null && label.hasState(block.getBlockId()))
+            || ((FsVolumeImpl) candidate).getBlockPoolSlice(pool)
+                .protectedPendingLocation(block.getBlockId()) != null) {
+          throw new IOException("Delivery import requires reconciliation of retained native state");
+        }
+      }
+      FsVolumeImpl volume = (FsVolumeImpl) stage.publicationVolume();
+      if (volume.isTransientStorage() || volume.getStorageType() == StorageType.PROVIDED
+          || !volume.getStorageID().equals(state.getStorageId())) {
+        throw new IOException("Delivery requires exact persistent native storage");
+      }
+      File destination = DatanodeUtil.idToBlockDir(volume.getFinalizedDir(pool), block.getBlockId());
+      if (new File(destination, block.getBlockName()).exists()
+          || new File(destination, DatanodeUtil.getMetaName(block.getBlockName(),
+              block.getGenerationStamp())).exists()) {
+        throw new IOException("Delivery refuses to replace unclassified native files");
+      }
+      var source = stage.prepareNativeSource();
+      byte[] actual = DatacenterAsyncReplicaVerifier.verifyAdmitted(source, block, true, state,
+          stage::checkPublication);
+      if (!java.security.MessageDigest.isEqual(actual, state.getVisibleHash())) {
+        throw new IOException("Native import differs from the signed sealed cut");
+      }
+      var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+      if (store == null) {
+        throw new IOException("Delivery volume is not activated");
+      }
+      stage.persistPublication(store); // Classification survives crash BEFORE native file move.
+      stage.checkPublication();
+      var replica = (LocalReplica) volume.addFinalizedBlock(pool, block.getLocalBlock(), source, 0);
+      DatacenterAsyncReplicaVerifier.syncLocation(replica, pool);
+      stage.checkPublication();
+      volumeMap.add(pool, replica);
+      volume.getBlockPoolSlice(pool).protectedPublished(replica);
+      volume.getBlockPoolSlice(pool).incrNumBlocks();
+    }
+  }
+
+  @Override
+  public org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence
+      repairProtectedPrefix(ExtendedBlock prefix, String storageId,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaState expected,
+      boolean sync, long deadline,
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence.Transaction tx)
+      throws IOException {
+    if (prefix == null || expected == null || tx == null || storageId == null) {
+      throw new IOException("Missing protected repair scope");
+    }
+    String pool = prefix.getBlockPoolId();
+    try (AutoCloseableLock lock = lockManager.writeLock(LockLevel.BLOCK_POOl, pool);
+        FsVolumeReferences references = getFsVolumeReferences()) {
+      tx.check();
+      FsVolumeImpl chosen = null;
+      for (FsVolumeSpi volume : references) {
+        FsVolumeImpl nativeVolume = (FsVolumeImpl) volume;
+        if (nativeVolume.getBlockPoolSlice(pool).protectedPendingLocation(prefix.getBlockId())
+            != null) {
+          if (chosen != null) {
+            throw new IOException("Duplicate protected sources require explicit reconciliation");
+          }
+          chosen = nativeVolume;
+        }
+      }
+      if (chosen == null || !storageId.equals(chosen.getStorageID())
+          || chosen.isTransientStorage() || chosen.getStorageType() == StorageType.PROVIDED) {
+        throw new IOException("No eligible startup-quarantined source on named storage");
+      }
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaStateStore store =
+          datanode.openDatacenterAsyncReplicaStateStore(pool, chosen);
+      if (store == null || !java.util.Arrays.equals(expected.toBytes(),
+          store.read(prefix.getBlockId()).toBytes())) {
+        throw new IOException("Protected repair local state changed");
+      }
+      ReplicaInfo live = volumeMap.get(pool, prefix.getBlockId());
+      if (live != null && (live.getVolume() != chosen
+          || live.getGenerationStamp() != expected.getBlock().getGenerationStamp()
+          || live != chosen.getBlockPoolSlice(pool).protectedPublished(prefix.getBlockId()))) {
+        throw new IOException("Protected repair conflicts with a live writer/version");
+      }
+      LocalReplica source = chosen.getBlockPoolSlice(pool).protectedPendingSource(expected);
+      org.apache.hadoop.hdfs.server.datanode.fsdataset.ProtectedPrefixEvidence facts =
+          DatacenterAsyncPrefixRebuilder.rebuild(source, prefix, expected, sync, deadline, tx);
+      tx.check();
+      tx.commit(facts); // Durable label before read publication; does not create writer authority.
+      tx.check();
+      if (!expected.isFinalized()) {
+        ((ReplicaBeingWritten) source).setLastChecksumAndDataLen(expected.getVisiblePrefix(),
+            facts.getLastVisibleChecksum());
+      }
+      volumeMap.add(pool, source);
+      chosen.getBlockPoolSlice(pool).protectedPublished(source);
+      return facts;
+    }
+  }
+
+  @Override
+  public FinalizedReplicaEvidence inspectFinalizedReplica(ExtendedBlock block, String storageId,
+      boolean sync, long notAfterMs) throws IOException {
+    if (block == null || block.getBlockId() == 0 || block.getGenerationStamp() <= 0
+        || block.getNumBytes() <= 0 || storageId == null || storageId.isEmpty()) {
+      throw new IOException("Invalid async finalized-replica scope");
+    }
+    DatacenterAsyncReplicaVerifier.checkDeadline(notAfterMs);
+    try (FinalizedReplicaRead read = pinFinalizedReplicaRead(block, notAfterMs)) {
+      if (!(read instanceof OwnedFinalizedRead)) {
+        throw new IOException("Unsupported dataset pin for async replica inspection");
+      }
+      OwnedFinalizedRead owned = (OwnedFinalizedRead) read;
+      FinalizedReplica pinned = owned.getReplica();
+      if (!storageId.equals(pinned.getStorageUuid()) || pinned.getVolume().isTransientStorage()
+          || pinned.getVolume().getStorageType() == StorageType.PROVIDED) {
+        throw new IOException("Unsupported or wrong async replica storage");
+      }
+      short metadataVersion = org.apache.hadoop.hdfs.server.datanode.BlockMetadataHeader.VERSION;
+      byte[] protectedHash = null;
+      org.apache.hadoop.util.DataChecksum protectedChecksum = null;
+      if (DatacenterAsyncReplicaProtection.isProtected(block.getBlockPoolId(), owned.source)) {
+        org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaStateStore store =
+            datanode.openDatacenterAsyncReplicaStateStore(block.getBlockPoolId(), pinned.getVolume());
+        if (store == null) {
+          throw new IOException("Protected replica has no activated native metadata store");
+        }
+        org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaState state =
+            store.read(block.getBlockId());
+        ExtendedBlock recorded = state.getBlock();
+        if (!state.isFinalized() || recorded.getGenerationStamp() != block.getGenerationStamp()
+            || recorded.getNumBytes() != block.getNumBytes()) {
+          throw new IOException("Protected inspection requires exact finalized local state");
+        }
+        metadataVersion =
+            org.apache.hadoop.hdfs.server.datanode.BlockMetadataHeader.DATACENTER_ASYNC_VERSION;
+        protectedHash = state.getVisibleHash();
+        protectedChecksum = state.getChecksum();
+      }
+      byte[] digest = DatacenterAsyncReplicaVerifier.verify(pinned, block, sync, notAfterMs,
+          metadataVersion, protectedChecksum);
+      if (protectedHash != null && !java.security.MessageDigest.isEqual(protectedHash, digest)) {
+        throw new IOException("Protected replica content differs from its confirmed local hash");
+      }
+      // Hashing is outside the dataset lock. Recheck the ORIGINAL object, not
+      // merely an equal version installed by a concurrent recovery/move.
+      try (AutoCloseableLock lock = lockManager.readLock(LockLevel.BLOCK_POOl,
+          block.getBlockPoolId())) {
+        ReplicaInfo current = getReplicaInfo(block);
+        if (current != owned.source || current.getState() != ReplicaState.FINALIZED
+            || current.getGenerationStamp() != block.getGenerationStamp()
+            || current.getNumBytes() != block.getNumBytes()
+            || current.getBlockDataLength() != block.getNumBytes()
+            || !storageId.equals(current.getStorageUuid()) || !current.metadataExists()) {
+          throw new IOException("Async replica changed during physical inspection");
+        }
+        DatacenterAsyncReplicaVerifier.checkDeadline(notAfterMs);
+        if (sync) {
+          DatacenterAsyncReplicaVerifier.syncLocation((LocalReplica) current, block.getBlockPoolId());
+        }
+        DatacenterAsyncReplicaVerifier.checkDeadline(notAfterMs);
+        return new FinalizedReplicaEvidence(block, storageId, digest, sync);
+      }
+    }
+  }
+
   @Override
   public FsVolumeImpl getVolume(final ExtendedBlock b) {
     try (AutoCloseableLock lock = lockManager.readLock(LockLevel.BLOCK_POOl,
@@ -212,6 +1995,40 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
         return null;
       }
       return new Block(blkid, r.getBytesOnDisk(), r.getGenerationStamp());
+    }
+  }
+
+  /** Publish one protected-volume logical usage cut while quarantine/purge cannot move files. */
+  boolean refreshDatacenterAsyncReplicaUsage(FsVolumeImpl volume, String pool,
+      java.util.function.LongConsumer publish) throws IOException {
+    if (!datanode.isDatacenterAsyncStorageActivated(pool)) {
+      return false; // Leave the ordinary backend path unchanged.
+    }
+    try (var lock = lockManager.readLock(LockLevel.BLOCK_POOl, pool)) {
+      var store = datanode.openDatacenterAsyncReplicaStateStore(pool, volume);
+      if (store == null) {
+        return false;
+      }
+      long bytes = 0;
+      for (var item : deepCopyReplica(pool)) {
+        var replica = (ReplicaInfo) item;
+        if (volume.getStorageID().equals(replica.getVolume().getStorageID())
+            && !store.hasRetirement(replica.getBlockId())
+            && !store.hasWriterTransition(replica.getBlockId())) {
+          bytes = Math.addExact(bytes, replica.getBytesOnDisk());
+          bytes = Math.addExact(bytes, replica.getMetadataLength());
+        }
+      }
+      bytes = Math.addExact(bytes,
+          store.retiredReplicaBytes(volume.getFinalizedDir(pool).toPath()));
+      bytes = Math.addExact(bytes,
+          store.writerTransitionReplicaBytes(volume.getRbwDir(pool).toPath(),
+              volume.getFinalizedDir(pool).toPath()));
+      // The callback is only the backend AtomicLong.set; no dataset reentry or IO here.
+      publish.accept(bytes);
+      return true;
+    } catch (ArithmeticException overflow) {
+      throw new IOException("Protected replica usage overflow", overflow);
     }
   }
 
@@ -252,6 +2069,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   public LengthInputStream getMetaDataInputStream(ExtendedBlock b)
       throws IOException {
     ReplicaInfo info = getBlockReplica(b);
+    requireUnpinnedReadAllowed(b.getBlockPoolId(), info);
     if (info == null || !info.metadataExists()) {
       return null;
     }
@@ -271,6 +2089,10 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   private final int volFailuresTolerated;
   private final int volsConfigured;
   private volatile boolean fsRunning;
+
+  // Recovery RBWs stay outside volumeMap until the NameNode authorizes packet WRITE.
+  private final Map<String, Map<Long, DatacenterAsyncWriterAdopter.PreparedWriter>>
+      preparedAsyncWriters = new ConcurrentHashMap<>();
 
   final ReplicaMap volumeMap;
   final Map<String, Set<Long>> deletingBlock;
@@ -621,6 +2443,14 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
           asyncDiskService.removeVolume(sd.getStorageUuid());
           volumes.removeVolume(sdLocation, clearFailure);
           volumes.waitVolumeRemoved(5000, this);
+          for (String pool : preparedAsyncWriters.keySet()) {
+            preparedAsyncWriters.computeIfPresent(pool, (ignored, writers) -> {
+              writers.values().removeIf(writer -> writer.replica().getVolume()
+                  .getStorageLocation().equals(sdLocation));
+              return writers.isEmpty() ? null : writers;
+            });
+          }
+
 
           // Removed all replica information for the blocks on the volume.
           // Unlike updating the volumeMap in addVolume(), this operation does
@@ -882,6 +2712,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
     if (info == null) {
       throw new IOException("No data exists for block " + b);
     }
+    requireUnpinnedReadAllowed(b.getBlockPoolId(), info);
     return getBlockInputStreamWithCheckingPmemCache(info, b, seekOffset);
   }
 
@@ -1114,6 +2945,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   public ReplicaInfo moveBlockAcrossStorage(ExtendedBlock block,
       StorageType targetStorageType, String targetStorageId)
       throws IOException {
+    checkLegacyReplicaMutationAllowed(block, "legacy storage move");
     ReplicaInfo replicaInfo = getReplicaInfo(block);
     if (replicaInfo.getState() != ReplicaState.FINALIZED) {
       throw new ReplicaNotFoundException(
@@ -1329,6 +3161,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override
   public ReplicaInfo moveBlockAcrossVolumes(ExtendedBlock block, FsVolumeSpi
       destination) throws IOException {
+    checkLegacyReplicaMutationAllowed(block, "legacy volume move");
     ReplicaInfo replicaInfo = getReplicaInfo(block);
     if (replicaInfo.getState() != ReplicaState.FINALIZED) {
       throw new ReplicaNotFoundException(
@@ -1431,6 +3264,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override  // FsDatasetSpi
   public ReplicaHandler append(ExtendedBlock b,
       long newGS, long expectedBlockLen) throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy append");
     try (AutoCloseableLock lock = lockManager.writeLock(LockLevel.DIR,
         b.getBlockPoolId(), getStorageUuidForLock(b),
         datasetSubLockStrategy.blockIdToSubLock(b.getBlockId()))) {
@@ -1579,6 +3413,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override  // FsDatasetSpi
   public ReplicaHandler recoverAppend(
       ExtendedBlock b, long newGS, long expectedBlockLen) throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy append recovery");
     LOG.info("Recover failed append to " + b);
 
     while (true) {
@@ -1614,6 +3449,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override // FsDatasetSpi
   public Replica recoverClose(ExtendedBlock b, long newGS,
       long expectedBlockLen) throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy close recovery");
     LOG.info("Recover failed close {}, new GS:{}, expectedBlockLen:{}",
         b, newGS, expectedBlockLen);
     while (true) {
@@ -1649,6 +3485,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   public ReplicaHandler createRbw(
       StorageType storageType, String storageId, ExtendedBlock b,
       boolean allowLazyPersist, long newGS) throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy RBW create");
     long startTimeMs = Time.monotonicNow();
     try (AutoCloseableLock lock = lockManager.readLock(LockLevel.BLOCK_POOl,
         b.getBlockPoolId())) {
@@ -1732,6 +3569,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   public ReplicaHandler recoverRbw(
       ExtendedBlock b, long newGS, long minBytesRcvd, long maxBytesRcvd)
       throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy RBW recovery");
     LOG.info("Recover RBW replica " + b);
     long startTimeMs = Time.monotonicNow();
     try {
@@ -1832,6 +3670,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override // FsDatasetSpi
   public ReplicaInPipeline convertTemporaryToRbw(
       final ExtendedBlock b) throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy temporary conversion");
     long startTimeMs = Time.monotonicNow();
     try (AutoCloseableLock lock = lockManager.writeLock(LockLevel.DIR,
         b.getBlockPoolId(), getStorageUuidForLock(b),
@@ -1909,6 +3748,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   public ReplicaHandler createTemporary(StorageType storageType,
       String storageId, ExtendedBlock b, boolean isTransfer)
       throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy temporary create");
     long startTimeMs = Time.monotonicNow();
     long writerStopTimeoutMs = datanode.getDnConf().getXceiverStopTimeout();
     ReplicaInfo lastFoundReplicaInfo = null;
@@ -2030,6 +3870,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override // FsDatasetSpi
   public void finalizeBlock(ExtendedBlock b, boolean fsyncDir)
       throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy finalize");
     ReplicaInfo replicaInfo = null;
     ReplicaInfo finalizedReplicaInfo = null;
     long startTimeMs = Time.monotonicNow();
@@ -2121,6 +3962,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
    */
   @Override // FsDatasetSpi
   public void unfinalizeBlock(ExtendedBlock b) throws IOException {
+    checkLegacyReplicaMutationAllowed(b, "legacy unfinalize");
     long startTimeMs = Time.monotonicNow();
     try (AutoCloseableLock lock = lockManager.writeLock(LockLevel.DIR,
         b.getBlockPoolId(), getStorageUuidForLock(b),
@@ -2194,6 +4036,25 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
           ReplicaInfo b = iterator.next();
           // skip PROVIDED replicas.
           if (b.getVolume().getStorageType() == StorageType.PROVIDED) {
+            continue;
+          }
+          var prepared = preparedAsyncWriter(bpid, b.getBlockId());
+          if (prepared != null && b == prepared.replica()) {
+            continue; // Keep the transition fenced until the packet writer owns the replica.
+          }
+          try {
+            if (isImportedPrefix(bpid, b)) {
+              continue; // Prefix is not a legacy finalized seal or remote-credit evidence.
+            }
+            if (b.getState() == ReplicaState.FINALIZED
+                && datanode.isDatacenterAsyncStorageActivated(bpid)
+                && DatacenterAsyncReplicaProtection.isProtected(bpid, b)
+                && (!b.blockDataExists() || !b.metadataExists())) {
+              continue; // Retain the protected label, but do not report a missing physical pair.
+            }
+          } catch (IOException unclassified) {
+            LOG.warn("Omitting unclassified protected replica {} from block report", b,
+                unclassified);
             continue;
           }
           String volStorageID = b.getVolume().getStorageID();
@@ -2386,6 +4247,13 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       throws IOException {
     final List<String> errors = new ArrayList<String>();
     for (int i = 0; i < invalidBlks.length; i++) {
+      try {
+        checkLegacyReplicaMutationAllowed(new ExtendedBlock(bpid, invalidBlks[i]),
+            "legacy invalidation");
+      } catch (IOException protectedReplica) {
+        errors.add(protectedReplica.getMessage());
+        continue; // Unrelated ordinary blocks still make progress.
+      }
       final ReplicaInfo info;
       final FsVolumeImpl v;
       try (AutoCloseableLock lock = lockManager.readLock(LockLevel.BLOCK_POOl, bpid)) {
@@ -2733,6 +4601,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override // FsDatasetSpi
   public void shutdown() {
     fsRunning = false;
+    preparedAsyncWriters.clear();
 
     if (lazyWriter != null) {
       ((LazyWriter) lazyWriter.getRunnable()).stop();
@@ -2799,6 +4668,10 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       throws IOException {
 
     long blockId = scanInfo.getBlockId();
+    checkLegacyReplicaMutationAllowed(new ExtendedBlock(bpid, blockId), "legacy directory scan");
+    if (DatacenterAsyncReplicaProtection.metadataIsProtected(scanInfo.getMetaFile())) {
+      throw new IOException("Protected disk replica requires aware reconciliation");
+    }
     File diskFile = scanInfo.getBlockFile();
     File diskMetaFile = scanInfo.getMetaFile();
     FsVolumeSpi vol = scanInfo.getVolume();
@@ -3055,6 +4928,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override // FsDatasetSpi
   public ReplicaRecoveryInfo initReplicaRecovery(RecoveringBlock rBlock)
       throws IOException {
+    checkLegacyReplicaMutationAllowed(rBlock.getBlock(), "legacy recovery init");
     return initReplicaRecovery(rBlock.getBlock().getBlockPoolId(), volumeMap,
         rBlock.getBlock().getLocalBlock(), rBlock.getNewGenerationStamp(),
         datanode.getDnConf().getXceiverStopTimeout());
@@ -3111,6 +4985,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       return null;
     }
 
+    DatacenterAsyncReplicaProtection.requireLegacyMutable(bpid, replica, "legacy recovery init");
     //stop writer if there is any
     if (replica.getState() == ReplicaState.TEMPORARY ||
         replica.getState() == ReplicaState.RBW) {
@@ -3178,6 +5053,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
                                     final long recoveryId,
                                     final long newBlockId,
                                     final long newlength) throws IOException {
+    checkLegacyReplicaMutationAllowed(oldBlock, "legacy replica update recovery");
     long startTimeMs = Time.monotonicNow();
     try (AutoCloseableLock lock = lockManager.writeLock(LockLevel.VOLUME,
         oldBlock.getBlockPoolId(), getStorageUuidForLock(oldBlock))) {
@@ -3279,6 +5155,37 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
         // Copying block to a new block with new blockId.
         // Not truncating original block.
         FsVolumeImpl volume = (FsVolumeImpl) rur.getVolume();
+        // A previous copy recovery may have finalized this target before its
+        // NameNode committed the result. Reuse the same-length target under
+        // this volume lock rather than recopying it, leaving old metadata and
+        // accounting for its data twice. The snapshot-pinned source is retained.
+        final ReplicaInfo previousTarget = volumeMap.get(bpid, newBlockId);
+        if (previousTarget != null) {
+          if (previousTarget.getState() == ReplicaState.FINALIZED
+              && previousTarget.getGenerationStamp() >= recoveryId
+              && previousTarget.getVolume() == volume
+              && previousTarget.getNumBytes() == newlength
+              && rur.getOriginalReplica().getState() == ReplicaState.FINALIZED) {
+            // A delayed INIT can wrap the unchanged source after a newer COPY
+            // has finished. Reject its UPDATE without stranding the source in
+            // RUR; restoring this originally finalized replica changes no bytes.
+            checkReplicaFiles(previousTarget);
+            finalizeReplica(bpid, rur);
+            throw new IOException("Cannot replace copy-truncate target " + previousTarget
+                + " with recoveryId=" + recoveryId);
+          }
+          if (previousTarget.getState() != ReplicaState.FINALIZED
+              || previousTarget.getGenerationStamp() >= recoveryId
+              || previousTarget.getVolume() != volume
+              || previousTarget.getNumBytes() != newlength) {
+            throw new IOException("Cannot replace copy-truncate target " + previousTarget
+                + " with recoveryId=" + recoveryId);
+          }
+          checkReplicaFiles(previousTarget);
+          previousTarget.bumpReplicaGS(recoveryId);
+          checkReplicaFiles(previousTarget);
+          return finalizeReplica(bpid, rur);
+        }
         ReplicaInPipeline newReplicaInfo = volume.updateRURCopyOnTruncate(
             rur, bpid, newBlockId, recoveryId, newlength);
         if (newReplicaInfo.getState() != ReplicaState.RBW) {
@@ -3359,6 +5266,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       LOG.info("Removing block pool " + bpid);
       Map<DatanodeStorage, BlockListAsLongs> blocksPerVolume
           = getBlockReports(bpid);
+      preparedAsyncWriters.remove(bpid);
       volumeMap.cleanUpBlockPool(bpid);
       volumes.removeBlockPool(bpid, blocksPerVolume);
     }
@@ -3429,6 +5337,9 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override //FsDatasetSpi
   public void deleteBlockPool(String bpid, boolean force)
       throws IOException {
+    for (FsVolumeImpl volume : volumes.getVolumes()) {
+      datanode.checkDatacenterAsyncPoolDeletionAllowed(bpid, volume);
+    }
     try (AutoCloseableLock lock = lockManager.writeLock(LockLevel.BLOCK_POOl, bpid)) {
       List<FsVolumeImpl> curVolumes = volumes.getVolumes();
       if (!force) {
@@ -3466,6 +5377,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       if (replica == null) {
         throw new ReplicaNotFoundException(block);
       }
+      requireUnpinnedReadAllowed(block.getBlockPoolId(), (ReplicaInfo) replica);
       synchronized(replica) {
         if (replica.getGenerationStamp() < block.getGenerationStamp()) {
           throw new IOException(

@@ -78,6 +78,36 @@ import org.apache.hadoop.thirdparty.protobuf.ByteString;
 
 @InterfaceAudience.Private
 public final class FSImageFormatPBINode {
+  static void requireTruncateRecoveryLayout(int layout) throws IOException {
+    if (!NameNodeLayoutVersion.supports(
+        NameNodeLayoutVersion.Feature.TRUNCATE_RECOVERY_STATE, layout)) {
+      throw new IOException("Pending truncate recovery requires NameNode layout "
+          + NameNodeLayoutVersion.Feature.TRUNCATE_RECOVERY_STATE.getInfo()
+              .getLayoutVersion() + "; image layout=" + layout
+          + ". Complete truncate recovery before checkpointing an older rolling layout.");
+    }
+  }
+
+  static void checkTruncateRecoveryLayout(FSNamesystem source) throws IOException {
+    int layout = source.getEffectiveLayoutVersion();
+    if (NameNodeLayoutVersion.supports(
+        NameNodeLayoutVersion.Feature.TRUNCATE_RECOVERY_STATE, layout)) {
+      return;
+    }
+    // Check before starting image writers: a compatibility rejection is not
+    // an image-directory I/O failure and must not evict healthy storage dirs.
+    for (Long id : source.leaseManager.getINodeIdWithLeases()) {
+      INode inode = source.getFSDirectory().getInode(id);
+      if (inode != null && inode.isFile()) {
+        BlockInfo last = inode.asFile().getLastBlock();
+        if (last != null && !last.isComplete()
+            && last.getUnderConstructionFeature().getTruncateBlock() != null) {
+          requireTruncateRecoveryLayout(layout);
+        }
+      }
+    }
+  }
+
   public static final int ACL_ENTRY_NAME_MASK = (1 << 24) - 1;
   public static final int ACL_ENTRY_NAME_OFFSET = 6;
   public static final int ACL_ENTRY_TYPE_OFFSET = 3;
@@ -130,6 +160,21 @@ public final class FSImageFormatPBINode {
       return b;
     }
 
+    public static List<XAttr> loadXAttrs(XAttrFeatureProto proto,
+        FSImageFormatProtobuf.LoaderContext context) throws IOException {
+      List<XAttr> attributes = loadXAttrs(proto, context.getStringTable());
+      DatacenterProfileLayout.requireSupportedNative(attributes, context.getImageLayoutVersion());
+      context.observeDatacenterAttributes(attributes);
+      return attributes;
+    }
+
+    public static List<XAttr> loadXAttrs(XAttrFeatureProto proto,
+        final StringTable stringTable, int imageLayoutVersion) throws IOException {
+      List<XAttr> attributes = loadXAttrs(proto, stringTable);
+      DatacenterProfileLayout.requireSupported(attributes, imageLayoutVersion);
+      return attributes;
+    }
+
     public static ImmutableList<QuotaByStorageTypeEntry> loadQuotaByStorageTypeEntries(
       QuotaByStorageTypeFeatureProto proto) {
       ImmutableList.Builder<QuotaByStorageTypeEntry> b = ImmutableList.builder();
@@ -143,7 +188,7 @@ public final class FSImageFormatPBINode {
     }
 
     public static INodeDirectory loadINodeDirectory(INodeSection.INode n,
-        LoaderContext state) {
+        LoaderContext state) throws IOException {
       assert n.getType() == INodeSection.INode.Type.DIRECTORY;
       INodeSection.INodeDirectory d = n.getDirectory();
 
@@ -187,7 +232,7 @@ public final class FSImageFormatPBINode {
       }
       if (d.hasXAttrs()) {
         dir.addXAttrFeature(new XAttrFeature(
-            loadXAttrs(d.getXAttrs(), state.getStringTable())));
+            loadXAttrs(d.getXAttrs(), state)));
       }
       return dir;
     }
@@ -198,6 +243,17 @@ public final class FSImageFormatPBINode {
       if (blocks != null) {
         for (int i = 0; i < blocks.length; i++) {
           file.setBlock(i, bm.addBlockCollectionWithCheck(blocks[i], file));
+        }
+        BlockInfo last = file.getLastBlock();
+        if (last != null && !last.isComplete()) {
+          BlockInfo truncate = last.getUnderConstructionFeature()
+              .getTruncateBlock();
+          if (truncate != null && truncate.getBlockId() != last.getBlockId()
+              && bm.getStoredBlock(truncate) == null) {
+            // A copy source can outlive its last snapshot while recovery is
+            // pending. Keep it known so block reports can locate its replicas.
+            bm.addBlockCollectionWithCheck(truncate, file);
+          }
         }
       }
     }
@@ -495,7 +551,7 @@ public final class FSImageFormatPBINode {
       return true;
     }
 
-    private INode loadINode(INodeSection.INode n) {
+    private INode loadINode(INodeSection.INode n) throws IOException {
       switch (n.getType()) {
       case FILE:
         return loadINodeFile(n);
@@ -509,7 +565,7 @@ public final class FSImageFormatPBINode {
       return null;
     }
 
-    private INodeFile loadINodeFile(INodeSection.INode n) {
+    private INodeFile loadINodeFile(INodeSection.INode n) throws IOException {
       assert n.getType() == INodeSection.INode.Type.FILE;
       INodeSection.INodeFile f = n.getFile();
       List<BlockProto> bp = f.getBlocksList();
@@ -553,12 +609,18 @@ public final class FSImageFormatPBINode {
 
       if (f.hasXAttrs()) {
         file.addXAttrFeature(new XAttrFeature(
-            loadXAttrs(f.getXAttrs(), state.getStringTable())));
+            loadXAttrs(f.getXAttrs(), state)));
       }
 
       // under-construction information
       if (f.hasFileUC()) {
         INodeSection.FileUnderConstructionFeature uc = f.getFileUC();
+        if (uc.hasTruncateBlock()) {
+          requireTruncateRecoveryLayout(state.getImageLayoutVersion());
+        }
+        if (uc.hasTruncateBlock() && (blocks.length == 0 || isStriped)) {
+          throw new IOException("Invalid truncate recovery in inode " + n.getId());
+        }
         file.toUnderConstruction(uc.getClientName(), uc.getClientMachine());
         // update the lease manager
         fsn.leaseManager.addLease(uc.getClientName(), file.getId());
@@ -574,7 +636,14 @@ public final class FSImageFormatPBINode {
                 replication);
           }
           ucBlk.convertToBlockUnderConstruction(
-              HdfsServerConstants.BlockUCState.UNDER_CONSTRUCTION, null);
+              uc.hasTruncateBlock()
+                  ? HdfsServerConstants.BlockUCState.UNDER_RECOVERY
+                  : HdfsServerConstants.BlockUCState.UNDER_CONSTRUCTION, null);
+          if (uc.hasTruncateBlock()) {
+            ucBlk.getUnderConstructionFeature().setTruncateBlock(
+                new BlockInfoContiguous(
+                    PBHelperClient.convert(uc.getTruncateBlock()), replication));
+          }
           file.setBlock(file.numBlocks() - 1, ucBlk);
         }
       }
@@ -595,7 +664,7 @@ public final class FSImageFormatPBINode {
       return sym;
     }
 
-    private void loadRootINode(INodeSection.INode p) {
+    private void loadRootINode(INodeSection.INode p) throws IOException {
       INodeDirectory root = loadINodeDirectory(p, parent.getLoaderContext());
       final QuotaCounts q = root.getQuotaCounts();
       final long nsQuota = q.getNameSpace();
@@ -881,10 +950,20 @@ public final class FSImageFormatPBINode {
 
       FileUnderConstructionFeature uc = n.getFileUnderConstructionFeature();
       if (uc != null) {
-        INodeSection.FileUnderConstructionFeature f =
+        INodeSection.FileUnderConstructionFeature.Builder f =
             INodeSection.FileUnderConstructionFeature
             .newBuilder().setClientName(uc.getClientName())
-            .setClientMachine(uc.getClientMachine()).build();
+            .setClientMachine(uc.getClientMachine());
+        BlockInfo last = n.getLastBlock();
+        if (last != null && !last.isComplete()) {
+          BlockInfo truncate = last.getUnderConstructionFeature()
+              .getTruncateBlock();
+          if (truncate != null) {
+            requireTruncateRecoveryLayout(parent.getContext()
+                .getSourceNamesystem().getEffectiveLayoutVersion());
+            f.setTruncateBlock(PBHelperClient.convert(truncate));
+          }
+        }
         b.setFileUC(f);
       }
 

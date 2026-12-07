@@ -47,6 +47,8 @@ import org.slf4j.LoggerFactory;
 import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1133,10 +1135,16 @@ public abstract class INode implements INodeAttributes, Diff.Element<byte[]> {
      * The list of blocks whose replication factor needs to be adjusted
      */
     private final List<UpdatedReplicationInfo> toUpdateReplicationInfo;
+    private final Map<BlockInfo, Long> releasedBlockOwners;
 
     public BlocksMapUpdateInfo() {
+      this(false);
+    }
+
+    BlocksMapUpdateInfo(boolean trackReleasedBlockOwners) {
       toDeleteList = new ChunkedArrayList<>();
       toUpdateReplicationInfo = new ChunkedArrayList<>();
+      releasedBlockOwners = trackReleasedBlockOwners ? new HashMap<>() : null;
     }
     
     /**
@@ -1150,6 +1158,10 @@ public abstract class INode implements INodeAttributes, Diff.Element<byte[]> {
       return toUpdateReplicationInfo;
     }
 
+    Map<BlockInfo, Long> releasedBlockOwners() {
+      return releasedBlockOwners == null ? Collections.emptyMap() : releasedBlockOwners;
+    }
+
     /**
      * Add a to-be-deleted block into the
      * {@link BlocksMapUpdateInfo#toDeleteList}
@@ -1157,6 +1169,9 @@ public abstract class INode implements INodeAttributes, Diff.Element<byte[]> {
      */
     public void addDeleteBlock(BlockInfo toDelete) {
       assert toDelete != null : "toDelete is null";
+      if (releasedBlockOwners != null && !toDelete.isDeleted()) {
+        releasedBlockOwners.putIfAbsent(toDelete, toDelete.getBlockCollectionId());
+      }
       toDelete.delete();
       toDeleteList.add(toDelete);
       // If the file is being truncated
@@ -1181,6 +1196,9 @@ public abstract class INode implements INodeAttributes, Diff.Element<byte[]> {
      */
     public void clear() {
       toDeleteList.clear();
+      if (releasedBlockOwners != null) {
+        releasedBlockOwners.clear();
+      }
     }
   }
 

@@ -141,6 +141,17 @@ public class FSEditLogLoader {
   private final BlockManager blockManager;
   private final Timer timer;
   private long lastAppliedTxId;
+  private java.util.function.LongConsumer rollbackCheckpointBoundary;
+  private boolean stoppedForRollbackCheckpoint;
+
+  void setRollbackCheckpointBoundary(java.util.function.LongConsumer boundary) {
+    rollbackCheckpointBoundary = boundary;
+  }
+
+  boolean isStoppedForRollbackCheckpoint() {
+    return stoppedForRollbackCheckpoint;
+  }
+
   /** Total number of end transactions loaded. */
   private int totalEdits = 0;
   
@@ -325,6 +336,15 @@ public class FSEditLogLoader {
           }
           numEdits++;
           totalEdits++;
+          if (rollbackCheckpointBoundary != null
+              && op.opCode == FSEditLogOpCodes.OP_END_LOG_SEGMENT
+              && fsNamesys.isNeedRollbackFsImage()) {
+            // Async RPC streams can include START of the next segment in the
+            // same batch. Preserve a boundary that JNs can actually discard at.
+            stoppedForRollbackCheckpoint = true;
+            rollbackCheckpointBoundary.accept(lastAppliedTxId);
+            break;
+          }
           if(numEdits >= maxTxnsToRead) {
             break;
           }
@@ -392,8 +412,14 @@ public class FSEditLogLoader {
     final boolean toAddRetryCache = fsNamesys.hasRetryCache() && op.hasRpcIds();
 
     switch (op.opCode) {
+    case OP_DATACENTER_ASYNC_STATE:
+      fsNamesys.getDatacenterAsyncNamespace().replay((DatacenterAsyncEditLogOp) op, logVersion);
+      break;
     case OP_ADD: {
       AddCloseOp addCloseOp = (AddCloseOp)op;
+      DatacenterProfileLayout.requireSupportedNative(addCloseOp.xAttrs, logVersion);
+      fsNamesys.getDatacenterAsyncNamespace().requireSealedAttributes(addCloseOp.xAttrs);
+      DatacenterMovementBarrier.requireSealedProfileAttributes(fsNamesys, addCloseOp.xAttrs);
       final String path =
           renameReservedPathsOnUpgrade(addCloseOp.path, logVersion);
       if (FSNamesystem.LOG.isDebugEnabled()) {
@@ -496,6 +522,9 @@ public class FSEditLogLoader {
       ErasureCodingPolicy ecPolicy =
           FSDirErasureCodingOp.unprotectedGetErasureCodingPolicy(
               fsDir.getFSNamesystem(), iip);
+      BlockInfo truncateTarget = file.getLastBlock();
+      BlockInfo truncateSource = truncateTarget == null || truncateTarget.isComplete()
+          ? null : truncateTarget.getUnderConstructionFeature().getTruncateBlock();
       updateBlocks(fsDir, addCloseOp, iip, file, ecPolicy);
 
       // Now close the file
@@ -513,6 +542,18 @@ public class FSEditLogLoader {
         fsNamesys.getLeaseManager().removeLease(file.getId());
         file.toCompleteFile(file.getModificationTime(), 0,
             fsNamesys.getBlockManager().getMinReplication());
+      }
+      // Match active-side copy-truncate completion: a source retained during
+      // replay is no longer needed once CLOSE is applied and snapshots release it.
+      if (truncateSource != null
+          && truncateSource.getBlockId() != truncateTarget.getBlockId()
+          && !file.isBlockInLatestSnapshot(truncateSource)) {
+        BlockInfo storedSource = fsNamesys.getBlockManager()
+            .getStoredBlock(truncateSource);
+        if (storedSource != null) {
+          storedSource.delete();
+          fsNamesys.getBlockManager().removeBlock(storedSource);
+        }
       }
       break;
     }
@@ -813,7 +854,8 @@ public class FSEditLogLoader {
     }
     case OP_DELETE_SNAPSHOT: {
       DeleteSnapshotOp deleteSnapshotOp = (DeleteSnapshotOp) op;
-      BlocksMapUpdateInfo collectedBlocks = new BlocksMapUpdateInfo();
+      var async = fsNamesys.getDatacenterAsyncNamespace();
+      BlocksMapUpdateInfo collectedBlocks = async.collectSnapshotDeletes();
       List<INode> removedINodes = new ChunkedArrayList<INode>();
       final String snapshotRoot =
           renameReservedPathsOnUpgrade(deleteSnapshotOp.snapshotRoot,
@@ -823,6 +865,7 @@ public class FSEditLogLoader {
           deleteSnapshotOp.snapshotName,
           new INode.ReclaimContext(fsNamesys.dir.getBlockStoragePolicySuite(),
               collectedBlocks, removedINodes, null), deleteSnapshotOp.mtime);
+      async.applySnapshotDelete(collectedBlocks, 0);
       fsNamesys.getBlockManager().removeBlocksAndUpdateSafemodeTotal(
           collectedBlocks);
       collectedBlocks.clear();
@@ -978,11 +1021,12 @@ public class FSEditLogLoader {
     }
     case OP_SET_XATTR: {
       SetXAttrOp setXAttrOp = (SetXAttrOp) op;
+      DatacenterProfileLayout.requireSupportedNative(setXAttrOp.xAttrs, logVersion);
+      fsNamesys.getDatacenterAsyncNamespace().requireSealedAttributes(setXAttrOp.xAttrs);
+      DatacenterMovementBarrier.requireSealedProfileAttributes(fsNamesys, setXAttrOp.xAttrs);
       INodesInPath iip = fsDir.getINodesInPath(setXAttrOp.src, DirOp.WRITE);
-      FSDirXAttrOp.unprotectedSetXAttrs(fsDir, iip,
-                                        setXAttrOp.xAttrs,
-                                        EnumSet.of(XAttrSetFlag.CREATE,
-                                                   XAttrSetFlag.REPLACE));
+      FSDirXAttrOp.unprotectedSetXAttrsForEditLog(fsDir, iip,
+          setXAttrOp.xAttrs, EnumSet.of(XAttrSetFlag.CREATE, XAttrSetFlag.REPLACE), logVersion);
       if (toAddRetryCache) {
         fsNamesys.addCacheEntry(setXAttrOp.rpcClientId, setXAttrOp.rpcCallId);
       }
@@ -990,6 +1034,7 @@ public class FSEditLogLoader {
     }
     case OP_REMOVE_XATTR: {
       RemoveXAttrOp removeXAttrOp = (RemoveXAttrOp) op;
+      DatacenterProfileLayout.requireSupportedRemovals(removeXAttrOp.xAttrs, logVersion);
       INodesInPath iip = fsDir.getINodesInPath(removeXAttrOp.src, DirOp.WRITE);
       FSDirXAttrOp.unprotectedRemoveXAttrs(fsDir, iip,
                                            removeXAttrOp.xAttrs);

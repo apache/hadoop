@@ -124,11 +124,13 @@ public class Mover {
   private final Map<Long, Set<DatanodeInfo>> excludedPinnedBlocks;
   private final MoverMetrics metrics;
   private final NameNodeConnector nnc;
+  private final boolean profileMovementEnabled;
 
   private final BlockStoragePolicy[] blockStoragePolicies;
 
   Mover(NameNodeConnector nnc, Configuration conf, AtomicInteger retryCount,
       Map<Long, Set<DatanodeInfo>> excludedPinnedBlocks) {
+    profileMovementEnabled = conf.getBoolean(NameNodeConnector.MOVER_PROFILE_MOVEMENT_ENABLED_KEY, false);
     final long movedWinWidth = conf.getLong(
         DFSConfigKeys.DFS_MOVER_MOVEDWINWIDTH_KEY,
         DFSConfigKeys.DFS_MOVER_MOVEDWINWIDTH_DEFAULT);
@@ -485,6 +487,18 @@ public class Mover {
         for (final MLocation ml : locations) {
           final Source source = storages.getSource(ml);
           if (ml.storageType == t && source != null) {
+            if (lb.isProfileMovementRequired()) {
+              if (!profileMovementEnabled) {
+                LOG.warn("Recorded block {} requires profile-aware mover opt-in", lb.getBlock());
+                return false;
+              }
+              try {
+                db.setMovementConstraint(nnc.getMovementConstraint(lb, source.getDatanodeInfo()));
+              } catch (IOException failure) {
+                LOG.warn("Cannot confirm recorded block movement: {}", failure.getMessage());
+                return false;
+              }
+            }
             // try to schedule one replica move.
             if (scheduleMoveReplica(db, source, diff.expected)) {
               return true;

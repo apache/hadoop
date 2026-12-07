@@ -90,6 +90,14 @@ public class ActiveStandbyElector implements StatCallback, StringCallback {
    */
   public interface ActiveStandbyElectorCallback {
     /**
+     * Optional nonblocking admission check before fencing or breadcrumb writes.
+     * Throwing causes the ordinary election retry; no promotion is performed.
+     * @throws ServiceFailedException when promotion should be deferred
+     */
+    default void prepareToBecomeActive() throws ServiceFailedException {
+    }
+
+    /**
      * This method is called when the app becomes the active leader.
      * If the service fails to become active, it should throw
      * ServiceFailedException. This will cause the elector to
@@ -940,6 +948,12 @@ public class ActiveStandbyElector implements StatCallback, StringCallback {
       return true;
     }
     try {
+      try {
+        appClient.prepareToBecomeActive();
+      } catch (ServiceFailedException deferred) {
+        LOG.info("Promotion admission deferred: {}", deferred.getMessage());
+        return false;
+      }
       Stat oldBreadcrumbStat = fenceOldActive();
       writeBreadCrumbNode(oldBreadcrumbStat);
 

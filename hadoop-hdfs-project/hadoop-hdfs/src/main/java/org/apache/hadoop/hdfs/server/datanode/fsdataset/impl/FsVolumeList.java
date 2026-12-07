@@ -165,6 +165,21 @@ class FsVolumeList {
     }
   }
 
+  /** Authenticated async intent binds an exact storage;ordinary selection remains advisory. */
+  FsVolumeReference getExactAsyncVolume(StorageType type, String storage, long size)
+      throws IOException {
+    List<FsVolumeImpl> candidates = new ArrayList<>();
+    for (FsVolumeImpl volume : volumes) {
+      if (volume.getStorageType() == type && volume.getStorageID().equals(storage)) {
+        candidates.add(volume);
+      }
+    }
+    if (candidates.size() != 1) {
+      throw new IOException("Missing or duplicate exact async storage identity");
+    }
+    return chooseVolume(candidates, size, storage);
+  }
+
   /** 
    * Get next volume.
    *

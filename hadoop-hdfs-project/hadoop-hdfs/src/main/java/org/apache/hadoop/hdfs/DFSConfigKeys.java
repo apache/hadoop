@@ -42,6 +42,17 @@ import java.util.concurrent.TimeUnit;
  */
 @InterfaceAudience.Private
 public class DFSConfigKeys extends CommonConfigurationKeys {
+  public static final String DFS_DATANODE_DATACENTER_ASYNC_ACTIVATE_POOL_KEY =
+      "dfs.datanode.datacenter.async.activate.pool";
+  public static final String DFS_NAMENODE_DATACENTER_ASYNC_ACTIVATE_POOL_KEY =
+      "dfs.namenode.datacenter.async.activate.pool";
+
+  public static final String DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_ENABLED_KEY =
+      "dfs.datanode.datacenter.movement.guard.enabled";
+  public static final String DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_TIMEOUT_MS_KEY =
+      "dfs.datanode.datacenter.movement.guard.timeout.ms";
+  public static final long DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_TIMEOUT_MS_DEFAULT = 5000;
+
   public static final String  DFS_BLOCK_SIZE_KEY =
       HdfsClientConfigKeys.DFS_BLOCK_SIZE_KEY;
   public static final long    DFS_BLOCK_SIZE_DEFAULT =
@@ -1090,6 +1101,11 @@ public class DFSConfigKeys extends CommonConfigurationKeys {
   public static final String  DFS_DATANODE_BP_READY_TIMEOUT_KEY = "dfs.datanode.bp-ready.timeout";
   public static final long    DFS_DATANODE_BP_READY_TIMEOUT_DEFAULT = 20;
 
+  /** Maximum absolute difference between async participants' clocks, not per-host error. */
+  public static final String DFS_DATACENTER_ASYNC_CLOCK_SKEW_MS_KEY =
+      "dfs.datacenter.async.clock-skew.max.ms";
+  public static final long DFS_DATACENTER_ASYNC_CLOCK_SKEW_MS_DEFAULT = 1000L;
+
   public static final String  DFS_BLOCK_ACCESS_TOKEN_ENABLE_KEY = "dfs.block.access.token.enable";
   public static final boolean DFS_BLOCK_ACCESS_TOKEN_ENABLE_DEFAULT = false;
   public static final String  DFS_BLOCK_ACCESS_KEY_UPDATE_INTERVAL_KEY = "dfs.block.access.key.update.interval";
@@ -1400,6 +1416,14 @@ public class DFSConfigKeys extends CommonConfigurationKeys {
   public static final String DFS_HA_LOGROLL_RPC_TIMEOUT_KEY = "dfs.ha.log-roll.rpc.timeout";
   public static final int DFS_HA_LOGROLL_RPC_TIMEOUT_DEFAULT = 20000; // 20s
   public static final String DFS_HA_FENCE_METHODS_KEY = "dfs.ha.fencing.methods";
+  public static final String DFS_HA_PRIMARY_DC_PREFERENCE_ENABLED_KEY =
+      "dfs.ha.primary.datacenter.preference.enabled";
+  public static final String DFS_HA_PRIMARY_DATACENTER_KEY =
+      "dfs.ha.primary.datacenter";
+  public static final String DFS_HA_PRIMARY_DC_PREFERENCE_PERIOD_KEY =
+      "dfs.ha.primary.datacenter.preference.period";
+  public static final long DFS_HA_PRIMARY_DC_PREFERENCE_PERIOD_DEFAULT = 5000;
+
   public static final String DFS_HA_AUTO_FAILOVER_ENABLED_KEY = "dfs.ha.automatic-failover.enabled";
   public static final boolean DFS_HA_AUTO_FAILOVER_ENABLED_DEFAULT = false;
   public static final String DFS_HA_ZKFC_PORT_KEY = "dfs.ha.zkfc.port";
@@ -1728,6 +1752,20 @@ public class DFSConfigKeys extends CommonConfigurationKeys {
   public static final String DFS_NAMENODE_SEND_QOP_ENABLED =
       "dfs.namenode.send.qop.enabled";
   public static final boolean DFS_NAMENODE_SEND_QOP_ENABLED_DEFAULT = false;
+
+  public static final String DFS_NAMENODE_AUTONOMOUS_READS_ENABLED_KEY =
+      "dfs.namenode.autonomous.reads.enabled";
+  public static final boolean DFS_NAMENODE_AUTONOMOUS_READS_ENABLED_DEFAULT = false;
+  public static final String DFS_NAMENODE_AUTONOMOUS_STATIC_SECURITY_ENABLED_KEY =
+      "dfs.namenode.autonomous.reads.static.security.enabled";
+  public static final boolean DFS_NAMENODE_AUTONOMOUS_STATIC_SECURITY_ENABLED_DEFAULT = false;
+
+  public static final String DFS_NAMENODE_STANDBY_READS_ENABLED_KEY =
+      "dfs.namenode.standby.reads.enabled";
+  public static final boolean DFS_NAMENODE_STANDBY_READS_ENABLED_DEFAULT = false;
+  public static final String DFS_NAMENODE_STANDBY_READS_CATCHUP_TIMEOUT_KEY =
+      "dfs.namenode.standby.reads.catchup.timeout";
+  public static final long DFS_NAMENODE_STANDBY_READS_CATCHUP_TIMEOUT_DEFAULT = 1000L;
 
   public static final String DFS_NAMENODE_STATE_CONTEXT_ENABLED_KEY =
       "dfs.namenode.state.context.enabled";

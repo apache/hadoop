@@ -124,6 +124,51 @@ public class Sender implements DataTransferProtocol {
 
 
   @Override
+  public void readBlockAtCut(ExtendedBlock block, Token<BlockTokenIdentifier> token,
+      String clientName, long offset, long length, CachingStrategy caching) throws IOException {
+    if (offset < 0 || length < 0) {
+      throw new IOException("READ_BLOCK_AT_CUT requires a bounded nonnegative range");
+    }
+    OpReadBlockProto proto = OpReadBlockProto.newBuilder()
+        .setHeader(DataTransferProtoUtil.buildClientHeader(block, clientName, token))
+        .setOffset(offset).setLen(length).setSendChecksums(true)
+        .setCachingStrategy(getCachingStrategy(caching)).build();
+    send(out, Op.READ_BLOCK_AT_CUT, proto);
+  }
+
+  @Override
+  public void checkpointDatacenterAsyncPrefix(DatacenterAsyncPrefixRequest request)
+      throws IOException {
+    // Never log the bearer capability or token password.
+    op(out, Op.DATACENTER_ASYNC_PREFIX);
+    request.writeDelimitedTo(out);
+    out.flush();
+  }
+
+  @Override
+  public void stageDatacenterAsyncDelivery(DatacenterAsyncDeliveryRequest request)
+      throws IOException {
+    if (request == null) {
+      throw new IOException("Missing async delivery header");
+    }
+    // Contains bearer credentials. Do not trace or log the protobuf.
+    op(out, Op.DATACENTER_ASYNC_DELIVERY);
+    request.writeDelimitedTo(out);
+    out.flush();
+  }
+
+  @Override
+  public void writeDatacenterAsyncBlock(DatacenterAsyncWriteRequest request) throws IOException {
+    if (request == null) {
+      throw new IOException("Missing async packet-write request");
+    }
+    // Do not trace the raw protobuf:it contains bearer capabilities and a token password.
+    op(out, Op.DATACENTER_ASYNC_WRITE_BLOCK);
+    request.writeDelimitedTo(out);
+    out.flush();
+  }
+
+  @Override
   public void writeBlock(final ExtendedBlock blk,
       final StorageType storageType,
       final Token<BlockTokenIdentifier> blockToken,

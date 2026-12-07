@@ -300,6 +300,10 @@ class QuorumCall<KEY, RESULT> {
     return Maps.newHashMap(successes);
   }
 
+  synchronized Map<KEY, Throwable> getExceptions() {
+    return Maps.newHashMap(exceptions);
+  }
+
   public synchronized void rethrowException(String msg) throws QuorumException {
     Preconditions.checkState(!exceptions.isEmpty());
     throw QuorumException.create(msg, successes, exceptions);

@@ -39,6 +39,10 @@ public enum Op {
   RELEASE_SHORT_CIRCUIT_FDS((byte)88),
   REQUEST_SHORT_CIRCUIT_SHM((byte)89),
   BLOCK_GROUP_CHECKSUM((byte)90),
+  READ_BLOCK_AT_CUT((byte)91),
+  DATACENTER_ASYNC_WRITE_BLOCK((byte)92),
+  DATACENTER_ASYNC_PREFIX((byte)93),
+  DATACENTER_ASYNC_DELIVERY((byte)94),
   CUSTOM((byte)127);
 
   /** The code for this operation. */
@@ -52,7 +56,7 @@ public enum Op {
   /** Return the object represented by the code. */
   private static Op valueOf(byte code) {
     final int i = (code & 0xff) - FIRST_CODE;
-    return i < 0 || i >= values().length? null: values()[i];
+    return i < 0 || i >= values().length || values()[i].code != code ? null : values()[i];
   }
 
   /** Read from in */

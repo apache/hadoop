@@ -154,6 +154,7 @@ public class BlockPoolSliceStorage extends Storage {
     StorageDirectory sd = new StorageDirectory(
         nsInfo.getBlockPoolID(), null, true, location);
     try {
+      DatacenterAsyncStorageLayout.beforeAnalyze(sd, nsInfo, startOpt);
       StorageState curState = sd.analyzeStorage(startOpt, this, true);
       // sd is locked but not opened
       switch (curState) {
@@ -317,6 +318,7 @@ public class BlockPoolSliceStorage extends Storage {
   @Override
   protected void setPropertiesFromFields(Properties props, StorageDirectory sd)
       throws IOException {
+    DatacenterAsyncStorageLayout.beforeNativeVersionWrite(sd);
     props.setProperty("layoutVersion", String.valueOf(layoutVersion));
     props.setProperty("namespaceID", String.valueOf(namespaceID));
     props.setProperty("blockpoolID", blockpoolID);
@@ -341,7 +343,15 @@ public class BlockPoolSliceStorage extends Storage {
   @Override
   protected void setFieldsFromProperties(Properties props, StorageDirectory sd)
       throws IOException {
-    setLayoutVersion(props, sd);
+    if (DatacenterAsyncStorageLayout.isFeature(props)) {
+      DatacenterAsyncStorageLayout.validateFeatureProperties(props, sd);
+      layoutVersion = DatacenterAsyncStorageLayout.LAYOUT;
+    } else {
+      if (DatacenterAsyncStorageLayout.readActivation(sd.getCurrentDir().toPath()) != null) {
+        throw new IOException("Protected pool cannot load a legacy VERSION source");
+      }
+      setLayoutVersion(props, sd);
+    }
     setNamespaceID(props, sd);
     setcTime(props, sd);
     
@@ -387,6 +397,11 @@ public class BlockPoolSliceStorage extends Storage {
       LOG.info("Restored {} block files from trash.", restored);
     }
     readProperties(sd);
+    if (layoutVersion == DatacenterAsyncStorageLayout.LAYOUT) {
+      // beforeAnalyze validated guard/namespace BEFORE any native recovery/rollback.
+      // Return true to prevent normal startup from rewriting this opt-in format -57.
+      return true;
+    }
     checkVersionUpgradable(this.layoutVersion);
     assert this.layoutVersion >= DataNodeLayoutVersion.getCurrentLayoutVersion()
        : "Future version is not allowed";

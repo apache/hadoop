@@ -189,6 +189,7 @@ import org.apache.hadoop.hdfs.protocol.DatanodeVolumeInfo;
 import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
 import org.apache.hadoop.hdfs.protocol.ReconfigurationProtocol;
+import org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryRequest;
 import org.apache.hadoop.hdfs.protocol.datatransfer.BlockConstructionStage;
 import org.apache.hadoop.hdfs.protocol.datatransfer.DataTransferProtocol;
 import org.apache.hadoop.hdfs.protocol.datatransfer.IOStreamPair;
@@ -313,7 +314,11 @@ public class DataNode extends ReconfigurableBase
     implements InterDatanodeProtocol, ClientDatanodeProtocol,
         DataNodeMXBean, ReconfigurationProtocol {
   public static final Logger LOG = LoggerFactory.getLogger(DataNode.class);
-  
+
+  // Shared by TCP/domain-socket xceivers; entries live only during guarded I/O.
+  final DatacenterMovementTargetGuard datacenterMovementTargetGuard =
+      new DatacenterMovementTargetGuard();
+
   static{
     HdfsConfiguration.init();
   }
@@ -493,6 +498,9 @@ public class DataNode extends ReconfigurableBase
 
   private DataTransferThrottler ecReconstuctReadThrottler;
   private DataTransferThrottler ecReconstuctWriteThrottler;
+  private final DatacenterAsyncRetirementResources retirementResources;
+  private final DatacenterAsyncDeliveryResources deliveryResources;
+  private final DatacenterAsyncIncomingResources incomingResources;
 
   /**
    * Creates a dummy DataNode for testing purpose.
@@ -501,6 +509,9 @@ public class DataNode extends ReconfigurableBase
   @InterfaceAudience.LimitedPrivate("HDFS")
   DataNode(final Configuration conf) throws DiskErrorException {
     super(conf);
+    retirementResources = new DatacenterAsyncRetirementResources(conf);
+    deliveryResources = new DatacenterAsyncDeliveryResources(conf);
+    incomingResources = new DatacenterAsyncIncomingResources(conf);
     this.tracer = createTracer(conf);
     this.fileIoProvider = new FileIoProvider(conf, this);
     this.fileDescriptorPassingDisabledReason = null;
@@ -534,6 +545,9 @@ public class DataNode extends ReconfigurableBase
            final StorageLocationChecker storageLocationChecker,
            final SecureResources resources) throws IOException {
     super(conf);
+    retirementResources = new DatacenterAsyncRetirementResources(conf);
+    deliveryResources = new DatacenterAsyncDeliveryResources(conf);
+    incomingResources = new DatacenterAsyncIncomingResources(conf);
     this.tracer = createTracer(conf);
     this.fileIoProvider = new FileIoProvider(conf, this);
     this.dataSetLockManager = new DataSetLockManager(conf, this);
@@ -1527,6 +1541,360 @@ public class DataNode extends ReconfigurableBase
     }
   }
 
+  void noteAsyncStorageActivated(String pool) throws IOException {
+    StorageInfo info = storage.getBPStorage(pool);
+    if (info == null) {
+      throw new IOException("Missing native block pool storage during activation");
+    }
+    info.setServiceLayoutVersion(DatacenterAsyncStorageLayout.LAYOUT);
+  }
+
+  public void checkDatacenterAsyncPoolDeletionAllowed(String pool, FsVolumeSpi volume)
+      throws IOException {
+    DatacenterAsyncStorageLayout.beforePoolDeletion(volume, pool);
+  }
+
+  public DatacenterAsyncReplicaStateStore openDatacenterAsyncReplicaStateStore(
+      String pool, FsVolumeSpi volume) throws IOException {
+    return DatacenterAsyncStorageLayout.openReplicaStore(this, pool, volume);
+  }
+
+  public boolean isDatacenterAsyncStorageActivated(String pool) {
+    return getBlockPoolStorageLayoutVersion(pool) == DatacenterAsyncStorageLayout.LAYOUT;
+  }
+
+  int getBlockPoolStorageLayoutVersion(String pool) {
+    StorageInfo info = storage == null ? null : storage.getBPStorage(pool);
+    return info == null ? 0 : info.getLayoutVersion();
+  }
+
+  @Override
+  public byte[] inspectDatacenterAsyncDeliveredSeal(byte[] bytes) throws IOException {
+    if (bytes == null || bytes.length == 0
+        || bytes.length > DatacenterAsyncDeliveryRequest.MAX_ENCODED_BYTES) {
+      throw new IOException("Invalid native existing-delivery header size");
+    }
+    var input = new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes));
+    var request = org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryRequest
+        .readDelimitedFrom(input);
+    var purpose = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+        .fromBytes(request.getGrant()).getClaims().getPurpose();
+    if (input.available() != 0 || (purpose != org.apache.hadoop.hdfs.security.token.block
+        .DatacenterAsyncProof.Purpose.DELIVERY_FINALIZED_GRANT
+        && purpose != org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof.Purpose
+            .DELIVERY_PREFIX_GRANT)) {
+      throw new IOException("Native inspection requires exact copy-only authority");
+    }
+    var intent = request.getIntent();
+    var member = intent.getMembers().get(0);
+    String pool = intent.getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native existing-delivery service is unavailable");
+    }
+    getBlockPoolTokenSecretManager().verifyDatacenterAsyncTransportToken(pool, request.getToken(),
+        intent.getCapacity(), member.getStorageId());
+    return controller.inspectExistingDelivery(request, () -> { });
+  }
+
+  @Override
+  public byte[] getDatacenterAsyncRetirementStatus(byte[] encoded) throws IOException {
+    var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand
+        .Request.fromBytes(encoded);
+    String pool = request.getCommand().getTarget().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native retirement status service is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(),
+        () -> controller.inspectRetirementStatus(request));
+  }
+
+  @Override
+  public byte[] quarantineDatacenterAsyncRetirement(byte[] encoded) throws IOException {
+    var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand
+        .Request.fromBytes(encoded);
+    String pool = request.getCommand().getTarget().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native retirement quarantine service is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(),
+        () -> controller.quarantineRetirement(request));
+  }
+
+  @Override
+  public byte[] cancelDatacenterAsyncRetirement(byte[] encoded) throws IOException {
+    var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand
+        .Request.fromBytes(encoded);
+    String pool = request.getCommand().getTarget().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native retirement cancellation service is unavailable");
+    }
+    return controller.cancelRetirement(request);
+  }
+
+  @Override
+  public byte[] inspectDatacenterAsyncWriter(byte[] encoded) throws IOException {
+    if (!getConf().getBoolean("dfs.datanode.datacenter.async.writer.freeze.enabled", false)) {
+      throw new IOException("Native async writer inspection is disabled");
+    }
+    var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection
+        .Request.fromBytes(encoded);
+    String pool = request.getCommand().getBarrier().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native async writer inspection is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(),
+        () -> controller.inspectWriter(request));
+  }
+  /** Internal read-only bridge, with the existing shared IO resource limits. */
+  byte[] inspectDatacenterAsyncWriterAdoption(org.apache.hadoop.hdfs.security.token.block
+      .DatacenterAsyncWriterAdoptionCommand.Request request) throws IOException {
+    String pool = request.getCommand().getScope().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native adopted-status is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(),
+        () -> controller.inspectWriterAdoption(request));
+  }
+
+  @Override
+  public byte[] beginDatacenterAsyncWriterPublication(byte[] encoded) throws IOException {
+    return beginDatacenterAsyncWriterPublication(org.apache.hadoop.hdfs.security.token.block
+        .DatacenterAsyncWriterPublicationCommand.Request.fromBytes(encoded));
+  }
+
+  @Override
+  public void activateDatacenterAsyncWriterReplica(byte[] encoded) throws IOException {
+    activateDatacenterAsyncWriter(org.apache.hadoop.hdfs.security.token.block
+        .DatacenterAsyncWriterPublicationCommand.Request.fromBytes(encoded));
+  }
+
+  @Override
+  public void persistDatacenterAsyncWriterResume(byte[] encoded) throws IOException {
+    persistDatacenterAsyncWriterResume(org.apache.hadoop.hdfs.security.token.block
+        .DatacenterAsyncWriterPublicationCommand.Request.fromBytes(encoded));
+  }
+
+  /** Internal authenticated pre-publication bridge, using shared bounded IO resources. */
+  byte[] beginDatacenterAsyncWriterPublication(org.apache.hadoop.hdfs.security.token.block
+      .DatacenterAsyncWriterPublicationCommand.Request request) throws IOException {
+    String pool = request.getCommand().getScope().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native writer publication is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(),
+        () -> controller.beginWriterPublication(request));
+  }
+
+  void activateDatacenterAsyncWriter(org.apache.hadoop.hdfs.security.token.block
+      .DatacenterAsyncWriterPublicationCommand.Request request) throws IOException {
+    finishDatacenterAsyncWriterPublication(request, false);
+  }
+
+  void persistDatacenterAsyncWriterResume(org.apache.hadoop.hdfs.security.token.block
+      .DatacenterAsyncWriterPublicationCommand.Request request) throws IOException {
+    finishDatacenterAsyncWriterPublication(request, true);
+  }
+
+  private void finishDatacenterAsyncWriterPublication(org.apache.hadoop.hdfs.security.token.block
+      .DatacenterAsyncWriterPublicationCommand.Request request, boolean resume) throws IOException {
+    String pool = request.getCommand().getScope().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native writer activation is unavailable");
+    }
+    retirementResources.execute(request.getGrant(), () -> {
+      controller.finishWriterPublication(request, resume);
+      return new byte[0];
+    });
+  }
+
+  @Override
+  public void beginDatacenterAsyncWriterAdoption(byte[] encoded) throws IOException {
+    beginDatacenterAsyncWriterAdoption(org.apache.hadoop.hdfs.security.token.block
+        .DatacenterAsyncWriterAdoptionCommand.Request.fromBytes(encoded));
+  }
+
+  @Override
+  public void commitDatacenterAsyncWriterAdoption(byte[] encoded) throws IOException {
+    commitDatacenterAsyncWriterAdoption(org.apache.hadoop.hdfs.security.token.block
+        .DatacenterAsyncWriterAdoptionCommand.Request.fromBytes(encoded));
+  }
+
+  @Override
+  public byte[] getDatacenterAsyncWriterAdoptedStatus(byte[] encoded) throws IOException {
+    return inspectDatacenterAsyncWriterAdoption(org.apache.hadoop.hdfs.security.token.block
+        .DatacenterAsyncWriterAdoptionCommand.Request.fromBytes(encoded));
+  }
+
+  /** Internal bounded-resource bridge for durable adoption intent. */
+  byte[] beginDatacenterAsyncWriterAdoption(org.apache.hadoop.hdfs.security.token.block
+      .DatacenterAsyncWriterAdoptionCommand.Request request) throws IOException {
+    return executeDatacenterAsyncWriterAdoption(request, false);
+  }
+
+  byte[] commitDatacenterAsyncWriterAdoption(org.apache.hadoop.hdfs.security.token.block
+      .DatacenterAsyncWriterAdoptionCommand.Request request) throws IOException {
+    return executeDatacenterAsyncWriterAdoption(request, true);
+  }
+
+  private byte[] executeDatacenterAsyncWriterAdoption(org.apache.hadoop.hdfs.security.token.block
+      .DatacenterAsyncWriterAdoptionCommand.Request request, boolean commit) throws IOException {
+    String pool = request.getCommand().getScope().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native async writer adoption intent is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(), () -> commit
+        ? controller.commitWriterAdoption(request) : controller.beginWriterAdoption(request));
+  }
+
+  @Override
+  public byte[] prepareDatacenterAsyncWriterTransition(byte[] encoded) throws IOException {
+    if (!getConf().getBoolean("dfs.datanode.datacenter.async.writer.transition.enabled", false)) {
+      throw new IOException("Native async writer transition prepare is disabled");
+    }
+    var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterTransitionCommand
+        .Request.fromBytes(encoded);
+    String pool = request.getCommand().getScope().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native async writer transition prepare is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(),
+        () -> controller.prepareWriterTransition(request));
+  }
+  @Override
+  public byte[] freezeDatacenterAsyncWriter(byte[] encoded) throws IOException {
+    if (!getConf().getBoolean("dfs.datanode.datacenter.async.writer.freeze.enabled", false)) {
+      throw new IOException("Native async writer freeze is disabled");
+    }
+    var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterFreeze
+        .Request.fromBytes(encoded);
+    String pool = request.getCommand().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native async writer freeze is unavailable");
+    }
+    return controller.freezeWriter(request);
+  }
+
+  @Override
+  public byte[] purgeDatacenterAsyncBlockRelease(byte[] encoded) throws IOException {
+    if (!getConf().getBoolean("dfs.datanode.datacenter.async.block.release.enabled", false)) {
+      throw new IOException("Protected block release is disabled");
+    }
+    var claims = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+        .fromBytes(encoded).getClaims();
+    String pool = claims.getBlock().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Protected block release service is unavailable");
+    }
+    return retirementResources.execute(encoded, () -> controller.purgeBlockRelease(encoded));
+  }
+
+  @Override
+  public byte[] reclaimDatacenterAsyncRetirement(byte[] encoded) throws IOException {
+    if (!getConf().getBoolean("dfs.datanode.datacenter.async.retirement.reclamation.enabled",
+        false)) {
+      throw new IOException("Native retirement reclamation is disabled");
+    }
+    var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand
+        .Request.fromBytes(encoded);
+    String pool = request.getCommand().getTarget().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native retirement reclamation service is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(),
+        () -> controller.reclaimRetirement(request));
+  }
+
+  @Override
+  public byte[] inspectDatacenterAsyncRetirement(byte[] encoded) throws IOException {
+    var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementInspection
+        .Request.fromBytes(encoded);
+    String pool = request.getInspection().getIntent().getCapacity().getBlockPoolId();
+    var service = getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !isDatacenterAsyncStorageActivated(pool)) {
+      throw new IOException("Native retirement inspection service is unavailable");
+    }
+    return retirementResources.execute(request.getGrant(),
+        () -> controller.inspectRetirement(request));
+  }
+
+  @Override
+  public byte[] deliverDatacenterAsyncSealed(byte[] encoded) throws IOException {
+    var command = org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryCommand
+        .fromBytes(encoded);
+    var service = getBPOfferService(command.getSource().getCapacity().getBlockPoolId());
+    var authority = service == null ? null : service.getAsyncAuthorityController();
+    if (authority == null) {
+      throw new IOException("No activated native source authority controller");
+    }
+    return authority.deliverSealed(command);
+  }
+
+  @Override
+  public byte[] repairDatacenterAsyncPrefix(ExtendedBlock block, byte[] grant,
+      boolean requireSync, long notAfterMs, int protocolVersion, String repairId) throws IOException {
+    if (protocolVersion != 1 || block == null || grant == null || grant.length == 0
+        || grant.length > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof.MAX_BYTES
+        || notAfterMs <= Time.now() || repairId == null || repairId.length() != 36) {
+      throw new IOException("Invalid native async receipt request/version/deadline");
+    }
+    try {
+      if (!java.util.UUID.fromString(repairId).toString().equals(repairId)) {
+        throw new IllegalArgumentException("Noncanonical repair ID");
+      }
+    } catch (IllegalArgumentException invalid) {
+      throw new IOException("Invalid protected repair identity", invalid);
+    }
+    BPOfferService service = getBPOfferService(block.getBlockPoolId());
+    if (service == null) {
+      throw new IOException("Unknown native async receipt block pool");
+    }
+    return service.datacenterAsyncPrefixRepair(grant, block, requireSync,
+        Math.min(notAfterMs, Time.now() + 30000), repairId);
+  }
+
+  @Override
+  public byte[] requestDatacenterAsyncReceipt(ExtendedBlock block, byte[] grant,
+      boolean requireSync, long notAfterMs, int protocolVersion) throws IOException {
+    if (protocolVersion != 1 || block == null || grant == null || grant.length == 0
+        || grant.length > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof.MAX_BYTES
+        || notAfterMs <= Time.now()) {
+      throw new IOException("Invalid native async receipt request/version/deadline");
+    }
+    BPOfferService service = getBPOfferService(block.getBlockPoolId());
+    if (service == null) {
+      throw new IOException("Unknown native async receipt block pool");
+    }
+    return service.datacenterAsyncReceipt(grant, block, requireSync,
+        Math.min(notAfterMs, Time.now() + 30000));
+  }
+
   private void initIpcServer() throws IOException {
     InetSocketAddress ipcAddr = NetUtils.createSocketAddr(
         getConf().getTrimmed(DFS_DATANODE_IPC_ADDRESS_KEY));
@@ -1546,7 +1914,7 @@ public class DataNode extends ReconfigurableBase
         .setNumHandlers(
             getConf().getInt(DFS_DATANODE_HANDLER_COUNT_KEY,
                 DFS_DATANODE_HANDLER_COUNT_DEFAULT)).setVerbose(false)
-        .setSecretManager(blockPoolTokenSecretManager).build();
+        .setSecretManager(blockPoolTokenSecretManager.clientRpcVerifier()).build();
 
     ReconfigurationProtocolServerSideTranslatorPB reconfigurationProtocolXlator
         = new ReconfigurationProtocolServerSideTranslatorPB(this);
@@ -1794,6 +2162,7 @@ public class DataNode extends ReconfigurableBase
    */
   public void reportBadBlocks(ExtendedBlock block, FsVolumeSpi volume)
       throws IOException {
+    data.checkLegacyReplicaMutationAllowed(block, "native replication transfer");
     BPOfferService bpos = getBPOSForBlock(block);
     bpos.reportBadBlocks(
         block, volume.getStorageID(), volume.getStorageType());
@@ -2084,8 +2453,10 @@ public class DataNode extends ReconfigurableBase
         streamingAddr.getAddress().getHostAddress(), hostName, 
         storage.getDatanodeUuid(), getXferPort(), getInfoPort(),
             infoSecurePort, getIpcPort());
-    return new DatanodeRegistration(dnId, storageInfo, 
+    DatanodeRegistration registration = new DatanodeRegistration(dnId, storageInfo,
         new ExportedBlockKeys(), VersionInfo.getVersion());
+    registration.setDatacenterMovementGuardEnabled(getDnConf().datacenterMovementGuardEnabled);
+    return registration;
   }
 
   /**
@@ -2141,6 +2512,7 @@ public class DataNode extends ReconfigurableBase
       final BlockTokenSecretManager secretMgr = 
           new BlockTokenSecretManager(0, blockTokenLifetime, blockPoolId,
               dnConf.encryptionAlgorithm, enableProtobuf);
+      secretMgr.configureDatacenterAsyncClock(getConf());
       blockPoolTokenSecretManager.addBlockPool(blockPoolId, secretMgr);
     }
   }
@@ -2288,6 +2660,10 @@ public class DataNode extends ReconfigurableBase
         storage.recoverTransitionRead(this, nsInfo, dataDirs, startOpt);
       }
       final StorageInfo bpStorage = storage.getBPStorage(bpid);
+      if (bpStorage.getLayoutVersion() == DatacenterAsyncStorageLayout.LAYOUT
+          && !factory.supportsDatacenterAsyncStorageFormat()) {
+        throw new IOException("Dataset factory cannot load protected storage format");
+      }
       LOG.info("Setting up storage: nsid={};bpid={};lv={};" +
               "nsInfo={};dnuuid={}",
           bpStorage.getNamespaceID(), bpid, storage.getLayoutVersion(),
@@ -2772,6 +3148,29 @@ public class DataNode extends ReconfigurableBase
   }
     
   /** Number of concurrent xceivers per node. */
+  DatacenterAsyncIncomingResources getDatacenterAsyncIncomingResourceManager() {
+    return incomingResources;
+  }
+
+  @Override
+  public String getDatacenterAsyncIncomingResources() {
+    return JsonUtils.toString(incomingResources.status());
+  }
+
+  DatacenterAsyncDeliveryResources getDatacenterAsyncDeliveryResourceManager() {
+    return deliveryResources;
+  }
+
+  @Override
+  public String getDatacenterAsyncDeliveryResources() {
+    return JsonUtils.toString(deliveryResources.status());
+  }
+
+  @Override
+  public String getDatacenterAsyncRetirementResources() {
+    return JsonUtils.toString(retirementResources.status());
+  }
+
   @Override // DataNodeMXBean
   public int getXceiverCount() {
     if (metrics == null) {
@@ -3583,7 +3982,9 @@ public class DataNode extends ReconfigurableBase
   public ReplicaRecoveryInfo initReplicaRecovery(RecoveringBlock rBlock)
       throws IOException {
     checkStorageState("initReplicaRecovery");
-    return data.initReplicaRecovery(rBlock);
+    ReplicaRecoveryInfo info = data.initReplicaRecovery(rBlock);
+    DataNodeFaultInjector.get().afterReplicaRecoveryInit(this, rBlock, info);
+    return info;
   }
 
   /**
@@ -3606,6 +4007,7 @@ public class DataNode extends ReconfigurableBase
     final String storageID = r.getStorageUuid();
     notifyNamenodeReceivedBlock(newBlock, null, storageID,
         r.isOnTransientStorage());
+    DataNodeFaultInjector.get().afterReplicaRecoveryUpdate(this, newBlock);
     return storageID;
   }
 
@@ -3654,6 +4056,7 @@ public class DataNode extends ReconfigurableBase
       final DatanodeInfo[] targets, final StorageType[] targetStorageTypes,
       final String[] targetStorageIds, final String client)
       throws IOException {
+    data.checkLegacyReplicaMutationAllowed(b, "legacy pipeline transfer");
     final long storedGS;
     final long visible;
     final BlockConstructionStage stage;

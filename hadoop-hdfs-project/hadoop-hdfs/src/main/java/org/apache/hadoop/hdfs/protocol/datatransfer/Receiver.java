@@ -106,6 +106,18 @@ public abstract class Receiver implements DataTransferProtocol {
     case READ_BLOCK:
       opReadBlock();
       break;
+    case READ_BLOCK_AT_CUT:
+      opReadBlockAtCut();
+      break;
+    case DATACENTER_ASYNC_DELIVERY:
+      stageDatacenterAsyncDelivery(DatacenterAsyncDeliveryRequest.readDelimitedFrom(in));
+      break;
+    case DATACENTER_ASYNC_PREFIX:
+      checkpointDatacenterAsyncPrefix(DatacenterAsyncPrefixRequest.readDelimitedFrom(in));
+      break;
+    case DATACENTER_ASYNC_WRITE_BLOCK:
+      writeDatacenterAsyncBlock(DatacenterAsyncWriteRequest.readDelimitedFrom(in));
+      break;
     case WRITE_BLOCK:
       opWriteBlock(in);
       break;
@@ -166,6 +178,21 @@ public abstract class Receiver implements DataTransferProtocol {
     }
   }
   
+  /** Same additive protobuf payload; checksum downgrade is forbidden for this opcode. */
+  private void opReadBlockAtCut() throws IOException {
+    OpReadBlockProto proto = OpReadBlockProto.parseFrom(vintPrefixed(in));
+    if (!proto.getSendChecksums()) {
+      throw new IOException("READ_BLOCK_AT_CUT requires checksums");
+    }
+    try (TraceScope scope = continueTraceSpan(proto.getHeader(), "readBlockAtCut")) {
+      readBlockAtCut(PBHelperClient.convert(proto.getHeader().getBaseHeader().getBlock()),
+          PBHelperClient.convert(proto.getHeader().getBaseHeader().getToken()),
+          proto.getHeader().getClientName(), proto.getOffset(), proto.getLen(),
+          proto.hasCachingStrategy() ? getCachingStrategy(proto.getCachingStrategy())
+              : CachingStrategy.newDefaultStrategy());
+    }
+  }
+
   /** Receive OP_WRITE_BLOCK */
   private void opWriteBlock(DataInputStream in) throws IOException {
     final OpWriteBlockProto proto = OpWriteBlockProto.parseFrom(vintPrefixed(in));

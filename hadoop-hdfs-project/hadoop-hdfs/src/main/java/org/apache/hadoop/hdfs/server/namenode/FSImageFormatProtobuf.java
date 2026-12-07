@@ -92,6 +92,28 @@ public final class FSImageFormatProtobuf {
 
   public static final class LoaderContext {
     private SerialNumberManager.StringTable stringTable;
+    private int imageLayoutVersion = NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION;
+    private volatile boolean datacenterProfilesSeen;
+    private volatile boolean asyncMetadataSeen;
+    private boolean asyncSectionSeen;
+
+    public void observeDatacenterAttributes(java.util.List<org.apache.hadoop.fs.XAttr> attributes)
+        throws IOException {
+      if (DatacenterAsyncNamespace.hasAsyncMetadata(attributes)) {
+        asyncMetadataSeen = true;
+      }
+      for (org.apache.hadoop.fs.XAttr attribute : attributes) {
+        if (org.apache.hadoop.hdfs.server.blockmanagement.DatacenterFilePolicy.XATTR_NAME.equals(
+            org.apache.hadoop.hdfs.XAttrHelper.getPrefixedName(attribute))) {
+          datacenterProfilesSeen = true;
+        }
+      }
+    }
+
+
+    public int getImageLayoutVersion() {
+      return imageLayoutVersion;
+    }
     private final ArrayList<INodeReference> refList = Lists.newArrayList();
 
     public SerialNumberManager.StringTable getStringTable() {
@@ -244,7 +266,14 @@ public final class FSImageFormatProtobuf {
       RandomAccessFile raFile = new RandomAccessFile(file, "r");
       FileInputStream fin = new FileInputStream(file);
       try {
+        fsn.getDatacenterAsyncNamespace().clearForImageLoad();
         loadInternal(raFile, fin);
+        fsn.getDatacenterAsyncNamespace().validateLoadedImage(
+            ctx.asyncSectionSeen, ctx.asyncMetadataSeen);
+        DatacenterMovementBarrier.initialize(fsn);
+        if (ctx.datacenterProfilesSeen && !fsn.getBlockManager().isDatacenterMovementGuardActive()) {
+          throw new IOException("Unsealed datacenter prototype profiles require controlled migration");
+        }
         try {
           dt.join();
           imgDigest = dt.getDigest();
@@ -361,6 +390,7 @@ public final class FSImageFormatProtobuf {
         throw new IOException("Unrecognized file format");
       }
       FileSummary summary = FSImageUtil.loadSummary(raFile);
+      ctx.imageLayoutVersion = summary.getLayoutVersion();
       if (requireSameLayoutVersion && summary.getLayoutVersion() !=
           HdfsServerConstants.NAMENODE_LAYOUT_VERSION) {
         throw new IOException("Image version " + summary.getLayoutVersion() +
@@ -473,6 +503,13 @@ public final class FSImageFormatProtobuf {
           loadSecretManagerSection(in, prog, step);
           prog.endStep(Phase.LOADING_FSIMAGE, step);
         }
+          break;
+        case DATACENTER_ASYNC:
+          if (ctx.asyncSectionSeen) {
+            throw new IOException("Duplicate async image section");
+          }
+          ctx.asyncSectionSeen = true;
+          fsn.getDatacenterAsyncNamespace().loadImage(in, ctx.imageLayoutVersion);
           break;
         case CACHE_MANAGER: {
           Step step = new Step(StepType.CACHE_POOLS);
@@ -846,6 +883,13 @@ public final class FSImageFormatProtobuf {
       int layoutVersion =
           context.getSourceNamesystem().getEffectiveLayoutVersion();
 
+      DatacenterAsyncNamespace asyncNamespace =
+          context.getSourceNamesystem().getDatacenterAsyncNamespace();
+      if (asyncNamespace.hasImageSection()) {
+        DatacenterAsyncEditLogOp.requireLayout(layoutVersion);
+        asyncNamespace.validateAll(true);
+      }
+
       underlyingOutputStream = new DigestOutputStream(new BufferedOutputStream(
           fout), digester);
       underlyingOutputStream.write(FSImageUtil.MAGIC_HEADER);
@@ -900,6 +944,11 @@ public final class FSImageFormatProtobuf {
       prog.endStep(Phase.SAVING_CHECKPOINT, step);
 
       saveStringTableSection(b);
+      DatacenterAsyncNamespace async = context.getSourceNamesystem().getDatacenterAsyncNamespace();
+      if (async.hasImageSection()) {
+        async.saveImage(sectionOutputStream, layoutVersion);
+        commitSection(b, SectionName.DATACENTER_ASYNC);
+      }
 
       // We use the underlyingOutputStream to write the header. Therefore flush
       // the buffered stream (which is potentially compressed) first.
@@ -1026,7 +1075,8 @@ public final class FSImageFormatProtobuf {
     SNAPSHOT_DIFF("SNAPSHOT_DIFF"),
     SNAPSHOT_DIFF_SUB("SNAPSHOT_DIFF_SUB"),
     SECRET_MANAGER("SECRET_MANAGER"),
-    CACHE_MANAGER("CACHE_MANAGER");
+    CACHE_MANAGER("CACHE_MANAGER"),
+    DATACENTER_ASYNC("DATACENTER_ASYNC");
 
     private static final SectionName[] values = SectionName.values();
 

@@ -103,6 +103,7 @@ import org.apache.hadoop.hdfs.server.namenode.sps.StoragePolicySatisfyManager;
 import org.apache.hadoop.hdfs.server.protocol.BlockCommand;
 import org.apache.hadoop.hdfs.server.protocol.BlockReportContext;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations;
+import org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations.BlockWithLocations;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations.StripedBlockWithLocations;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeCommand;
@@ -166,6 +167,26 @@ import org.slf4j.LoggerFactory;
  */
 @InterfaceAudience.Private
 public class BlockManager implements BlockStatsMXBean {
+  private volatile boolean datacenterMovementGuardActive;
+
+  public boolean isDatacenterMovementGuardActive() {
+    return datacenterMovementGuardActive;
+  }
+
+  public void activateDatacenterMovementGuard() {
+    datacenterMovementGuardActive = true;
+  }
+
+  public void requireGuardedLiveDatanodes() throws IOException {
+    for (DatanodeDescriptor node : datanodeManager.getDatanodeListForReport(
+        org.apache.hadoop.hdfs.protocol.HdfsConstants.DatanodeReportType.LIVE)) {
+      if (!node.isDatacenterMovementGuardEnabled()) {
+        throw new IOException("Datacenter profiles require movement guard on every live DataNode: "
+            + node.getDatanodeUuid());
+      }
+    }
+  }
+
 
   public static final Logger LOG = LoggerFactory.getLogger(BlockManager.class);
   public static final Logger blockLog = NameNode.blockStateChangeLog;
@@ -360,6 +381,11 @@ public class BlockManager implements BlockStatsMXBean {
    * Store blocks {@literal ->} datanodedescriptor(s) map of corrupt replicas.
    */
   final CorruptReplicasMap corruptReplicas = new CorruptReplicasMap();
+
+  // Report-derived obsolete generations survive HA decision-queue clearing.
+  // Entries exist only while a profiled old-generation replica remains excluded.
+  private final Map<Block, Map<DatanodeDescriptor, Block>> datacenterRecoveryReplicas =
+      new HashMap<>();
 
   /**
    * Blocks to be invalidated.
@@ -740,6 +766,7 @@ public class BlockManager implements BlockStatsMXBean {
     boolean shouldWrapQOP = conf.getBoolean(
         DFS_NAMENODE_SEND_QOP_ENABLED, DFS_NAMENODE_SEND_QOP_ENABLED_DEFAULT);
 
+    final BlockTokenSecretManager manager;
     if (isHaEnabled) {
       // figure out which index we are of the nns
       Collection<String> nnIds = DFSUtilClient.getNameNodeIds(conf, nsId);
@@ -751,14 +778,16 @@ public class BlockManager implements BlockStatsMXBean {
         }
         nnIndex++;
       }
-      return new BlockTokenSecretManager(updateMin * 60 * 1000L,
+      manager = new BlockTokenSecretManager(updateMin * 60 * 1000L,
           lifetimeMin * 60 * 1000L, nnIndex, nnIds.size(), null,
           encryptionAlgorithm, shouldWriteProtobufToken, shouldWrapQOP);
     } else {
-      return new BlockTokenSecretManager(updateMin*60*1000L,
+      manager = new BlockTokenSecretManager(updateMin*60*1000L,
           lifetimeMin*60*1000L, 0, 1, null, encryptionAlgorithm,
           shouldWriteProtobufToken, shouldWrapQOP);
     }
+    manager.configureDatacenterAsyncClock(conf);
+    return manager;
   }
 
   public BlockStoragePolicy getStoragePolicy(final String policyName) {
@@ -838,6 +867,7 @@ public class BlockManager implements BlockStatsMXBean {
     }
     datanodeManager.close();
     pendingReconstruction.stop();
+    datacenterRecoveryReplicas.clear();
     blocksMap.close();
   }
 
@@ -1345,8 +1375,40 @@ public class BlockManager implements BlockStatsMXBean {
    * regardless of whether enough replicas are present. This is necessary
    * when tailing edit logs as a Standby.
    */
+  /**
+   * Restore a persisted async last-block seal during image loading, before
+   * startup quota/safe-mode recomputation. No active write or RPC calls this.
+   */
+  public void restoreDatacenterAsyncImageSeal(BlockInfo block) throws IOException {
+    if (block.isStriped() || !hasRecordedDatacenterProfile(block)) {
+      throw new IOException("Async image seal requires a profiled replicated block");
+    }
+    if (!block.isComplete()) {
+      if (block.getBlockUCState() == BlockUCState.UNDER_RECOVERY
+          || block.getUnderConstructionFeature().getTruncateBlock() != null) {
+        throw new IOException("Async image seal conflicts with block recovery");
+      }
+      block.convertToCompleteBlock();
+    }
+  }
+
   public void forceCompleteBlock(final BlockInfo block) throws IOException {
     List<ReplicaUnderConstruction> staleReplicas = block.commitBlock(block);
+    if (!block.isStriped() && hasRecordedDatacenterProfile(block)) {
+      // Replay must retain the same old RBW/RWR target exclusion as accepted recovery.
+      for (Iterator<ReplicaUnderConstruction> it = staleReplicas.iterator(); it.hasNext();) {
+        ReplicaUnderConstruction replica = it.next();
+        DatanodeStorageInfo storage = replica.getExpectedStorageLocation();
+        if (storage != null && (replica.getState() == ReplicaState.RWR
+            || replica.getState() == ReplicaState.RBW)
+            && replica.getGenerationStamp() < block.getGenerationStamp()) {
+          markBlockAsCorrupt(new BlockToMarkCorrupt(new Block(replica), block,
+              "old recovery replica at replayed datacenter close", Reason.GENSTAMP_MISMATCH),
+              storage, storage.getDatanodeDescriptor());
+          it.remove();
+        }
+      }
+    }
     removeStaleReplicas(staleReplicas, block);
     completeBlock(block, null, true);
   }
@@ -1488,6 +1550,9 @@ public class BlockManager implements BlockStatsMXBean {
       final BlockInfo blk, final long pos, final AccessMode mode)
           throws IOException {
     final LocatedBlock lb = createLocatedBlock(locatedBlocks, blk, pos);
+    BlockCollection owner = getBlockCollection(blk);
+    lb.setProfileMovementRequired(owner instanceof INodeFile
+        && ((INodeFile) owner).hasDatacenterFilePolicy());
     if (mode != null) {
       setBlockToken(lb, mode);
     }
@@ -1644,6 +1709,13 @@ public class BlockManager implements BlockStatsMXBean {
   /** Generate a block token for the located block. */
   public void setBlockToken(final LocatedBlock b,
       final AccessMode mode) throws IOException {
+    if (mode == AccessMode.WRITE) {
+      BlockInfo stored = getStoredBlock(b.getBlock().getLocalBlock());
+      BlockCollection owner = stored == null ? null : getBlockCollection(stored);
+      if (owner instanceof INodeFile && ((INodeFile) owner).getDatacenterAsyncContract() != null) {
+        throw new IOException("Async blocks must not receive a legacy WRITE credential");
+      }
+    }
     if (isBlockTokenEnabled()) {
       // Use cached UGI if serving RPC calls.
       if (b.isStriped()) {
@@ -1749,10 +1821,93 @@ public class BlockManager implements BlockStatsMXBean {
     return false;
   }
 
+  public boolean checkDatacenterBlockMovement(
+      org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration registration,
+      ExtendedBlock requested, String sourceUuid, StorageType type) throws IOException {
+    if (!getBlockPoolId().equals(requested.getBlockPoolId())) {
+      return false;
+    }
+    DatanodeDescriptor target = datanodeManager.getDatanode(registration);
+    if (target == null || !target.isAlive()) {
+      return false;
+    }
+    BlockInfo block = getStoredBlock(requested.getLocalBlock());
+    if (block == null || block.isDeleted()) {
+      return false;
+    }
+    DatacenterFilePolicy profile = fileProfile(block);
+    if (profile == null) {
+      return true; // Ordinary blocks retain native placement semantics.
+    }
+    if (!datacenterMovementGuardActive || !target.isDatacenterMovementGuardEnabled()
+        || type == StorageType.PROVIDED || !block.isComplete()
+        || block.getGenerationStamp() != requested.getGenerationStamp()
+        || block.getNumBytes() != requested.getNumBytes()
+        || !getBlockPlacementStatus(block).isPlacementPolicySatisfied()) {
+      return false;
+    }
+    DatanodeDescriptor source = datanodeManager.getDatanode(sourceUuid);
+    List<DatanodeStorageInfo> valid = getValidLocations(block);
+    if (source == null || !source.isDatacenterMovementGuardEnabled()
+        || valid.stream().noneMatch(storage -> storage.getDatanodeDescriptor().equals(source))) {
+      return false;
+    }
+    if (target.isDecommissionInProgress() || target.isDecommissioned()
+        || target.isEnteringMaintenance() || target.isInMaintenance()
+        || Arrays.stream(target.getStorageInfos()).noneMatch(storage -> storage.getStorageType() == type)) {
+      return false;
+    }
+    BlockPlacementPolicy selected = policyForBlock(block, profile);
+    if (!(selected instanceof BlockPlacementPolicyDatacenter)
+        || !((BlockPlacementPolicyDatacenter) selected).getMovementConstraint(source).allows(source, target)) {
+      return false;
+    }
+    if (source.equals(target)) {
+      return true;
+    }
+    if (valid.stream().anyMatch(storage -> storage.getDatanodeDescriptor().equals(target))) {
+      return false;
+    }
+    List<DatanodeInfo> locations = new ArrayList<>();
+    valid.forEach(storage -> locations.add(storage.getDatanodeDescriptor()));
+    locations.add(target);
+    return selected.isMovableWithSourceRackConstraint(locations, source, target);
+  }
+
+  /** Resolve a recorded block by identity, never by a mutable filename. */
+  public BlockWithLocations getBlockMovementInfo(ExtendedBlock requested, DatanodeID source)
+      throws IOException {
+    if (!getBlockPoolId().equals(requested.getBlockPoolId())) {
+      throw new IOException("Wrong block pool for movement lookup");
+    }
+    BlockInfo block = getStoredBlock(requested.getLocalBlock());
+    if (block == null || !block.isComplete()
+        || block.getGenerationStamp() != requested.getGenerationStamp()
+        || block.getNumBytes() != requested.getNumBytes()) {
+      throw new IOException("Block changed or is unavailable for movement");
+    }
+    DatanodeDescriptor node = getDatanodeManager().getDatanode(source);
+    if (node == null) {
+      throw new IOException("Unknown movement source");
+    }
+    List<BlockWithLocations> result = new ArrayList<>();
+    addBlock(block, result, node, true);
+    if (result.size() != 1 || result.get(0).getMovementConstraint() == null) {
+      throw new IOException("Recorded block movement requirements cannot be confirmed");
+    }
+    return result.get(0);
+  }
+
   /** Get all blocks with location information from a datanode. */
   public BlocksWithLocations getBlocksWithLocations(final DatanodeID datanode,
       final long size, final long minBlockSize, final long timeInterval,
       final StorageType storageType) throws UnregisteredNodeException {
+    return getBlocksWithLocations(datanode, size, minBlockSize, timeInterval, storageType, false);
+  }
+
+  public BlocksWithLocations getBlocksWithLocations(final DatanodeID datanode,
+      final long size, final long minBlockSize, final long timeInterval,
+      final StorageType storageType, boolean profileMovementAware) throws UnregisteredNodeException {
     final DatanodeDescriptor node = getDatanodeManager().getDatanode(datanode);
     if (node == null) {
       blockLog.warn("BLOCK* getBlocks: Asking for blocks from an" +
@@ -1790,7 +1945,7 @@ public class BlockManager implements BlockStatsMXBean {
       if(timeInterval > 0 && isHotBlock(curBlock, hotTimePos)) {
         pending.add(curBlock);
       } else {
-        totalSize += addBlock(curBlock, results);
+        totalSize += addBlock(curBlock, results, node, profileMovementAware);
       }
     }
     if(totalSize<size) {
@@ -1804,7 +1959,7 @@ public class BlockManager implements BlockStatsMXBean {
         if(timeInterval > 0 && isHotBlock(curBlock, hotTimePos)) {
           pending.add(curBlock);
         } else {
-          totalSize += addBlock(curBlock, results);
+          totalSize += addBlock(curBlock, results, node, profileMovementAware);
         }
       }
     }
@@ -1812,7 +1967,7 @@ public class BlockManager implements BlockStatsMXBean {
     // asked size, it will add the pending hot block in end of return list.
     for(int i = 0; i < pending.size() && totalSize < size; i++) {
       curBlock = pending.get(i);
-      totalSize += addBlock(curBlock, results);
+      totalSize += addBlock(curBlock, results, node, profileMovementAware);
     }
     return new BlocksWithLocations(
         results.toArray(new BlockWithLocations[results.size()]));
@@ -1962,6 +2117,20 @@ public class BlockManager implements BlockStatsMXBean {
     short expectedRedundancies =
         getExpectedRedundancyNum(b.getStored());
 
+    if (!b.getStored().isStriped() && b.isCorruptedDuringWrite()
+        && b.getReasonCode() == Reason.GENSTAMP_MISMATCH
+        && hasRecordedDatacenterProfile(b.getStored())) {
+      Map<DatanodeDescriptor, Block> replicas = datacenterRecoveryReplicas.computeIfAbsent(
+          new Block(b.getStored()), ignored -> new HashMap<>());
+      Block previous = replicas.get(node);
+      if (previous != null && previous.getGenerationStamp() > b.getCorrupted().getGenerationStamp()) {
+        // A delayed older report/legacy recovery pass cannot downgrade known evidence.
+        b = new BlockToMarkCorrupt(new Block(previous), b.getStored(),
+            b.getReason(), b.getReasonCode());
+      }
+      replicas.put(node, new Block(b.getCorrupted()));
+    }
+
     // Add replica to the data-node if it is not already there
     if (storageInfo != null) {
       storageInfo.addBlock(b.getStored(), b.getCorrupted());
@@ -2048,6 +2217,12 @@ public class BlockManager implements BlockStatsMXBean {
       // we already checked the number of replicas in the caller of this
       // function and know there are enough live replicas, so we can delete it.
       addToInvalidates(b.getCorrupted(), dn);
+      if (!b.getStored().isStriped() && b.isCorruptedDuringWrite()
+          && hasRecordedDatacenterProfile(b.getStored())) {
+        // Keep the corrupt storage as a target exclusion until its deletion IBR.
+        // Removing it now permits a new transfer to collide with the old RUR.
+        return false;
+      }
       removeStoredBlock(b.getStored(), node);
       blockLog.debug("BLOCK* invalidateBlocks: {} on {} listed for deletion.", b, dn);
       return true;
@@ -2251,6 +2426,11 @@ public class BlockManager implements BlockStatsMXBean {
       return null;
     }
 
+    final BlockCollection bc = getBlockCollection(block);
+    if (block.isComplete() && prioritizeProtectedReconstruction(block, bc, priority)) {
+      return null;
+    }
+
     // get a source data-node
     List<DatanodeDescriptor> containingNodes = new ArrayList<>();
     List<DatanodeStorageInfo> liveReplicaNodes = new ArrayList<>();
@@ -2303,7 +2483,6 @@ public class BlockManager implements BlockStatsMXBean {
       additionalReplRequired = placementStatus.getAdditionalReplicasRequired();
     }
 
-    final BlockCollection bc = getBlockCollection(block);
     if (block.isStriped()) {
       if (pendingNum > 0) {
         // Wait the previous reconstruction to finish.
@@ -2336,9 +2515,56 @@ public class BlockManager implements BlockStatsMXBean {
           containingNodes, liveReplicaNodes, additionalReplRequired,
           priority, newIndices, busyIndices, excludeReconstructedIndices);
     } else {
+      final BlockPlacementPolicy captured;
+      try {
+        DatacenterFilePolicy profile = fileProfile(block);
+        captured = profile == null ? null : policyForBlock(block, profile);
+      } catch (IOException unsupported) {
+        LOG.warn("Cannot reconstruct block {} with recorded datacenter profile: {}",
+            block, unsupported.getMessage());
+        return null;
+      }
       return new ReplicationWork(block, bc, srcNodes,
           containingNodes, liveReplicaNodes, additionalReplRequired,
-          priority);
+          priority, captured);
+    }
+  }
+
+  /** Protected transport can inspect or use sources ineligible for stock DNA_TRANSFER. */
+  private boolean prioritizeProtectedReconstruction(BlockInfo block, BlockCollection owner,
+      int priority) {
+    try {
+      if (!(owner instanceof INodeFile)
+          || ((INodeFile) owner).getDatacenterAsyncContract() == null) {
+        return false;
+      }
+      if (isPlacementPolicySatisfied(block)) {
+        neededReconstruction.remove(block, priority);
+      } else {
+        namesystem.prioritizeDatacenterAsyncRepair(owner.getId(),
+            new ExtendedBlock(getBlockPoolId(), block));
+      }
+      return true;
+    } catch (IOException unsupported) {
+      LOG.warn("Cannot reconstruct block {} with recorded datacenter profile: {}",
+          block, unsupported.getMessage());
+      return true;
+    }
+  }
+
+  private void noteProtectedReplicaLoss(BlockInfo block) {
+    if (!block.isComplete() || !hasRecordedDatacenterProfile(block)) {
+      return;
+    }
+    try {
+      BlockCollection owner = getBlockCollection(block);
+      if (owner instanceof INodeFile && ((INodeFile) owner).getDatacenterAsyncContract() != null) {
+        namesystem.prioritizeDatacenterAsyncRepair(owner.getId(),
+            new ExtendedBlock(getBlockPoolId(), block));
+      }
+    } catch (IOException unsupported) {
+      LOG.warn("Cannot schedule repair for lost replica of {}: {}",
+          block, unsupported.getMessage());
     }
   }
 
@@ -2467,6 +2693,14 @@ public class BlockManager implements BlockStatsMXBean {
         chosen, true, excludes, blocksize, storagePolicy, null);
   }
 
+  public DatanodeStorageInfo[] chooseTarget4AdditionalDatanode(String src, int additional,
+      Node client, List<DatanodeStorageInfo> chosen, Set<Node> excluded, long blocksize,
+      byte storagePolicyID, BlockType blockType, DatacenterFilePolicy profile) throws IOException {
+    BlockPlacementPolicy policy = placementPolicies.getPolicy(blockType).forFilePolicy(profile);
+    return policy.chooseTarget(src, additional, client, chosen, true, excluded, blocksize,
+        storagePolicySuite.getPolicy(storagePolicyID), null);
+  }
+
   /**
    * Choose target datanodes for creating a new block.
    * 
@@ -2484,15 +2718,30 @@ public class BlockManager implements BlockStatsMXBean {
       final BlockType blockType,
       final ErasureCodingPolicy ecPolicy,
       final EnumSet<AddBlockFlag> flags) throws IOException {
+    return chooseTarget4NewBlock(src, numOfReplicas, client, excludedNodes, blocksize,
+        favoredNodes, storagePolicyID, blockType, ecPolicy, flags, null);
+  }
+
+  public DatanodeStorageInfo[] chooseTarget4NewBlock(String src, int numOfReplicas, Node client,
+      Set<Node> excludedNodes, long blocksize, List<String> favoredNodes, byte storagePolicyID,
+      BlockType blockType, ErasureCodingPolicy ecPolicy, EnumSet<AddBlockFlag> flags,
+      DatacenterFilePolicy profile) throws IOException {
     List<DatanodeDescriptor> favoredDatanodeDescriptors = 
         getDatanodeDescriptors(favoredNodes);
     final BlockStoragePolicy storagePolicy =
         storagePolicySuite.getPolicy(storagePolicyID);
     final BlockPlacementPolicy blockplacement =
         placementPolicies.getPolicy(blockType);
-    final DatanodeStorageInfo[] targets = blockplacement.chooseTarget(src,
+    final BlockPlacementPolicy selectedPolicy = profile == null ? blockplacement
+        : blockplacement.forFilePolicy(profile);
+    if (profile != null) { profile.validateReplication(numOfReplicas); }
+    final DatanodeStorageInfo[] targets = selectedPolicy.chooseTarget(src,
         numOfReplicas, client, excludedNodes, blocksize, 
         favoredDatanodeDescriptors, storagePolicy, flags);
+
+    if (blockType == BlockType.CONTIGUOUS) {
+      selectedPolicy.validateNewBlockTargets(numOfReplicas, targets);
+    }
 
     final String errorMessage = "File %s could only be written to %d of " +
         "the %d %s. There are %d datanode(s) running and %s "
@@ -2979,6 +3228,9 @@ public class BlockManager implements BlockStatsMXBean {
           invalidatedBlocks = processReport(storageInfo, newReport);
         }
       }
+      if (context != null) {
+        storageInfo.recordAsyncFullReport(context.getReportId());
+      }
       storageInfo.receivedBlockReport();
     } finally {
       endTime = Time.monotonicNow();
@@ -3261,6 +3513,13 @@ public class BlockManager implements BlockStatsMXBean {
             break;
           }
         }
+      }
+      if (isCorrupt && block.getGenerationStamp() > oldGenerationStamp
+          && hasRecordedDatacenterProfile(block) && block.getUnderConstructionFeature() != null
+          && block.getUnderConstructionFeature().hasReportedGenerationAtLeast(
+              storage, block.getGenerationStamp())) {
+        // A successful update may have been reported before its RPC reply was lost.
+        isCorrupt = false;
       }
       if (isCorrupt) {
         if (blockLog.isDebugEnabled()) {
@@ -3809,6 +4068,14 @@ public class BlockManager implements BlockStatsMXBean {
       return block;
     }
 
+    Map<DatanodeDescriptor, Block> recoveryReplicas = datacenterRecoveryReplicas.get(storedBlock);
+    if (recoveryReplicas != null && recoveryReplicas.containsKey(node)
+        && reportedBlock.getGenerationStamp() >= storedBlock.getGenerationStamp()) {
+      forgetDatacenterRecoveryReplica(storedBlock, node);
+      // A validated current report also supersedes the old-generation exclusion
+      // if its storage changed (REPLACED rather than ALREADY_EXIST).
+      corruptReplicas.removeFromCorruptReplicasMap(storedBlock, node, Reason.GENSTAMP_MISMATCH);
+    }
     // add block to the datanode
     AddBlockResult result = storageInfo.addBlock(storedBlock, reportedBlock);
 
@@ -3870,6 +4137,9 @@ public class BlockManager implements BlockStatsMXBean {
       return storedBlock;
     }
 
+    // New current reports can supply the minimum good copies that were absent
+    // when replay/promotion first reconstructed the obsolete-generation queue.
+    requeueDatacenterRecoveryInvalidations(storedBlock);
     // handle low redundancy/extra redundancy
     short fileRedundancy = getExpectedRedundancyNum(storedBlock);
     if (!isNeededReconstruction(storedBlock, num, pendingNum)) {
@@ -3937,7 +4207,9 @@ public class BlockManager implements BlockStatsMXBean {
     }
 
     for (DatanodeDescriptor node : nodesCopy) {
-      Block blockToInvalidate = reported;
+      Map<DatanodeDescriptor, Block> recoveryReplicas = datacenterRecoveryReplicas.get(blk);
+      Block blockToInvalidate = recoveryReplicas == null
+          ? reported : recoveryReplicas.getOrDefault(node, reported);
       if (storages != null && blk.isStriped()) {
         for (DatanodeStorageInfo s : storages) {
           if (s.getDatanodeDescriptor().equals(node)) {
@@ -4160,6 +4432,41 @@ public class BlockManager implements BlockStatsMXBean {
    * appropriate queues if necessary, and returns a result code indicating
    * what happened with it.
    */
+  private void forgetDatacenterRecoveryReplica(Block block, DatanodeDescriptor node) {
+    Map<DatanodeDescriptor, Block> replicas = datacenterRecoveryReplicas.get(block);
+    if (replicas != null) {
+      replicas.remove(node);
+      if (replicas.isEmpty()) { datacenterRecoveryReplicas.remove(block); }
+    }
+  }
+
+  private boolean requeueDatacenterRecoveryInvalidations(BlockInfo block) {
+    Map<DatanodeDescriptor, Block> replicas = datacenterRecoveryReplicas.get(block);
+    if (replicas == null) { return false; }
+    NumberReplicas count = countNodes(block);
+    int usable = count.liveReplicas() + count.decommissioning()
+        + count.liveEnteringMaintenanceReplicas();
+    if (!hasMinStorage(block, usable)) { return false; }
+    if (count.replicasOnStaleNodes() > 0 && !deleteCorruptReplicaImmediately) {
+      postponeBlock(block);
+      return true;
+    }
+    for (Map.Entry<DatanodeDescriptor, Block> entry : replicas.entrySet()) {
+      if (entry.getValue().getGenerationStamp() >= block.getGenerationStamp()
+          || block.findStorageInfo(entry.getKey()) == null
+          || !corruptReplicas.isReplicaCorrupt(block, entry.getKey())) { continue; }
+      try {
+        invalidateBlock(new BlockToMarkCorrupt(entry.getValue(), block,
+            "requeued obsolete datacenter recovery generation", Reason.GENSTAMP_MISMATCH),
+            entry.getKey(), count);
+      } catch (IOException failure) {
+        blockLog.debug("Could not requeue obsolete recovery replica {} on {}",
+            block, entry.getKey(), failure);
+      }
+    }
+    return false;
+  }
+
   private MisReplicationResult processMisReplicatedBlock(BlockInfo block) {
     if (block.isDeleted()) {
       // block does not belong to any file
@@ -4170,6 +4477,9 @@ public class BlockManager implements BlockStatsMXBean {
       // Incomplete blocks are never considered mis-replicated --
       // they'll be reached when they are completed or recovered.
       return MisReplicationResult.UNDER_CONSTRUCTION;
+    }
+    if (requeueDatacenterRecoveryInvalidations(block)) {
+      return MisReplicationResult.POSTPONE;
     }
     // calculate current redundancy
     short expectedRedundancy = getExpectedRedundancyNum(block);
@@ -4321,7 +4631,19 @@ public class BlockManager implements BlockStatsMXBean {
       final Collection<DatanodeStorageInfo> nonExcess, BlockInfo storedBlock,
       short replication, DatanodeDescriptor addedNode,
       DatanodeDescriptor delNodeHint, List<StorageType> excessTypes) {
-    BlockPlacementPolicy replicator = placementPolicies.getPolicy(CONTIGUOUS);
+    final BlockPlacementPolicy replicator;
+    try {
+      BlockCollection owner = getBlockCollection(storedBlock);
+      if (owner instanceof INodeFile && ((INodeFile) owner).getDatacenterAsyncContract() != null) {
+        return; // Protected retirement rechecks the survivors before withdrawing a replica.
+      }
+      DatacenterFilePolicy profile = fileProfile(storedBlock);
+      replicator = profile == null ? placementPolicies.getPolicy(CONTIGUOUS)
+          : policyForBlock(storedBlock, profile);
+    } catch (IOException unsupported) {
+      LOG.warn("Skipping excess deletion for block {}: {}", storedBlock, unsupported.getMessage());
+      return;
+    }
     List<DatanodeStorageInfo> replicasToDelete = replicator
         .chooseReplicasToDelete(nonExcess, nonExcess, replication, excessTypes,
             addedNode, delNodeHint);
@@ -4452,7 +4774,15 @@ public class BlockManager implements BlockStatsMXBean {
           QUEUE_REASON_FUTURE_GENSTAMP);
       return;
     }
-    removeStoredBlock(getStoredBlock(block), node);
+    BlockInfo stored = getStoredBlock(block);
+    if (stored != null && !stored.isStriped()
+        && block.getGenerationStamp() < stored.getGenerationStamp()
+        && hasRecordedDatacenterProfile(stored)
+        && !corruptReplicas.isReplicaCorrupt(stored, node)) {
+      // An old deletion acknowledgement must not remove a newer valid location.
+      return;
+    }
+    removeStoredBlock(stored, node);
   }
 
   /**
@@ -4463,6 +4793,7 @@ public class BlockManager implements BlockStatsMXBean {
     blockLog.debug("BLOCK* removeStoredBlock: {} from {}", storedBlock, node);
     assert (namesystem.hasWriteLock(RwLockMode.BM));
     {
+      if (storedBlock != null) { forgetDatacenterRecoveryReplica(storedBlock, node); }
       if (storedBlock == null || !blocksMap.removeNode(storedBlock, node)) {
         blockLog.debug("BLOCK* removeStoredBlock: {} has already been removed from node {}",
             storedBlock, node);
@@ -4493,6 +4824,9 @@ public class BlockManager implements BlockStatsMXBean {
       if (!storedBlock.isDeleted()) {
         bmSafeMode.decrementSafeBlockCount(storedBlock);
         updateNeededReconstructions(storedBlock, -1, 0);
+        if (isPopulatingReplQueues()) {
+          noteProtectedReplicaLoss(storedBlock);
+        }
       }
 
       excessRedundancyMap.remove(node, storedBlock);
@@ -4515,8 +4849,29 @@ public class BlockManager implements BlockStatsMXBean {
    * @return the length of the added block; 0 if the block is not added. If the
    * added block is a block group, return its approximate internal block size
    */
-  private long addBlock(BlockInfo block, List<BlockWithLocations> results) {
+  private long addBlock(BlockInfo block, List<BlockWithLocations> results,
+      DatanodeDescriptor source, boolean profileMovementAware) {
+    BlockMovementConstraint constraint = null;
+    BlockCollection owner = getBlockCollection(block);
+    if (owner instanceof INodeFile && ((INodeFile) owner).hasDatacenterFilePolicy()) {
+      if (!profileMovementAware || !getBlockPlacementStatus(block).isPlacementPolicySatisfied()) {
+        return 0;
+      }
+      try {
+        BlockPlacementPolicy selected = policyForBlock(block, fileProfile(block));
+        if (!(selected instanceof BlockPlacementPolicyDatacenter)) {
+          return 0;
+        }
+        constraint = ((BlockPlacementPolicyDatacenter) selected).getMovementConstraint(source);
+      } catch (IOException unsupported) {
+        return 0;
+      }
+    }
     final List<DatanodeStorageInfo> locations = getValidLocations(block);
+    if (constraint != null && locations.stream().noneMatch(storage -> source.getDatanodeUuid()
+        .equals(storage.getDatanodeDescriptor().getDatanodeUuid()))) {
+      return 0;
+    }
     if(locations.size() == 0) {
       return 0;
     } else {
@@ -4530,7 +4885,7 @@ public class BlockManager implements BlockStatsMXBean {
         storageTypes[i] = s.getStorageType();
       }
       BlockWithLocations blkWithLocs = new BlockWithLocations(block,
-          datanodeUuids, storageIDs, storageTypes);
+          datanodeUuids, storageIDs, storageTypes, constraint);
       if(block.isStriped()) {
         BlockInfoStriped blockStriped = (BlockInfoStriped) block;
         byte[] indices = new byte[locations.size()];
@@ -5128,6 +5483,21 @@ public class BlockManager implements BlockStatsMXBean {
 
   BlockPlacementStatus getBlockPlacementStatus(BlockInfo storedBlock,
       DatanodeStorageInfo[] additionalStorage) {
+    final DatacenterFilePolicy profile;
+    final BlockPlacementPolicy selectedPolicy;
+    try {
+      BlockCollection owner = getBlockCollection(storedBlock);
+      var async = owner instanceof INodeFile
+          ? ((INodeFile) owner).getDatacenterAsyncContract() : null;
+      if (async != null) {
+        return getAsyncPlacementStatus(storedBlock, additionalStorage, async);
+      }
+      profile = fileProfile(storedBlock);
+      selectedPolicy = profile == null ? placementPolicies.getPolicy(storedBlock.getBlockType())
+          : policyForBlock(storedBlock, profile);
+    } catch (IOException unsupported) {
+      return unsupportedProfileStatus(unsupported.getMessage());
+    }
     List<DatanodeDescriptor> liveNodes = new ArrayList<>();
     if (additionalStorage != null) {
       // additionalNodes, are potential new targets for the block. If there are
@@ -5142,6 +5512,9 @@ public class BlockManager implements BlockStatsMXBean {
     for (DatanodeStorageInfo storage : blocksMap.getStorages(storedBlock)) {
       if (storage.getStorageType() == StorageType.PROVIDED
           && storage.getState() == State.NORMAL) {
+        if (profile != null) {
+          return unsupportedProfileStatus("Recorded datacenter profiles do not support PROVIDED storage");
+        }
         // assume the policy is satisfied for blocks on PROVIDED storage
         // as long as the storage is in normal state.
         return new BlockPlacementStatus() {
@@ -5171,11 +5544,206 @@ public class BlockManager implements BlockStatsMXBean {
     }
     DatanodeInfo[] locs = liveNodes.toArray(new DatanodeInfo[liveNodes.size()]);
     BlockType blockType = storedBlock.getBlockType();
-    BlockPlacementPolicy placementPolicy = placementPolicies
-        .getPolicy(blockType);
+    BlockPlacementPolicy placementPolicy = selectedPolicy;
     int numReplicas = blockType == STRIPED ? ((BlockInfoStriped) storedBlock)
         .getRealTotalBlockNum() : storedBlock.getReplication();
     return placementPolicy.verifyBlockPlacement(locs, numReplicas);
+  }
+
+  private BlockPlacementStatus getAsyncPlacementStatus(BlockInfo block,
+      DatanodeStorageInfo[] additional, DatacenterAsyncContract contract) throws IOException {
+    var policy = getBlockPlacementPolicy();
+    if (block.isStriped() || !block.isComplete()
+        || !(policy instanceof BlockPlacementPolicyDatacenter)) {
+      return unsupportedProfileStatus("Async placement awaits a complete native replicated block");
+    }
+    List<DatanodeInfo> eligible = new ArrayList<>();
+    for (DatanodeStorageInfo storage : blocksMap.getStorages(block)) {
+      if (isCurrentAsyncReplica(block, storage)) {
+        eligible.add(storage.getDatanodeDescriptor());
+      }
+    }
+    if (additional != null) {
+      for (DatanodeStorageInfo storage : additional) {
+        if (isEligibleAsyncStorage(storage)
+            && !namesystem.isDatacenterAsyncRetiredReplica(
+                new ExtendedBlock(getBlockPoolId(), block),
+                storage.getDatanodeDescriptor().getDatanodeUuid())) {
+          eligible.add(storage.getDatanodeDescriptor());
+        }
+      }
+    }
+    return ((BlockPlacementPolicyDatacenter) policy).verifyAsyncBlockPlacement(contract,
+        eligible.toArray(new DatanodeInfo[0]), block.getReplication());
+  }
+
+  boolean hasRecordedDatacenterProfile(BlockInfo block) {
+    BlockCollection owner = getBlockCollection(block);
+    return owner instanceof INodeFile && ((INodeFile) owner).hasDatacenterFilePolicy();
+  }
+
+  /**
+   * Recognize old RBW/RWR slots omitted from an accepted profiled lease recovery.
+   * Called under the GLOBAL lock before replacing the original UC locations.
+   * Current/newer reported generations and selected participants are untouched.
+   */
+  public boolean markDatacenterRecoveryReplicasAsCorrupt(Block oldBlock, BlockInfo block,
+      DatanodeStorageInfo[] participants) throws IOException {
+    assert namesystem.hasWriteLock(RwLockMode.GLOBAL);
+    BlockUnderConstructionFeature uc = block.getUnderConstructionFeature();
+    if (uc == null || block.isStriped() || !hasRecordedDatacenterProfile(block)
+        || oldBlock.getBlockId() != block.getBlockId()
+        || oldBlock.getGenerationStamp() >= block.getGenerationStamp()) {
+      return false;
+    }
+    for (ReplicaUnderConstruction replica : uc.getStaleReplicas(block.getGenerationStamp())) {
+      if ((replica.getState() != ReplicaState.RWR && replica.getState() != ReplicaState.RBW)
+          || replica.getGenerationStamp() >= block.getGenerationStamp()) { continue; }
+      DatanodeStorageInfo storage = replica.getExpectedStorageLocation();
+      if (storage == null) { continue; }
+      boolean selected = false;
+      if (participants != null) {
+        for (DatanodeStorageInfo participant : participants) {
+          if (participant != null && participant.getDatanodeDescriptor()
+              .equals(storage.getDatanodeDescriptor())) { selected = true; break; }
+        }
+      }
+      if (!selected) {
+        markBlockAsCorrupt(new BlockToMarkCorrupt(new Block(replica), block,
+            "old replica omitted from accepted datacenter lease recovery", Reason.GENSTAMP_MISMATCH),
+            storage, storage.getDatanodeDescriptor());
+      }
+    }
+    // Keep original UC reports available while protecting current/newer locations.
+    markBlockReplicasAsCorrupt(oldBlock, block, oldBlock.getGenerationStamp(),
+        oldBlock.getNumBytes(), participants);
+    return true;
+  }
+
+  /**
+   * Current replica inventory for async debt accounting, never a copy/write grant.
+   * Full reports after registration/failover establish membership freshness; the
+   * normal block-report path validates reported generation/length and corruption.
+   */
+  public DatacenterAsyncBlockRecord.Location getDatacenterAsyncReplicaLocation(
+      DatacenterAsyncBlockRecord.Identity identity, String uuid, String storageId)
+      throws IOException {
+    if (!namesystem.hasReadLock(RwLockMode.GLOBAL)
+        && !namesystem.hasWriteLock(RwLockMode.GLOBAL)) {
+      throw new IOException("Async inventory requires a stable namespace lock");
+    }
+    ExtendedBlock version = identity.getBlock();
+    BlockInfo block = getStoredBlock(version.getLocalBlock());
+    if (!getBlockPoolId().equals(version.getBlockPoolId()) || block == null
+        || block.isStriped() || !block.isComplete()
+        || block.getBlockCollectionId() != identity.getFileId()
+        || block.getGenerationStamp() != version.getGenerationStamp()
+        || block.getNumBytes() != version.getNumBytes()) {
+      return null;
+    }
+    var dn = datanodeManager.getDatanode(uuid);
+    var storage = dn == null ? null : dn.getStorageInfo(storageId);
+    if (!isCurrentAsyncReplica(block, storage)) {
+      return null;
+    }
+    var policy = getBlockPlacementPolicy();
+    return policy instanceof BlockPlacementPolicyDatacenter
+        ? ((BlockPlacementPolicyDatacenter) policy).asyncReplicaLocation(storage) : null;
+  }
+
+  private boolean isEligibleAsyncStorage(DatanodeStorageInfo storage) {
+    if (storage == null) {
+      return false;
+    }
+    var dn = storage.getDatanodeDescriptor();
+    return dn.isAlive() && dn.isInService() && storage.getState() == State.NORMAL
+        && !storage.areBlockContentsStale() && storage.getBlockReportCount() > 0
+        && !storage.getStorageType().isTransient()
+        && storage.getStorageType() != StorageType.PROVIDED;
+  }
+
+  private final DatacenterAsyncReplicaAbsenceTracker asyncReplicaAbsences =
+      new DatacenterAsyncReplicaAbsenceTracker();
+
+  /** Caller holds GLOBAL; fresh physical receipt restarts negative evidence collection. */
+  public void resetDatacenterAsyncReplicaAbsence(DatacenterAsyncBlockRecord.Identity identity,
+      String uuid, String storageId) {
+    asyncReplicaAbsences.reset(identity, uuid, storageId);
+  }
+
+  /**
+   * Optimistic suppression view for repair planning only. A healthy registered
+   * receipt holder may still have an IBR/FBR in flight. Missing membership needs
+   * two subsequent distinct full reports after its observation floor. This is
+   * never backlog credit/read authority; stale inventory keeps optimistic suppression.
+   */
+  public DatanodeInfo getDatacenterAsyncPlanningNode(DatacenterAsyncBlockRecord.Identity identity,
+      String uuid, String storageId, long epoch) throws IOException {
+    if (!namesystem.hasReadLock(RwLockMode.GLOBAL)
+        && !namesystem.hasWriteLock(RwLockMode.GLOBAL)) {
+      throw new IOException("Async repair planning requires a stable namespace lock");
+    }
+    var version = identity.getBlock();
+    var block = getStoredBlock(version.getLocalBlock());
+    if (!getBlockPoolId().equals(version.getBlockPoolId()) || block == null || !block.isComplete()
+        || block.getBlockCollectionId() != identity.getFileId()
+        || block.getGenerationStamp() != version.getGenerationStamp()
+        || block.getNumBytes() != version.getNumBytes()) {
+      return null;
+    }
+    if (namesystem.isDatacenterAsyncRetiredReplica(version, uuid)) {
+      return null;
+    }
+    var dn = datanodeManager.getDatanode(uuid);
+    var storage = dn == null ? null : dn.getStorageInfo(storageId);
+    if (storage == null || !dn.isAlive() || !dn.isInService()
+        || storage.getState() != State.NORMAL || storage.getStorageType().isTransient()
+        || storage.getStorageType() == StorageType.PROVIDED
+        || corruptReplicas.isReplicaCorrupt(block, dn) || isExcess(dn, block)
+        || invalidateBlocks.contains(dn, block)) {
+      return null;
+    }
+    if (!isEligibleAsyncStorage(storage) || block.findStorageInfo(storage) >= 0) {
+      asyncReplicaAbsences.reset(identity, uuid, storageId);
+    } else if (asyncReplicaAbsences.confirmed(identity, storage, epoch)) {
+      return null;
+    }
+    return dn;
+  }
+
+  private boolean isCurrentAsyncReplica(BlockInfo block, DatanodeStorageInfo storage) {
+    if (!isEligibleAsyncStorage(storage)) {
+      return false;
+    }
+    var dn = storage.getDatanodeDescriptor();
+    if (namesystem.isDatacenterAsyncRetiredReplica(new ExtendedBlock(getBlockPoolId(), block),
+        dn.getDatanodeUuid())) {
+      return false;
+    }
+    return block.findStorageInfo(storage) >= 0 && !corruptReplicas.isReplicaCorrupt(block, dn)
+        && !isExcess(dn, block) && !invalidateBlocks.contains(dn, block);
+  }
+
+  private DatacenterFilePolicy fileProfile(BlockInfo block) throws IOException {
+    BlockCollection owner = getBlockCollection(block);
+    return owner instanceof INodeFile ? ((INodeFile) owner).getDatacenterFilePolicy() : null;
+  }
+
+  private BlockPlacementPolicy policyForBlock(BlockInfo block, DatacenterFilePolicy profile)
+      throws IOException {
+    if (block.isStriped()) {
+      throw new IOException("Recorded datacenter profile on an unsupported EC block");
+    }
+    profile.validateReplication(block.getReplication());
+    return placementPolicies.getPolicy(block.getBlockType()).forFilePolicy(profile);
+  }
+
+  private BlockPlacementStatus unsupportedProfileStatus(String reason) {
+    return new BlockPlacementStatus() {
+      public boolean isPlacementPolicySatisfied() { return false; }
+      public String getErrorDescription() { return reason; }
+      public int getAdditionalReplicasRequired() { return 0; }
+    };
   }
 
   boolean isNeededReconstructionForMaintenance(BlockInfo storedBlock,
@@ -5269,6 +5837,7 @@ public class BlockManager implements BlockStatsMXBean {
   }
 
   public void removeBlockFromMap(BlockInfo block) {
+    datacenterRecoveryReplicas.remove(block);
     for(DatanodeStorageInfo info : blocksMap.getStorages(block)) {
       excessRedundancyMap.remove(info.getDatanodeDescriptor(), block);
     }
@@ -5472,6 +6041,7 @@ public class BlockManager implements BlockStatsMXBean {
    * this NameNode.
    */
   public void clearQueues() {
+    asyncReplicaAbsences.clear();
     neededReconstruction.clear();
     pendingReconstruction.clear();
     excessRedundancyMap.clear();

@@ -51,6 +51,17 @@ import org.apache.hadoop.ha.HAServiceProtocol;
 import org.apache.hadoop.ha.proto.HAServiceProtocolProtos.HAServiceStateProto;
 import org.apache.hadoop.hdfs.AddBlockFlag;
 import org.apache.hadoop.hdfs.inotify.EventBatchList;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadBoundary;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadSession;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadBlock;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetAutonomousReadBlockRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetAutonomousReadBlockResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.OpenAutonomousReadSessionRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.OpenAutonomousReadSessionResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.CloseAutonomousReadSessionRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.AutonomousReadBoundaryRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.AutonomousReadBoundaryResponseProto;
 import org.apache.hadoop.hdfs.protocol.AddErasureCodingPolicyResponse;
 import org.apache.hadoop.hdfs.protocol.BatchedDirectoryListing;
 import org.apache.hadoop.hdfs.protocol.BlockStoragePolicy;
@@ -159,6 +170,7 @@ import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetSto
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetStoragePoliciesResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetStoragePolicyRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.HAServiceStateRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.HAServiceStateResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.IsFileClosedRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.ListCacheDirectivesRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.ListCacheDirectivesResponseProto;
@@ -273,6 +285,7 @@ import static org.apache.hadoop.ipc.internal.ShadedProtobufHelper.ipc;
 public class ClientNamenodeProtocolTranslatorPB implements
     ProtocolMetaInterface, ClientProtocol, Closeable, ProtocolTranslator {
   final private ClientNamenodeProtocolPB rpcProxy;
+  private volatile boolean standbyReadsEnabled;
 
   protected static final GetServerDefaultsRequestProto VOID_GET_SERVER_DEFAULT_REQUEST =
       GetServerDefaultsRequestProto.newBuilder().build();
@@ -331,11 +344,18 @@ public class ClientNamenodeProtocolTranslatorPB implements
   @Override
   public LocatedBlocks getBlockLocations(String src, long offset, long length)
       throws IOException {
+    return getBlockLocations(src, offset, length, false);
+  }
+
+  @Override
+  public LocatedBlocks getBlockLocations(String src, long offset, long length,
+      boolean acceptConfirmedAsyncPrefix) throws IOException {
     GetBlockLocationsRequestProto req = GetBlockLocationsRequestProto
         .newBuilder()
         .setSrc(src)
         .setOffset(offset)
         .setLength(length)
+        .setAcceptConfirmedAsyncPrefix(acceptConfirmedAsyncPrefix)
         .build();
     GetBlockLocationsResponseProto resp = ipc(() -> rpcProxy.getBlockLocations(null,
         req));
@@ -1632,6 +1652,350 @@ public class ClientNamenodeProtocolTranslatorPB implements
   }
 
   @Override
+  public byte[] getDatacenterAsyncCheckpointAuthority(String src, long fileId, String holder,
+      ExtendedBlock block, boolean sync) throws IOException {
+    var request = ClientNamenodeProtocolProtos.GetDatacenterAsyncCheckpointAuthorityRequestProto
+        .newBuilder().setSrc(src).setFileId(fileId).setHolder(holder)
+        .setBlock(PBHelperClient.convert(block)).setSync(sync).build();
+    var response = ipc(() -> rpcProxy.getDatacenterAsyncCheckpointAuthority(null, request));
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown checkpoint authority response fields");
+    }
+    byte[] encoded = response.getAuthority().toByteArray();
+    org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncCheckpointAuthority
+        .fromBytes(encoded);
+    return encoded;
+  }
+
+  @Override
+  public HdfsFileStatus createDatacenterAsyncFile(String src, FsPermission permission,
+      String holder, short replication, long blockSize) throws IOException {
+    return createDatacenterAsyncFile(src, permission, holder, replication, blockSize,
+        EnumSet.of(CreateFlag.CREATE), true);
+  }
+
+  @Override
+  public HdfsFileStatus createDatacenterAsyncFile(String src, FsPermission permission,
+      String holder, short replication, long blockSize, EnumSet<CreateFlag> flags,
+      boolean createParent) throws IOException {
+    if (flags == null || !flags.contains(CreateFlag.CREATE)
+        || !EnumSet.of(CreateFlag.CREATE, CreateFlag.OVERWRITE).containsAll(flags)) {
+      throw new IOException("Unsupported async create flags");
+    }
+    var request = ClientNamenodeProtocolProtos.CreateDatacenterAsyncFileRequestProto.newBuilder()
+        .setSrc(src).setPermission(PBHelperClient.convert(permission)).setHolder(holder)
+        .setReplication(replication).setBlockSize(blockSize)
+        .setCreateFlag(PBHelperClient.convertCreateFlag(new EnumSetWritable<>(flags,
+            CreateFlag.class))).setCreateParent(createParent);
+    if (permission.getUnmasked() != null) {
+      request.setUnmasked(PBHelperClient.convert(permission.getUnmasked()));
+    }
+    var message = request.build();
+    var response = ipc(() -> rpcProxy.createDatacenterAsyncFile(null, message));
+    if (!response.hasFs() || !response.getUnknownFields().asMap().isEmpty()
+        || !response.getFs().getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Missing or unsupported async file creation response");
+    }
+    return PBHelperClient.convert(response.getFs());
+  }
+
+  @Override
+  public byte[] allocateDatacenterAsyncBlock(String src, long fileId, String holder,
+      ExtendedBlock previous, org.apache.hadoop.util.DataChecksum checksum) throws IOException {
+    if (checksum == null) {
+      throw new IOException("Async allocation requires a checksum specification");
+    }
+    var request = ClientNamenodeProtocolProtos.AllocateDatacenterAsyncBlockRequestProto.newBuilder()
+        .setSrc(src).setFileId(fileId).setHolder(holder)
+        .setChecksum(org.apache.hadoop.thirdparty.protobuf.ByteString
+            .copyFrom(checksum.getHeader()));
+    if (previous != null) {
+      request.setPrevious(PBHelperClient.convert(previous));
+    }
+    var message = request.build();
+    var response = ipc(() -> rpcProxy.allocateDatacenterAsyncBlock(null, message));
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown async allocation response fields");
+    }
+    byte[] encoded = response.getAllocation().toByteArray();
+    org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAllocation.fromBytes(encoded);
+    return encoded;
+  }
+
+  @Override
+  public void commitDatacenterAsyncPrefix(String src, long fileId, String holder,
+      ExtendedBlock prefix, String boundary, boolean sync, List<byte[]> receipts)
+      throws IOException {
+    commitDatacenterAsyncCheckpoint(newDatacenterAsyncCheckpoint(src, fileId, holder, prefix,
+        boundary, sync, receipts), false);
+  }
+
+  @Override
+  public void commitDatacenterAsyncSeal(String src, long fileId, String holder,
+      ExtendedBlock block, String boundary, boolean sync, List<byte[]> receipts)
+      throws IOException {
+    commitDatacenterAsyncCheckpoint(newDatacenterAsyncCheckpoint(src, fileId, holder, block,
+        boundary, sync, receipts), true);
+  }
+
+  private ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixRequestProto
+      newDatacenterAsyncCheckpoint(String src, long fileId, String holder, ExtendedBlock prefix,
+      String boundary, boolean sync, List<byte[]> receipts) throws IOException {
+    if (receipts == null || receipts.isEmpty() || receipts.size() > 256) {
+      throw new IOException("Missing or oversized checkpoint receipt set");
+    }
+    var request = ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixRequestProto.newBuilder()
+        .setSrc(src).setFileId(fileId).setHolder(holder).setPrefix(PBHelperClient.convert(prefix))
+        .setBoundary(boundary).setSync(sync);
+    addDatacenterAsyncReceipts(receipts, request::addReceipts);
+    return request.build();
+  }
+
+  private void addDatacenterAsyncReceipts(List<byte[]> receipts,
+      java.util.function.Consumer<org.apache.hadoop.thirdparty.protobuf.ByteString> add)
+      throws IOException {
+    for (byte[] receipt : receipts) {
+      if (receipt == null || receipt.length == 0 || receipt.length
+          > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof.MAX_BYTES) {
+        throw new IOException("Missing or oversized checkpoint receipt");
+      }
+      add.accept(org.apache.hadoop.thirdparty.protobuf.ByteString.copyFrom(receipt));
+    }
+  }
+
+  @Override
+  public void freezeDatacenterAsyncWriterPipeline(String src, long fileId, String holder,
+      ExtendedBlock block, String operation) throws IOException {
+    var request = writerRecoverySource(src, fileId, holder, block, operation);
+    var response = ipc(() -> rpcProxy.freezeDatacenterAsyncWriterPipeline(null, request));
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown writer pipeline freeze response fields");
+    }
+  }
+
+  private ClientNamenodeProtocolProtos.FreezeDatacenterAsyncWriterPipelineRequestProto
+      writerRecoverySource(String src, long fileId, String holder, ExtendedBlock block,
+      String operation) {
+    return ClientNamenodeProtocolProtos.FreezeDatacenterAsyncWriterPipelineRequestProto
+        .newBuilder().setSrc(src).setFileId(fileId).setHolder(holder)
+        .setBlock(PBHelperClient.convert(block)).setOperation(operation).build();
+  }
+
+  @Override
+  public void prepareDatacenterAsyncWriterSuccessor(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    var request = writerSuccessorRequest(src, fileId, holder, block, operation, attempt);
+    var response = ipc(() -> rpcProxy.prepareDatacenterAsyncWriterSuccessor(null, request));
+    requireWriterPreparationResponse(response);
+  }
+
+  @Override
+  public void prepareDatacenterAsyncWriterTarget(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    var request = writerSuccessorRequest(src, fileId, holder, block, operation, attempt);
+    var response = ipc(() -> rpcProxy.prepareDatacenterAsyncWriterTarget(null, request));
+    requireWriterPreparationResponse(response);
+  }
+
+  @Override
+  public byte[] publishDatacenterAsyncWriter(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    var request = writerSuccessorRequest(src, fileId, holder, block, operation, attempt);
+    var response = ipc(() -> rpcProxy.publishDatacenterAsyncWriter(null, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getResumeHeader().isEmpty()
+        || response.getResumeHeader().size() > org.apache.hadoop.hdfs.protocol.datatransfer
+            .DatacenterAsyncWriteRequest.MAX_HEADER_BYTES + 5) {
+      throw new IOException("Invalid async writer resume header response");
+    }
+    return response.getResumeHeader().toByteArray();
+  }
+
+  @Override
+  public void migrateDatacenterAsyncWriter(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    var request = writerSuccessorRequest(src, fileId, holder, block, operation, attempt);
+    var response = ipc(() -> rpcProxy.migrateDatacenterAsyncWriter(null, request));
+    requireWriterPreparationResponse(response);
+  }
+
+  @Override
+  public void adoptDatacenterAsyncWriterTarget(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    var request = writerSuccessorRequest(src, fileId, holder, block, operation, attempt);
+    var response = ipc(() -> rpcProxy.adoptDatacenterAsyncWriterTarget(null, request));
+    requireWriterPreparationResponse(response);
+  }
+
+  private ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto
+      writerSuccessorRequest(String src, long fileId, String holder, ExtendedBlock block,
+      String operation, String attempt) {
+    return ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto
+        .newBuilder().setSource(writerRecoverySource(src, fileId, holder, block, operation))
+        .setAttempt(attempt).build();
+  }
+
+  private void requireWriterPreparationResponse(
+      ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto response)
+      throws IOException {
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown writer preparation response fields");
+    }
+  }
+
+  @Override
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  public void beginDatacenterAsyncWriterRecovery(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, long acknowledged, long sent) throws IOException {
+    var request = ClientNamenodeProtocolProtos.BeginDatacenterAsyncWriterRecoveryRequestProto
+        .newBuilder().setSrc(src).setFileId(fileId).setHolder(holder)
+        .setBlock(PBHelperClient.convert(block)).setOperation(operation)
+        .setAcknowledged(acknowledged).setSent(sent).build();
+    var response = ipc(() -> rpcProxy.beginDatacenterAsyncWriterRecovery(null, request));
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown writer recovery response fields");
+    }
+  }
+
+  @Override
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  public void commitDatacenterAsyncWriterSuccessorSeal(String src, long fileId, String holder,
+      ExtendedBlock origin, ExtendedBlock block, String boundary, List<byte[]> receipts)
+      throws IOException {
+    if (receipts == null || receipts.size() > 256) {
+      throw new IOException("Missing or oversized recovered writer receipt set");
+    }
+    var request = ClientNamenodeProtocolProtos
+        .CommitDatacenterAsyncWriterSuccessorSealRequestProto.newBuilder()
+        .setSrc(src).setFileId(fileId).setHolder(holder).setOrigin(PBHelperClient.convert(origin))
+        .setBlock(PBHelperClient.convert(block)).setBoundary(boundary);
+    addDatacenterAsyncReceipts(receipts, request::addReceipts);
+    var message = request.build();
+    var response = ipc(() -> rpcProxy.commitDatacenterAsyncWriterSuccessorSeal(null, message));
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown recovered writer seal response fields");
+    }
+  }
+
+  private void commitDatacenterAsyncCheckpoint(
+      ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixRequestProto message,
+      boolean finalized) throws IOException {
+    var response = finalized ? ipc(() -> rpcProxy.commitDatacenterAsyncSeal(null, message))
+        : ipc(() -> rpcProxy.commitDatacenterAsyncPrefix(null, message));
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown checkpoint commit response fields");
+    }
+  }
+
+  @Override
+  public boolean completeDatacenterAsyncFile(String src, long fileId, String holder,
+      ExtendedBlock last) throws IOException {
+    var request = CompleteRequestProto.newBuilder().setSrc(src).setFileId(fileId)
+        .setClientName(holder);
+    if (last != null) {
+      request.setLast(PBHelperClient.convert(last));
+    }
+    var message = request.build();
+    var response = ipc(() -> rpcProxy.completeDatacenterAsyncFile(null, message));
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown async close response fields");
+    }
+    return response.getResult();
+  }
+
+  @Override
+  public AutonomousReadBoundary getAutonomousReadBoundary(String receiverId,
+      long minimumTxId) throws IOException {
+    if (receiverId == null || receiverId.isEmpty() || receiverId.length() > 128
+        || minimumTxId < 0) {
+      throw new IOException("Invalid autonomous boundary request");
+    }
+    AutonomousReadBoundaryRequestProto request = AutonomousReadBoundaryRequestProto.newBuilder()
+        .setReceiverId(receiverId).setMinimumTxId(minimumTxId).build();
+    AutonomousReadBoundaryResponseProto response =
+        ipc(() -> rpcProxy.getAutonomousReadBoundary(null, request));
+    if (!receiverId.equals(response.getReceiverId())) {
+      throw new IOException("Autonomous boundary response correlation mismatch");
+    }
+    try {
+      return new AutonomousReadBoundary(response.getBlockPoolId(), response.getReceiverId(),
+          response.getWriterEpoch(), response.getSyncedTxId(),
+          response.hasStaticSecurityDigest() ? response.getStaticSecurityDigest() : null);
+    } catch (IllegalArgumentException invalidResponse) {
+      throw new IOException("Invalid autonomous boundary response", invalidResponse);
+    }
+  }
+
+  @Override
+  public AutonomousReadSession openAutonomousReadSession(boolean optedIn,
+      boolean allowStaleAuthorization, long minimumTxId, long epochFloor,
+      long lifetimeMs, long maxProofAgeMs) throws IOException {
+    if (minimumTxId < 0 || epochFloor < 0 || lifetimeMs <= 0 || maxProofAgeMs <= 0) {
+      throw new IOException("Invalid autonomous session request bounds");
+    }
+    OpenAutonomousReadSessionRequestProto request =
+        OpenAutonomousReadSessionRequestProto.newBuilder()
+        .setOptedIn(optedIn).setAllowStaleAuthorization(allowStaleAuthorization)
+        .setMinimumTxId(minimumTxId).setEpochFloor(epochFloor).setLifetimeMs(lifetimeMs)
+        .setMaxProofAgeMs(maxProofAgeMs).build();
+    OpenAutonomousReadSessionResponseProto response =
+        ipc(() -> rpcProxy.openAutonomousReadSession(null, request));
+    if (!response.getDegraded() || response.getConfirmedTxId() < minimumTxId
+        || response.getWriterEpoch() < epochFloor) {
+      throw new IOException("Invalid autonomous session response scope");
+    }
+    try {
+      return new AutonomousReadSession(response.getBlockPoolId(), response.getServerBootId(),
+          response.getHandle(), response.getConfirmedTxId(), response.getWriterEpoch(),
+          response.getRemainingMs());
+    } catch (IllegalArgumentException invalid) {
+      throw new IOException("Invalid autonomous session response", invalid);
+    }
+  }
+
+  @Override
+  public AutonomousReadBlock getAutonomousReadBlock(String pool, String boot, String handle,
+      String src, long offset, long minimum, String datacenter) throws IOException {
+    if (pool == null || boot == null || handle == null || src == null || datacenter == null
+        || offset < 0 || offset == Long.MAX_VALUE || minimum < 0) {
+      throw new IOException("Invalid autonomous block request");
+    }
+    GetAutonomousReadBlockRequestProto request = GetAutonomousReadBlockRequestProto.newBuilder()
+        .setBlockPoolId(pool).setServerBootId(boot).setHandle(handle).setSrc(src).setOffset(offset)
+        .setMinimumTxId(minimum).setDatacenter(datacenter).build();
+    GetAutonomousReadBlockResponseProto response =
+        ipc(() -> rpcProxy.getAutonomousReadBlock(null, request));
+    OpenAutonomousReadSessionResponseProto wireScope = response.getSession();
+    if (!wireScope.getDegraded() || !pool.equals(wireScope.getBlockPoolId())
+        || !boot.equals(wireScope.getServerBootId()) || !handle.equals(wireScope.getHandle())
+        || wireScope.getConfirmedTxId() < minimum || response.getOffset() != offset
+        || !datacenter.equals(response.getDatacenter())) {
+      throw new IOException("Autonomous block response changed its scope/request");
+    }
+    try {
+      AutonomousReadSession scope = new AutonomousReadSession(pool, boot, handle,
+          wireScope.getConfirmedTxId(), wireScope.getWriterEpoch(), wireScope.getRemainingMs());
+      return new AutonomousReadBlock(scope, response.getFileId(), response.getFileLength(), offset,
+          datacenter, response.hasBlock()
+              ? PBHelperClient.convertLocatedBlockProto(response.getBlock()) : null);
+    } catch (IllegalArgumentException invalid) {
+      throw new IOException("Invalid autonomous block response", invalid);
+    }
+  }
+
+  @Override
+  public void closeAutonomousReadSession(String pool, String boot, String handle)
+      throws IOException {
+    if (pool == null || boot == null || handle == null || pool.length() > 256
+        || boot.length() != 36 || handle.length() != 36) {
+      throw new IOException("Invalid autonomous session close scope");
+    }
+    CloseAutonomousReadSessionRequestProto request =
+        CloseAutonomousReadSessionRequestProto.newBuilder()
+        .setBlockPoolId(pool).setServerBootId(boot).setHandle(handle).build();
+    ipc(() -> rpcProxy.closeAutonomousReadSession(null, request));
+  }
+
+  @Override
   public void msync() throws IOException {
     MsyncRequestProto.Builder req = MsyncRequestProto.newBuilder();
     ipc(() -> rpcProxy.msync(null, req.build()));
@@ -1653,12 +2017,18 @@ public class ClientNamenodeProtocolTranslatorPB implements
   }
 
   @Override
+  public boolean isStandbyReadEnabled() {
+    return standbyReadsEnabled;
+  }
+
+  @Override
   public HAServiceProtocol.HAServiceState getHAServiceState()
       throws IOException {
     HAServiceStateRequestProto req =
         HAServiceStateRequestProto.newBuilder().build();
-    HAServiceStateProto res =
-        ipc(() -> rpcProxy.getHAServiceState(null, req)).getState();
+    HAServiceStateResponseProto response = ipc(() -> rpcProxy.getHAServiceState(null, req));
+    standbyReadsEnabled = response.getStandbyReadsEnabled();
+    HAServiceStateProto res = response.getState();
     switch(res) {
     case ACTIVE:
       return HAServiceProtocol.HAServiceState.ACTIVE;

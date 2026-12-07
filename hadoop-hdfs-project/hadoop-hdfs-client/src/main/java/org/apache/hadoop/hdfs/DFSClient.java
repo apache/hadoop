@@ -28,6 +28,7 @@ import static org.apache.hadoop.hdfs.client.HdfsClientConfigKeys.DFS_CLIENT_SERV
 import static org.apache.hadoop.hdfs.client.HdfsClientConfigKeys.DFS_CLIENT_TEST_DROP_NAMENODE_RESPONSE_NUM_DEFAULT;
 import static org.apache.hadoop.hdfs.client.HdfsClientConfigKeys.DFS_CLIENT_TEST_DROP_NAMENODE_RESPONSE_NUM_KEY;
 
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -98,6 +99,8 @@ import org.apache.hadoop.fs.permission.FsCreateModes;
 import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.ha.HAServiceProtocol;
 import org.apache.hadoop.hdfs.NameNodeProxiesClient.ProxyAndInfo;
+import org.apache.hadoop.hdfs.client.AutonomousReadRouter;
+import org.apache.hadoop.hdfs.client.AutonomousReadSessionClient;
 import org.apache.hadoop.hdfs.client.HdfsClientConfigKeys;
 import org.apache.hadoop.hdfs.client.HdfsDataInputStream;
 import org.apache.hadoop.hdfs.client.HdfsDataOutputStream;
@@ -167,12 +170,14 @@ import org.apache.hadoop.hdfs.security.token.block.DataEncryptionKey;
 import org.apache.hadoop.hdfs.security.token.delegation.DelegationTokenIdentifier;
 import org.apache.hadoop.hdfs.server.datanode.CachingStrategy;
 import org.apache.hadoop.hdfs.server.namenode.SafeModeException;
+import org.apache.hadoop.hdfs.server.namenode.ha.ObserverReadProxyProvider;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeStorageReport;
 import org.apache.hadoop.hdfs.util.IOUtilsClient;
 import org.apache.hadoop.io.EnumSetWritable;
 import org.apache.hadoop.io.IOUtils;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.retry.LossyRetryInvocationHandler;
+import org.apache.hadoop.io.retry.RetryInvocationHandler;
 import org.apache.hadoop.ipc.RPC;
 import org.apache.hadoop.ipc.RemoteException;
 import org.apache.hadoop.ipc.RetriableException;
@@ -215,6 +220,8 @@ import org.apache.hadoop.thirdparty.com.google.common.net.InetAddresses;
 public class DFSClient implements java.io.Closeable, RemotePeerFactory,
     DataEncryptionKeyFactory, KeyProviderTokenIssuer {
   public static final Logger LOG = LoggerFactory.getLogger(DFSClient.class);
+
+  private AutonomousReadRouter autonomousReadRouter;
 
   private final Configuration conf;
   private final Tracer tracer;
@@ -684,8 +691,15 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
         clientContext.unreference();
       }
 
-      // close connections to the namenode
-      closeConnectionToNamenode();
+      // Close autonomous streams/cookies/owned physical proxies before the main proxy.
+      try {
+        if (autonomousReadRouter != null) {
+          autonomousReadRouter.close();
+        }
+      } finally {
+        // close connections to the namenode
+        closeConnectionToNamenode();
+      }
     }
   }
 
@@ -710,6 +724,44 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
     } catch (IOException ie) {
       LOG.warn("Problem getting block size", ie);
       throw ie;
+    }
+  }
+
+  /**
+   * Internal transport for an explicit async checkpoint. Packet ACK and NN commit
+   * remain separate prerequisites; this method alone is not hflush/hsync success.
+   */
+  @InterfaceAudience.Private
+  public byte[] checkpointDatacenterAsyncPrefix(DatanodeInfo node,
+      org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncPrefixRequest request)
+      throws IOException {
+    checkOpen();
+    if (node == null || request == null || !node.getDatanodeUuid().equals(request.getReceiver())) {
+      throw new IOException("Checkpoint target does not match its intended DataNode");
+    }
+    long remaining = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+        .fromBytes(request.getGrant()).getExpiresAt() - Time.now();
+    if (remaining <= 0) {
+      throw new IOException("Checkpoint authority expired before connection");
+    }
+    int budget = (int) Math.min(30000, remaining);
+    int configured = getConf().getSocketTimeout();
+    int connectTimeout = configured > 0 ? Math.min(configured, budget) : budget;
+    try (Socket socket = socketFactory.createSocket()) {
+      NetUtils.connect(socket, NetUtils.createSocketAddr(node.getXferAddr(
+          getConf().isConnectToDnViaHostname())), getRandomLocalInterfaceAddr(), connectTimeout);
+      socket.setSoTimeout(budget);
+      socket.setTcpNoDelay(getConf().getDataTransferTcpNoDelay());
+      try (IOStreamPair secured = saslClient.socketSend(socket,
+          NetUtils.getOutputStream(socket, budget), NetUtils.getInputStream(socket, budget),
+          this, request.getToken(), node)) {
+        new org.apache.hadoop.hdfs.protocol.datatransfer.Sender(
+            new DataOutputStream(secured.out)).checkpointDatacenterAsyncPrefix(request);
+        byte[] receipt = org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncPrefixRequest
+            .readReceipt(new DataInputStream(secured.in));
+        checkOpen();
+        return receipt; // NN independently authenticates receipt and commits its prefix graph.
+      }
     }
   }
 
@@ -917,7 +969,8 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
   public LocatedBlocks getLocatedBlocks(String src, long start, long length)
       throws IOException {
     try (TraceScope ignored = newPathTraceScope("getBlockLocations", src)) {
-      return callGetBlockLocations(namenode, src, start, length);
+      return callGetBlockLocations(namenode, src, start, length, getConfiguration().getBoolean(
+          "dfs.client.datacenter.async.prefix.read.routing.enabled", false));
     }
   }
 
@@ -927,8 +980,14 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
   static LocatedBlocks callGetBlockLocations(ClientProtocol namenode,
       String src, long start, long length)
       throws IOException {
+    return callGetBlockLocations(namenode, src, start, length, false);
+  }
+
+  private static LocatedBlocks callGetBlockLocations(ClientProtocol namenode, String src,
+      long start, long length, boolean acceptConfirmedAsyncPrefix) throws IOException {
     try {
-      return namenode.getBlockLocations(src, start, length);
+      return acceptConfirmedAsyncPrefix ? namenode.getBlockLocations(src, start, length, true)
+          : namenode.getBlockLocations(src, start, length);
     } catch(RemoteException re) {
       throw re.unwrapRemoteException(AccessControlException.class,
           FileNotFoundException.class,
@@ -944,6 +1003,9 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
    */
   boolean recoverLease(String src) throws IOException {
     checkOpen();
+    if (conf.getBoolean(DatacenterAsyncWriteSession.CLIENT_ENABLED, false)) {
+      throw new IOException("Async lease recovery is not supported");
+    }
 
     try (TraceScope ignored = newPathTraceScope("recoverLease", src)) {
       return namenode.recoverLease(src, clientName);
@@ -1071,6 +1133,10 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
   public DFSInputStream open(String src, int buffersize, boolean verifyChecksum)
       throws IOException {
     checkOpen();
+    if (conf.getBoolean(AutonomousReadSessionClient.ENABLED_KEY,
+        false)) {
+      return openWithAutonomousRouting(src, verifyChecksum);
+    }
     //    Get block info from namenode
     try (TraceScope ignored = newPathTraceScope("newDFSInputStream", src)) {
       LocatedBlocks locatedBlocks = getLocatedBlocks(src, 0);
@@ -1090,6 +1156,12 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
    */
   public DFSInputStream open(String src, int buffersize, boolean verifyChecksum,
       LocatedBlocks locatedBlocks) throws IOException {
+    if (conf.getBoolean(AutonomousReadSessionClient.ENABLED_KEY,
+        false)) {
+      checkOpen();
+      // Prefetched locations do not attest the current autonomous session/cut.
+      return openWithAutonomousRouting(src, verifyChecksum);
+    }
     Preconditions.checkArgument(locatedBlocks != null,
         "null locatedBlocks");
     checkOpen();
@@ -1114,12 +1186,64 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
   public DFSInputStream open(HdfsPathHandle fd, int buffersize,
       boolean verifyChecksum) throws IOException {
     checkOpen();
+    if (conf.getBoolean(AutonomousReadSessionClient.ENABLED_KEY,
+        false)) {
+      throw new IOException("Autonomous PathHandle constraints are not supported");
+    }
     String src = fd.getPath();
     try (TraceScope ignored = newPathTraceScope("newDFSInputStream", src)) {
       HdfsLocatedFileStatus s = getLocatedFileInfo(src, true);
       fd.verify(s); // check invariants in path handle
       LocatedBlocks locatedBlocks = s.getLocatedBlocks();
       return openInternal(locatedBlocks, src, verifyChecksum);
+    }
+  }
+
+  private synchronized AutonomousReadRouter autonomousReadRouter()
+      throws IOException {
+    checkOpen();
+    if (autonomousReadRouter == null) {
+      // Reuse the logical HA client's actual causal history, including ordinary writes.
+      if (!java.lang.reflect.Proxy.isProxyClass(namenode.getClass())) {
+        throw new IOException("Autonomous routing requires an Observer HA causal context");
+      }
+      var handler = java.lang.reflect.Proxy.getInvocationHandler(namenode);
+      if (!(handler instanceof RetryInvocationHandler<?>)) {
+        throw new IOException("Autonomous routing requires an Observer HA causal context");
+      }
+      var provider = ((RetryInvocationHandler<?>) handler)
+          .getProxyProvider();
+      if (!(provider instanceof ObserverReadProxyProvider<?>)) {
+        throw new IOException("Autonomous routing requires an Observer HA causal context");
+      }
+      var context = ((ObserverReadProxyProvider<?>) provider).getAlignmentContext();
+      if (!(context instanceof ClientGSIContext)) {
+        throw new IOException("Unsupported autonomous HA alignment context");
+      }
+      autonomousReadRouter = AutonomousReadRouter.create(
+          conf, namenodeUri, ugi, (ClientGSIContext) context);
+    }
+    return autonomousReadRouter;
+  }
+
+  private DFSInputStream openWithAutonomousRouting(String src, boolean verifyChecksum)
+      throws IOException {
+    if (!verifyChecksum) {
+      throw new IOException("Autonomous open requires checksum verification");
+    }
+    var opened = autonomousReadRouter().open(src, () -> getLocatedBlocks(src, 0));
+    if (opened.getAutonomous() == null) {
+      return openInternal(opened.getStrict(), src, true);
+    }
+    try {
+      return new AutonomousDFSInputStream(this, src, opened.getAutonomous());
+    } catch (IOException | RuntimeException failure) {
+      try {
+        opened.getAutonomous().close();
+      } catch (IOException cleanup) {
+        failure.addSuppressed(cleanup);
+      }
+      throw failure;
     }
   }
 
@@ -1315,6 +1439,13 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
       String ecPolicyName, String storagePolicy)
       throws IOException {
     checkOpen();
+    if (conf.getBoolean(DatacenterAsyncWriteSession.CLIENT_ENABLED, false)) {
+      if (favoredNodes != null || ecPolicyName != null || storagePolicy != null) {
+        throw new IOException("Async create does not support favored nodes, EC or storage policy");
+      }
+      return createDatacenterAsyncFile(src, applyUMask(permission), flag, createParent,
+          replication, blockSize, dfsClientConf.createChecksum(checksumOpt), progress);
+    }
     final FsPermission masked = applyUMask(permission);
     LOG.debug("{}: masked={}", src, masked);
     final DFSOutputStream result = DFSOutputStream.newStreamForCreate(this,
@@ -1323,6 +1454,56 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
         getFavoredNodesStr(favoredNodes), ecPolicyName, storagePolicy);
     beginFileLease(result.getUniqKey(), result);
     return result;
+  }
+
+  /** Restricted prototype; requires explicit client/server and namespace/DN format activation. */
+  @InterfaceAudience.Private
+  public DFSOutputStream createDatacenterAsyncFile(String src, FsPermission permission,
+      short replication, long blockSize, DataChecksum checksum) throws IOException {
+    checkOpen();
+    if (!conf.getBoolean(DatacenterAsyncWriteSession.CLIENT_ENABLED, false)) {
+      throw new IOException("Async creation requires explicit client opt-in");
+    }
+    return createDatacenterAsyncFile(src, applyUMask(permission), EnumSet.of(CreateFlag.CREATE),
+        true, replication, blockSize, checksum, null);
+  }
+
+  // Preserve the native create options without conflating permission/flag semantics.
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  private DFSOutputStream createDatacenterAsyncFile(String src, FsPermission permission,
+      EnumSet<CreateFlag> flags, boolean createParent, short replication, long blockSize,
+      DataChecksum checksum, Progressable progress) throws IOException {
+    if (flags == null || !flags.contains(CreateFlag.CREATE)
+        || !EnumSet.of(CreateFlag.CREATE, CreateFlag.OVERWRITE).containsAll(flags)) {
+      throw new IOException("Async create supports only CREATE and optional OVERWRITE");
+    }
+    if (permission == null || checksum == null || replication <= 0 || blockSize <= 0
+        || checksum.getBytesPerChecksum() <= 0
+        || blockSize % checksum.getBytesPerChecksum() != 0
+        || (checksum.getChecksumType() != DataChecksum.Type.CRC32
+            && checksum.getChecksumType() != DataChecksum.Type.CRC32C)) {
+      throw new IOException("Invalid native async create/checksum parameters");
+    }
+    var status = namenode.createDatacenterAsyncFile(src, permission, clientName,
+        replication, blockSize, flags, createParent);
+    var session = new DatacenterAsyncWriteSession(this, src, status, checksum);
+    var out = DFSOutputStream.newStreamForDatacenterAsync(this, src, status, checksum, session,
+        progress);
+    beginFileLease(out.getUniqKey(), out);
+    return out;
+  }
+
+  /** Internal bridge for a pre-admitted native allocation. */
+  @InterfaceAudience.Private
+  public DFSOutputStream continueDatacenterAsyncFile(String src, HdfsFileStatus status,
+      DataChecksum checksum, LocatedBlock allocation, byte[] intent, byte[] grant)
+      throws IOException {
+    checkOpen();
+    var session = new DatacenterAsyncWriteSession(this, src, status, checksum, allocation,
+        intent, grant);
+    var out = DFSOutputStream.newStreamForDatacenterAsync(this, src, status, checksum, session);
+    beginFileLease(out.getUniqKey(), out);
+    return out;
   }
 
   private String[] getFavoredNodesStr(InetSocketAddress[] favoredNodes) {
@@ -1368,6 +1549,10 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
       long blockSize, Progressable progress, int buffersize,
       ChecksumOpt checksumOpt) throws IOException {
     checkOpen();
+    if (conf.getBoolean(DatacenterAsyncWriteSession.CLIENT_ENABLED, false)) {
+      return createDatacenterAsyncFile(src, absPermission, flag, createParent,
+          replication, blockSize, dfsClientConf.createChecksum(checksumOpt), progress);
+    }
     CreateFlag.validate(flag);
     DFSOutputStream result = primitiveAppend(src, flag, progress);
     if (result == null) {
@@ -1519,6 +1704,9 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
       EnumSet<CreateFlag> flag, String[] favoredNodes, Progressable progress)
       throws IOException {
     checkOpen();
+    if (conf.getBoolean(DatacenterAsyncWriteSession.CLIENT_ENABLED, false)) {
+      throw new IOException("Async append is not supported");
+    }
     final DFSOutputStream result = callAppend(src, flag, progress,
         favoredNodes);
     beginFileLease(result.getUniqKey(), result);

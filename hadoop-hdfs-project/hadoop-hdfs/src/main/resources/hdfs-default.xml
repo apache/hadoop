@@ -6782,4 +6782,797 @@
       The host address that the NFS and mountd server will bind to.
     </description>
   </property>
+
+<property>
+  <name>dfs.block.placement.datacenter.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental geographic placement for replicated blocks. Requires selecting
+    org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyDatacenter
+    with dfs.block.replicator.classname. Optional nameservice suffix overrides
+    global settings. This changes placement only, not ACK or pipeline recovery.
+    Configure a primary datacenter, explicit rack map and required remote sites.
+    Initial block allocation requires the full geographic profile and RF;
+    unavailable required sites cause an error rather than a successful partial
+    initial pipeline. This is not asynchronous remote replication.
+  </description>
+</property>
+<property>
+  <name>dfs.block.placement.datacenter.record.file.profile.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental create-time descriptor recording for BlockPlacementPolicyDatacenter.
+    Requires the datacenter policy class, geographic placement enabled, XAttr
+    support and sufficient XAttr size. Optional nameservice suffix overrides the
+    global flag. Records only a versioned SYNCHRONOUS profile in an internal
+    SYSTEM XAttr, included in the same create AddOp and standard fsimage.
+    Requires the DATACENTER_FILE_POLICY NameNode layout feature. Creation is
+    rejected while rolling upgrade retains an older effective layout, before
+    overwrite or ancestor creation. After finalization an older open edit
+    segment is rolled before the first profile is recorded. Disabling this
+    flag does not revert namespace layout or make old NameNode binaries safe.
+    Core allocation, reconstruction and excess deletion apply the saved logical
+    requirements using current physical topology. Legacy balancer block
+    enumeration excludes recorded files pending profile-aware movement support.
+    Disabling recording affects new files only; existing profiles still require
+    a compatible enabled placement engine for mutation. This does not change
+    ACK semantics, authorize async writes or advertise an async capability.
+  </description>
+</property>
+
+<property>
+  <name>dfs.balancer.datacenter.profile.movement.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental balancer-side opt-in to source-bound same-datacenter movement
+    constraints in getBlocks. Requires explicit support confirmation from the
+    NameNode; an older server cannot silently downgrade an aware request.
+    The enabled compatible geographic engine offers healthy recorded blocks
+    with destination racks in the source DC. Native rack/storage checks remain.
+    False retains legacy enumeration, which excludes recorded files. This does
+    not enable inter-DC balancing or activate the separate mover/SPS options.
+    Their marked-block paths require separate opt-in and identity-based lookup.
+  </description>
+</property>
+
+<property>
+  <name>dfs.mover.datacenter.profile.movement.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental mover-side opt-in for recorded replicated-block profiles.
+    Marked blocks require an active NameNode identity-based constraint lookup;
+    changed locations or unsupported servers fail rather than silently downgrade.
+    Only same-datacenter targets with native rack/storage checks are supported.
+    False refuses marked transfers; ordinary unrecorded files retain their path.
+    This option does not enable profile recording, async ACKs or old-worker guards.
+  </description>
+</property>
+
+<property>
+  <name>dfs.storage.policy.satisfier.datacenter.profile.movement.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental external SPS opt-in for recorded replicated-block profiles.
+    Requires marked-block constraint lookup from the active NameNode. Targets
+    remain in the source DC with native rack checks; one cross-DN move per block
+    is planned per analysis pass. Missing opt-in/constraints retain delayed retry
+    instead of reporting successful migration. Unrecorded files keep native behavior.
+    This is not mixed-version protection or asynchronous remote replication.
+  </description>
+</property>
+
+<property>
+  <name>dfs.block.placement.datacenter.local.minimum</name>
+  <value>1</value>
+  <description>
+    Minimum distinct DataNodes in the configured primary DC for the opt-in
+    datacenter block placement profile. Does not imply distinct local racks.
+    Required RF must cover this minimum plus one replica in each required remote
+    DC. RF is never increased automatically. Optional nameservice override.
+  </description>
+</property>
+<property>
+  <name>dfs.block.placement.datacenter.remote.datacenters</name>
+  <value></value>
+  <description>
+    Comma-separated required remote datacenter labels for geographic placement.
+    At least one remote is required when enabled. Do not repeat the primary DC
+    or duplicate labels. Optional nameservice suffix overrides the global value.
+  </description>
+</property>
+<property>
+  <name>dfs.block.placement.datacenter.rack-map</name>
+  <value></value>
+  <description>
+    Explicit comma-separated /rack=datacenter mappings, for example
+    /rack1=dc1,/rack2=dc1,/rack3=dc2. Every required site needs a mapped rack;
+    unmapped racks cannot satisfy the geographic profile. Rack names are not
+    automatically interpreted as datacenters. Optional nameservice override.
+  </description>
+</property>
+<property>
+  <name>dfs.ha.primary.datacenter</name>
+  <value></value>
+  <description>
+    Explicit operator-configured primary datacenter label, with an optional
+    nameservice suffix. Used by the separate opt-in primary election preference
+    and datacenter block placement policies. It does not prove quorum placement
+    or grant write authority. Required when either corresponding policy is enabled.
+  </description>
+</property>
+
+<property>
+  <name>dfs.ha.primary.datacenter.preference.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental advisory preference for automatic promotion in the configured
+    primary datacenter. Optional nameservice suffix overrides the global value.
+    Requires dfs.ha.primary.datacenter and complete dfs.namenode.datacenter.NS.NN
+    labels on all ZKFCs. It never replaces ZooKeeper election, fencing, journal
+    quorum or DataNode durability. Explicit graceful failover bypasses only this
+    preference. Existing healthy Active nodes are not forced to move.
+  </description>
+</property>
+<property>
+  <name>dfs.ha.primary.datacenter.preference.period</name>
+  <value>5000ms</value>
+  <description>
+    Bounded advisory yield window for candidates outside the primary datacenter.
+    Optional nameservice suffix overrides the global value. When preference is
+    enabled the duration must be between 1 and 60000 ms. The first attempt and
+    an attempt following an observed stable other election owner yield before
+    fencing. Failed retries do not extend the same window indefinitely. Actual
+    takeover time also includes ordinary election retry, fencing and RPC time.
+    This is a preference, not a guarantee of primary-site election or a quorum
+    placement mechanism. It may add failover latency when the primary is absent.
+  </description>
+</property>
+
+<property>
+  <name>dfs.client.failover.observer.locality.enabled</name>
+  <value>false</value>
+  <description>
+    Prefer Observer NameNode endpoints in the client's configured datacenter.
+    Used only by ObserverReadProxyProvider. An optional nameservice suffix
+    overrides this default. When enabled, set
+    dfs.client.failover.observer.locality.datacenter.NAMESERVICE and
+    dfs.namenode.datacenter.NAMESERVICE.NAMENODE_ID on clients.
+    This changes candidate order only, not HA roles or consistency checks.
+    DNS endpoint expansion is not supported with this option.
+  </description>
+</property>
+
+<property>
+  <name>dfs.client.failover.observer.locality.failback.period</name>
+  <value>0ms</value>
+  <description>
+    Optional periodic return to local read candidates in ObserverReadProxyProvider.
+    Zero disables this behavior. A positive duration requires Observer locality.
+    An optional nameservice suffix overrides the global value. While serving
+    reads on a remote replica, the next eligible read after this period restarts
+    the existing selection loop at the local candidate prefix. Failed local
+    attempts retain remote/active fallback and normal alignment and timeout
+    checks. This is request-driven: there is no background probing, forced
+    Active role change or guarantee that local reads are available by this time.
+  </description>
+</property>
+
+<property>
+  <name>dfs.namenode.standby.reads.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental: permit state-aligned reads while retaining the Standby HA role.
+    Requires HA, dfs.namenode.state.context.enabled=true and
+    dfs.ha.allow.stale.reads=false. Clients must explicitly opt in through
+    ObserverReadProxyProvider. Does not allow disconnected stale reads.
+  </description>
+</property>
+<property>
+  <name>dfs.namenode.standby.reads.catchup.timeout</name>
+  <value>1000ms</value>
+  <description>
+    Positive maximum queue wait for a coordinated read on a read-enabled
+    Standby to reach the client's state ID. On expiry the server returns
+    RetriableException so the client can try another replica or the active.
+    Does not impose a timeout on active or ordinary Observer operation.
+  </description>
+</property>
+<property>
+  <name>dfs.client.failover.standby.reads.timeout</name>
+  <value>0ms</value>
+  <description>
+    Experimental synchronous logical read RPC deadline for ObserverReadProxyProvider
+    with standby reads enabled. Zero disables it; a positive duration includes
+    active msync, HA probes and all retry/fallback attempts for one ClientProtocol
+    ReadOnly invocation (excluding explicit msync). A nameservice suffix overrides
+    the global value. Writes and DataNode byte reads are not covered. The prototype
+    uses at most 64 shared deadline workers and fails fast when that capacity is
+    exhausted. Shared connection setup or server work can outlive a timed-out caller;
+    cancellation removes its pending RPC without closing another caller's connection.
+    Async IPC mode is unsupported when this deadline is enabled.
+  </description>
+</property>
+
+<property>
+  <name>dfs.client.failover.standby.reads.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental: allow ObserverReadProxyProvider to try Standby endpoints
+    for reads. An optional nameservice suffix overrides this default.
+    The server must also enable standby reads. Standard role reporting,
+    write routing to active, msync and state alignment are retained.
+  </description>
+</property>
+<property>
+  <name>dfs.datanode.datacenter.movement.guard.enabled</name>
+  <value>false</value>
+  <description>
+    Explicit DataNode opt-in: authorize every REPLACE_BLOCK with the active
+    NameNode before moving data. Missing authorization fails closed, including
+    ordinary files and other block pools served by this DataNode. All live
+    DataNodes must enable this before the first recorded datacenter file.
+    Activation persists a namespace requirement; disabling file recording does
+    not permit unguarded DataNodes to rejoin. Requires upgraded NameNodes for
+    every block pool using guarded movement. Restart the DataNode after changes.
+  </description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.movement.guard.timeout.ms</name>
+  <value>5000</value>
+  <description>
+    Positive per-authorization deadline in milliseconds when DataNode movement
+    guard is enabled, including waiting for connection setup and RPC retries.
+    Timeout rejects REPLACE_BLOCK before copying or a local storage move.
+    A late NameNode response cannot start the rejected transfer. This does not
+    set a byte-transfer deadline, cancel a NameNode handler or close a pooled
+    heartbeat connection. Shared transport setup can outlive the caller under
+    native transport policies; deadline workers have a bounded shared capacity.
+    Configure before DataNode restart. Ignored while the guard is disabled.
+  </description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.enabled</name>
+  <value>false</value>
+  <description>Experimental autonomous-read server permission. Enables boundary preparation;
+    disconnected reads additionally require session, static-security, isolation,
+    client and DataNode opt-ins. Strict clients retain normal consistency semantics.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.static.security.enabled</name>
+  <value>false</value>
+  <description>Experimental active attestation of explicit static groups and native
+    permission configuration. Requires autonomous reads permission and Kerberos.
+    Does not support an external inode authorization provider or service-level ACL
+    attestation. Does not enable public autonomous sessions or disconnected data reads.
+  </description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.sessions.enabled</name>
+  <value>false</value>
+  <description>Experimental physical-NameNode degraded sessions and session-bound one-block grants.
+    Requires explicit autonomous/static-security/monitor/isolation permissions and
+    direct Kerberos with protected RPC and native static authorization. External
+    inode providers and service ACL attestation are unsupported. Native retry cache
+    is required. The initial file profile supports closed, complete, replicated,
+    unencrypted regular files; snapshots, raw paths, EC and open files are refused.
+    DataNode and client opt-ins are separately required for data reads.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.sessions.maximum</name>
+  <value>1024</value>
+  <description>Maximum live ephemeral sessions per NameNode. Expired and revoked entries are purged lazily; no session is persisted.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.sessions.per.principal</name>
+  <value>64</value>
+  <description>Maximum live sessions per full Kerberos principal; must not exceed the NameNode maximum.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.sessions.lifetime.ms</name>
+  <value>30000</value>
+  <description>Maximum session lifetime from open, additionally bounded by original proof/authentication/authorization deadlines. Repeated calls do not renew an existing session.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.sessions.max.proof.age.ms</name>
+  <value>30000</value>
+  <description>Maximum ORIGINAL proof and native authorization age. Local binding/open/retry cannot refresh this timestamp. Also capped by node monitor evidence lifetime.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.sessions.clock.skew.ms</name>
+  <value>5000</value>
+  <description>Nonnegative clock-skew margin subtracted from KDC ticket expiry and from
+    the remaining original session/proof/authorization budget for DataNode permits.
+    Clock rollback fails closed. Operators must bound inter-node clock skew; a
+    permit cannot be issued when the remaining budget is no greater than this margin.</description>
+</property>
+
+<property>
+  <name>dfs.client.autonomous.reads.enabled</name>
+  <value>false</value>
+  <description>Explicit opt-in for the experimental AutonomousReadSessionClient API.
+    Both this option and allow.stale.authorization are required. This does not
+    reroute ordinary FileSystem reads or turn an RPC timeout into stale fallback.
+    Explicit physical-peer sessions provide file streams using protected native
+    SASL and exact-version DataNode operations under the original finite TTL.</description>
+</property>
+
+<property>
+  <name>dfs.client.autonomous.reads.allow.stale.authorization</name>
+  <value>false</value>
+  <description>Explicit client acceptance of finitely bounded stale native authorization. Original proof TTL is never renewed by opens/reads. Post-cut revocations may remain unknown; this is not immediate cross-DC revocation.</description>
+</property>
+
+<property>
+  <name>dfs.client.autonomous.reads.max.proof.age.ms</name>
+  <value>30000</value>
+  <description>Maximum original proof/authorization age accepted by a logical autonomous session client; immutable for that client.</description>
+</property>
+
+<property>
+  <name>dfs.client.autonomous.reads.lifetime.ms</name>
+  <value>30000</value>
+  <description>Additional requested session lifetime cap. It cannot extend original proof, group, credential or server deadlines.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.enabled</name>
+  <value>false</value>
+  <description>Start the experimental node-owned control monitor on electable standby. Requires dfs.namenode.autonomous.reads.enabled. Sessions and data-serving
+    permissions are separate opt-ins; this option alone cannot authorize file reads.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.interval.ms</name>
+  <value>1000</value>
+  <description>Positive delay between control rounds and resource reconciliation attempts, in milliseconds.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.rpc-timeout.ms</name>
+  <value>1000</value>
+  <description>Positive per-RPC/connect timeout for owned active and JournalNode probe connections, in milliseconds. No connection retries.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.journal-budget.ms</name>
+  <value>1500</value>
+  <description>Positive JournalNode response collection budget. Pending responses remain UNKNOWN.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.recovery-budget.ms</name>
+  <value>5000</value>
+  <description>Positive completion/catchup budget for aligned strict recovery, in milliseconds. Native RPCs have their separate timeout.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.proof-max-age.ms</name>
+  <value>30000</value>
+  <description>Positive maximum age of node-owned proof measured from original request start; resource recreation never creates fresh evidence.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.health-max-age.ms</name>
+  <value>5000</value>
+  <description>Positive maximum age of a complete control observation, in milliseconds.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.minimum-failed-rounds</name>
+  <value>2</value>
+  <description>At least two complete unavailable active/quorum rounds are required before optional isolation admission.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.minimum-isolation.ms</name>
+  <value>2000</value>
+  <description>Positive minimum interval between the first completed outage observation and isolation admission.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.autonomous.reads.monitor.allow-isolated</name>
+  <value>false</value>
+  <description>Permit the internal controller to admit bounded autonomous mode after all guards. This does not bypass authentication or enable a public data RPC.</description>
+</property>
+
+
+  <property>
+    <name>dfs.namenode.autonomous.reads.tailer.maximum.transactions</name>
+    <value>10000</value>
+    <description>Maximum complete confirmed edit range replayed under one namespace lock. Larger gaps revoke the autonomous view before ordinary catch-up.</description>
+  </property>
+
+  <property>
+    <name>dfs.namenode.autonomous.reads.tailer.maximum.bytes</name>
+    <value>16777216</value>
+    <description>Maximum encoded payload retained for exact-cut edit replay; only used when autonomous sessions are enabled. Native decoder and transient serialization buffers add bounded per-operation overhead.</description>
+  </property>
+
+  <property>
+    <name>dfs.namenode.autonomous.reads.tailer.maximum.operation.bytes</name>
+    <value>1048576</value>
+    <description>Per-operation decode and serialized-size limit for exact-cut prefetch. Must be positive and no greater than maximum.bytes.</description>
+  </property>
+
+  <property>
+    <name>dfs.namenode.autonomous.reads.tailer.preparation.budget.ms</name>
+    <value>5000</value>
+    <description>Cooperative exact-cut preparation budget in milliseconds, checked between native reads. Journal transport timeouts remain independently required; no hard I/O cancellation is implied.</description>
+  </property>
+
+  <property>
+    <name>dfs.datanode.autonomous.reads.enabled</name>
+    <value>false</value>
+    <description>Explicitly allow the READ_BLOCK_AT_CUT operation with verified
+      exclusive block capabilities, finite expiry and exact FINALIZED replica
+      capture. Requires block access tokens. Ordinary reads remain unchanged.
+      The dedicated client uses a fresh protected SASL peer and mandatory checksum
+      verification. A permit is checked at operation start: one admitted block
+      operation may finish after expiry; opening another block requires a live
+      permit. This does not enable NameNode sessions or client opt-ins.</description>
+  </property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.retirement.reclamation.enabled</name>
+  <value>false</value>
+  <description>Opt in to dedicated-NN-authorized deletion of an already quarantined
+    async replica private DATA/META pair. Requires activated protected storage and
+    separate reclamation capability; quarantine/cancellation grants cannot purge.
+    The permanent exclusion marker and local reclamation history remain. This does
+    not enable automatic NN cleanup scheduling or promise immediate df availability.
+  </description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.enabled</name>
+  <value>false</value>
+  <description>Opt in to active NameNode background retirement of excess protected
+    async replicas. Requires datacenter async mode. Uses persisted decisions and
+    physical attestation, quarantine and FINISH; resumes existing explicit abort
+    intents. This does not unlink quarantined files or release local tombstones.
+  </description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.interval.ms</name>
+  <value>1000</value>
+  <description>Delay after each background retirement job attempt, in milliseconds.
+    Valid range is 10 through 60000. One independent serial worker runs per active
+    NameNode. Existing network calls have their own bounded deadlines.
+  </description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.scan.limit</name>
+  <value>32</value>
+  <description>Maximum committed graph records examined when finding a new excess
+    replica candidate per retirement pass. Valid range is 1 through 1024. Fair
+    volatile cursors alternate existing jobs and new candidates; job state remains
+    in the native journal and image. This does not bound total graph size.
+  </description>
+</property>
+
+<property>
+  <name>dfs.datacenter.async.clock-skew.max.ms</name>
+  <value>1000</value>
+  <description>Maximum absolute pairwise clock difference in milliseconds for
+    Multi-DC async grant, receipt and authority proofs. Range 0 through 5000.
+    Receivers shorten proof expiry by this amount; it does not extend validity.
+    Operators must maintain this clock bound. This startup policy does not
+    change ordinary block-token timing or enable async file admission.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.block.release.enabled</name>
+  <value>false</value>
+  <description>Enable active NameNode dispatch of persistent cleanup jobs for exact protected
+    replicas whose last namespace reference has been removed. Requires global async mode and
+    the separate DataNode opt-in. The reclamation worker's scan and retry bounds also apply.
+  </description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.block.release.enabled</name>
+  <value>false</value>
+  <description>Permit cleanup of an exact protected replica with a dedicated live NameNode grant.
+    The receiving storage must be activated and fenced to the current epoch. The local cleanup
+    markers remain after the DATA/META pair is removed.
+  </description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.reclamation.enabled</name>
+  <value>false</value>
+  <description>Permit explicit cleanup dispatch of a committed async retirement after fresh
+  physical survivor checks. Requires the independent DataNode reclamation opt-in. This
+  does not enable automatic scheduling or release the permanent retired-replica exclusion.
+  </description>
+</property>
+
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.reclamation.automatic.enabled</name>
+  <value>false</value>
+  <description>Enable the independent active NameNode reclamation worker. Also requires global async mode, NameNode reclamation dispatch and the independent DataNode opt-in. One job at a time, only committed FINISH records without completion27 are eligible.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.reclamation.interval.ms</name>
+  <value>1000</value>
+  <description>Delay between cleanup passes, 10 to 60000 milliseconds. Each pass scans a bounded number of pending jobs and starts at most one. This is not a disk bandwidth or latency guarantee.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.reclamation.scan.limit</name>
+  <value>32</value>
+  <description>Maximum pending-index entries examined per pass, 1 to 1024. The cursor advances before IO so failed or deferred jobs do not monopolize selection.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.reclamation.retry.ms</name>
+  <value>1000</value>
+  <description>Initial monotonic retry delay after a job failure, 10 to 60000 milliseconds. Doubles up to retry.max.ms.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.reclamation.retry.max.ms</name>
+  <value>60000</value>
+  <description>Maximum per-job retry delay, at least retry.ms and at most 60000 milliseconds.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.reclamation.retry.entries</name>
+  <value>256</value>
+  <description>Maximum volatile per-job backoff entries, 1 to 4096. Eviction loses a scheduling hint only; durable cleanup work remains queued. Hints reset on restart or role transition.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.retirement.reclamation.max.block.bytes</name>
+  <value>0</value>
+  <description>Maximum logical block length admitted by the automatic worker. Zero means no size filter. Larger jobs remain pending and other jobs can proceed. This does not count total checksum IO, allocated space or bytes freed.</description>
+</property>
+
+
+<property>
+  <name>dfs.datanode.datacenter.async.retirement.max.concurrent.rpcs</name>
+  <value>1</value>
+  <description>Shared per-DataNode maximum retirement inspection/status/quarantine/reclamation RPCs, 1 to 64. Excess requests fail immediately for retry. A timed-out RPC retains its slot until server work exits; ordinary HDFS reads are unaffected.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.retirement.read.bytes.per.second</name>
+  <value>0</value>
+  <description>Shared rate for bulk DATA/META reads made by scoped retirement RPCs, bytes per second. Zero disables rate limiting. Repeated verification reads count again. Accounting occurs after bounded reads, so a small per-active-request read burst is possible. Proof deadlines still apply.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.retirement.max.read.bytes.per.rpc</name>
+  <value>0</value>
+  <description>Bulk DATA/META read-byte refusal threshold for one retirement RPC. Zero disables this budget. Accounting after a bounded read allows at most one extra 64 KiB chunk per active RPC. Exceeding it refuses progress and releases the admission slot when server work exits; pending cleanup remains retryable. Bounded state metadata, stat/fsync and ordinary HDFS reads are not included.</description>
+</property>
+
+
+<property>
+  <name>dfs.datanode.datacenter.async.activate.pool</name>
+  <value></value>
+  <description>Exact block pool ID for explicit conversion of the local native DataNode storage to the async format on registration. An empty value performs no conversion. Activate only after the Hadoop upgrade is finalized and cold recovery copies are available. Removing the setting does not revert the format.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.activate.pool</name>
+  <value></value>
+  <description>Exact block pool ID for explicit namespace format activation when the NameNode takes the active HA role. Requires a finalized upgrade and QJM. An empty value performs no activation. Existing activation is replayed from the edit log regardless of this setting. Client and server async admission remain separate.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.enabled</name>
+  <value>false</value>
+  <description>Allow the NameNode to admit async local-ACK files once the namespace and DataNodes have the protected format activated. The client must also opt in.</description>
+</property>
+
+<property>
+  <name>dfs.client.datacenter.async.enabled</name>
+  <value>false</value>
+  <description>Request async local-ACK on file creation. Requires an enabled NameNode and activated namespace and DataNodes. Acknowledgment covers the primary pipeline. Remote delivery is asynchronous.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.hflush.sync</name>
+  <value>false</value>
+  <description>Require a local disk sync for hflush in newly created async files. The policy is stored with the file. hsync retains its local durability semantics independently.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.enabled</name>
+  <value>true</value>
+  <description>Start automatic sealed delivery on the active NameNode when async support is enabled.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.prefix.enabled</name>
+  <value>false</value>
+  <description>Allow the dispatcher to deliver confirmed prefixes of open async blocks. Sealed delivery remains independent.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.interval.ms</name>
+  <value>1000</value>
+  <description>Interval between automatic async delivery scheduling passes, from 10 to 60000 ms.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.rpc.timeout.ms</name>
+  <value>30000</value>
+  <description>Overall budget for an async delivery dispatch and its source choices, from 1 to 30000 ms.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.backlog.bytes</name>
+  <value>1073741824</value>
+  <description>Positive maximum logical bytes of async replication outstanding across the namespace. Also used as the maximum for each configured datacenter. New async block allocations are refused before reservation when the resulting debt would exceed a limit. Existing obligations remain recoverable.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.backlog.blocks</name>
+  <value>8192</value>
+  <description>Positive maximum blocks with outstanding async replication obligations. New async block allocations are refused at the limit. Previously allocated blocks and delivery can continue.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.max.prepared.attempts</name>
+  <value>1024</value>
+  <description>Admission limit for live prepared async delivery attempts, from 1 to 1024. Existing journaled attempts survive restart and may complete or be reconciled even above the configured limit. New attempts wait for space. The native replay and image format bounds remain unchanged.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.scan.limit</name>
+  <value>32</value>
+  <description>Maximum graph entries examined per delivery kind per pass, 1 to 1024. Prefix and sealed selection may each scan this many. Cursors advance before preparation and IO; completed history is not copied into full temporary lists.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.retry.ms</name>
+  <value>1000</value>
+  <description>Initial per-prepared-slot dispatch failure retry delay, 10 to 60000 milliseconds. Other jobs keep the ordinary interval. This volatile hint does not discard a prepared obligation.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.retry.max.ms</name>
+  <value>10000</value>
+  <description>Maximum per-slot delay, retry.ms to 60000 milliseconds. Hint state resets on restart or active role change.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.retry.entries</name>
+  <value>256</value>
+  <description>Bound on volatile retry hints, 1 to 4096. Eviction loses only a scheduling delay, not a durable attempt or remote obligation.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.max.block.bytes</name>
+  <value>0</value>
+  <description>Automatic delivery logical block/prefix length admission filter. Zero disables the filter. Larger jobs remain pending. Applies also to automatic primary repair, and is not a DN disk or WAN byte limit.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.delivery.admission.bytes.per.second</name>
+  <value>0</value>
+  <description>Optional pacing of logical bytes admitted to the automatic dispatcher, zero disabled. Each attempted job charges its whole N, including retries and already-published checks. A first-job burst of N is allowed. This is not measured WAN traffic or a transport bandwidth limit.</description>
+</property>
+
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.max.concurrent.transfers</name>
+  <value>2</value>
+  <description>Shared maximum live outbound async delivery sender tasks on this DataNode across block pools, 1 to 64. Busy fails immediately for retry. A source task retains its slot until it exits, including after client timeout. Existing per-pool source executor limits still apply.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.bandwidth.bytes.per.second</name>
+  <value>0</value>
+  <description>Shared outbound async delivery application-frame pacing, bytes per second; zero disables pacing. Charges DATA plus checksums plus 16-byte chunk framing before each chunk write. Does not include TLS/SASL, TCP, handshake or receipt traffic and is not a NIC bandwidth cap. A chunk may be emitted as a burst after admission. Waiting does not extend proof deadlines.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.max.payload.bytes.per.transfer</name>
+  <value>0</value>
+  <description>Maximum logical DATA payload admitted to one outbound async transfer; zero disables this admission filter. Oversized attempts fail without discarding the NameNode obligation. This is a sender limit, not a receiver disk quota.</description>
+</property>
+
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.receiver.max.concurrent.transfers</name>
+  <value>64</value>
+  <description>Shared live incoming delivery stages across online pools on a DataNode, 1 to 64. Busy admission fails for retry; existing per-pool receiver cap also applies.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.receiver.bandwidth.bytes.per.second</name>
+  <value>0</value>
+  <description>Incoming DATA/checksum/chunk-frame append pacing, zero disabled. A parsed bounded chunk may already be buffered before waiting; this is not a NIC or fsync bandwidth cap. Verified proof and monotonic deadlines remain mandatory.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.receiver.max.payload.bytes.per.transfer</name>
+  <value>0</value>
+  <description>Maximum logical DATA cut admitted to one incoming stage, zero disabled. Refusal preserves the NameNode obligation.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.receiver.max.active.reserved.bytes</name>
+  <value>0</value>
+  <description>Maximum concurrent incoming logical peak reservations on this DataNode, zero disabled. Reservation includes staging and temporary publication copy plus manifest allowance; not filesystem allocated bytes.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.receiver.max.staging.bytes</name>
+  <value>0</value>
+  <description>Admission bound on retained logical bytes in online activated delivery-staging roots plus concurrent peak reservations plus the new reservation. Zero disables retained scanning. Retained files survive restart and are counted again. During this bounded scan only stages carrying an exact durable local publication-complete fact may release duplicate private payload; unmarked or unverified publication remains retained. Intent, verification and publication facts are preserved unless published-history compaction is enabled. A zero limit disables the scan unless compaction is enabled. This does not grant READ access or NameNode credit.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.receiver.cleanup.inactive.staging</name>
+  <value>false</value>
+  <description>During bounded incoming staging scans, remove inactive private attempt directories with a verified durable publication marker after releasing duplicate payload. The bounded scan also removes inactive attempts containing only unverified private files and runs with a zero staging byte limit. Verified stages without proof of complete publication and stages with unknown files remain retained. The deletion never touches native replica state or NameNode delivery credit.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.receiver.scan.max.entries</name>
+  <value>100000</value>
+  <description>Maximum metadata entries in a retained staging quota scan, 1 to 1000000. Symlinks, unexpected deep paths or incomplete scans refuse admission. Scans read sizes, not DATA hashes.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.delivery.receiver.min.available.bytes</name>
+  <value>0</value>
+  <description>Minimum volume-reported available bytes after the new peak reservation, zero disabled. Checks and native receiver reservations are serialized, but concurrent ordinary HDFS writes and allocation overhead can still exhaust the physical volume.</description>
+</property>
+
+<property>
+  <name>dfs.namenode.datacenter.async.prefix.read.routing.enabled</name>
+  <value>false</value>
+  <description>Allow an active NameNode to offer a validated remote copy of
+  an open async block at the committed visible length to an opted-in client.</description>
+</property>
+
+<property>
+  <name>dfs.client.datacenter.async.prefix.read.routing.enabled</name>
+  <value>false</value>
+  <description>Request confirmed remote locations for open async blocks and
+  use the visible length reported by the active NameNode.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.writer.transition.enabled</name>
+  <value>false</value>
+  <description>Enable the dedicated MAC-authorized PREPARED writer-transition RPC.
+    It persists a denial marker after native physical verification and withdraws
+    the old inventory entry. It does not install a writable successor or enable
+    client pipeline recovery. Uses the shared DN retirement resource budgets.</description>
+</property>
+
+<property>
+  <name>dfs.datanode.datacenter.async.writer.freeze.enabled</name>
+  <value>false</value>
+  <description>Enable the dedicated MAC-authorized writer barrier RPC (same-boot drain or guarded reboot fencing) and read-only physical writer inspection on activated async storage. Drain is not DATA health, disk sync or permission for a successor. No automatic client pipeline recovery is enabled.</description>
+</property>
+<property>
+  <name>dfs.datanode.datacenter.async.writer.freeze.max.concurrent</name>
+  <value>2</value>
+  <description>Server-lifetime concurrent freeze/drain calls per activated block pool, 1 to 64. Admission fails for retry rather than queueing. Startup setting.</description>
+</property>
+<property>
+  <name>dfs.datanode.datacenter.async.writer.freeze.max.frozen.blocks</name>
+  <value>1024</value>
+  <description>Maximum retained frozen writer heads per activated block pool, 1 to 1000000. Reaching the bound refuses new freezes and never discards an existing fence. Startup setting; no timeout automatically unfreezes a block.</description>
+</property>
 </configuration>

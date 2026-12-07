@@ -100,6 +100,17 @@ public interface Context {
    */
   HdfsFileStatus getFileInfo(long file) throws IOException;
 
+  /** A new context must explicitly implement recorded-block movement. */
+  default org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint getMovementConstraint(
+      org.apache.hadoop.hdfs.protocol.LocatedBlock block,
+      org.apache.hadoop.hdfs.protocol.DatanodeInfo source) throws IOException {
+    if (block.isProfileMovementRequired()) {
+      throw new IOException("Recorded block movement is unsupported by this SPS context");
+    }
+    return null;
+  }
+
+
   /**
    * Returns all the live datanodes and its storage details.
    *

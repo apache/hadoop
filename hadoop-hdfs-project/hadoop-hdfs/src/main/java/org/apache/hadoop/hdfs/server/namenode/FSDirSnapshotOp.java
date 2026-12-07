@@ -287,7 +287,8 @@ class FSDirSnapshotOp {
       FSDirectory fsd, SnapshotManager snapshotManager, INodesInPath iip,
       String snapshotName, long now, String snapshotRoot, boolean logRetryCache)
       throws IOException {
-    INode.BlocksMapUpdateInfo collectedBlocks = new INode.BlocksMapUpdateInfo();
+    var async = fsd.getFSNamesystem().getDatacenterAsyncNamespace();
+    INode.BlocksMapUpdateInfo collectedBlocks = async.collectSnapshotDeletes();
     ChunkedArrayList<INode> removedINodes = new ChunkedArrayList<>();
     INode.ReclaimContext context = new INode.ReclaimContext(
         fsd.getBlockStoragePolicySuite(), collectedBlocks, removedINodes, null);
@@ -302,8 +303,9 @@ class FSDirSnapshotOp {
       fsd.writeUnlock();
     }
     removedINodes.clear();
-    fsd.getEditLog().logDeleteSnapshot(snapshotRoot, snapshotName,
+    long txid = fsd.getEditLog().logDeleteSnapshot(snapshotRoot, snapshotName,
         logRetryCache, now);
+    async.applySnapshotDelete(collectedBlocks, txid);
     return collectedBlocks;
   }
 

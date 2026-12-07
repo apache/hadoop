@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.server.namenode;
 
+import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterFilePolicy;
 import org.apache.hadoop.HadoopIllegalArgumentException;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.InvalidPathException;
@@ -383,8 +384,7 @@ public class FSDirAttrOp {
 
   static BlockInfo[] unprotectedSetReplication(
       FSDirectory fsd, INodesInPath iip, short replication)
-      throws QuotaExceededException, UnresolvedLinkException,
-      SnapshotAccessControlException, UnsupportedActionException {
+      throws IOException {
     assert fsd.hasWriteLock();
 
     final BlockManager bm = fsd.getBlockManager();
@@ -395,6 +395,8 @@ public class FSDirAttrOp {
     }
 
     INodeFile file = inode.asFile();
+    DatacenterFilePolicy profile = file.getDatacenterFilePolicy();
+    if (profile != null) { profile.validateReplication(replication); }
     // Make sure the directory has sufficient quotas
     short oldBR = file.getPreferredBlockReplication();
 

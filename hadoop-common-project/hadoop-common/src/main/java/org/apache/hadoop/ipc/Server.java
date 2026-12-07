@@ -50,6 +50,7 @@ import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
+import java.security.AccessController;
 import java.security.PrivilegedExceptionAction;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -75,6 +76,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.Collectors;
 
+import javax.security.auth.Subject;
 import javax.security.sasl.Sasl;
 import javax.security.sasl.SaslException;
 import javax.security.sasl.SaslServer;
@@ -117,6 +119,7 @@ import org.apache.hadoop.security.SaslRpcServer.AuthMethod;
 import org.apache.hadoop.security.SecurityUtil;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.UserGroupInformation.AuthenticationMethod;
+import org.apache.hadoop.security.authentication.util.KerberosTicketExpiry;
 import org.apache.hadoop.security.authorize.AuthorizationException;
 import org.apache.hadoop.security.authorize.PolicyProvider;
 import org.apache.hadoop.security.authorize.ProxyUsers;
@@ -448,6 +451,36 @@ public abstract class Server {
   public static UserGroupInformation getRemoteUser() {
     Call call = CurCall.get();
     return (call != null) ? call.getRemoteUser() : null;
+  }
+
+  /** Optional native Kerberos ticket evidence; ordinary RPC behavior is unchanged. */
+  public static final String KERBEROS_TICKET_EXPIRY_ENABLED_KEY =
+      "ipc.server.kerberos.ticket.expiry.enabled";
+
+  /**
+   * Returns the KDC-encrypted absolute ticket expiry for a direct Kerberos RPC,
+   * or -1 when capture was disabled, unavailable, or the caller is a proxy/token
+   * user. This is not an authorization decision or a renewable connection lease.
+   */
+  public static long getRemoteKerberosTicketExpiryTime() {
+    Call call = CurCall.get();
+    if (!(call instanceof RpcCall)) {
+      return -1;
+    }
+    Connection connection = ((RpcCall) call).connection;
+    UserGroupInformation remote = connection.user;
+    if (remote == null || remote.getRealUser() != null
+        || remote.getAuthenticationMethod() != AuthenticationMethod.KERBEROS
+        || !remote.getUserName().equals(connection.kerberosTicketPrincipal)) {
+      return -1;
+    }
+    return connection.kerberosTicketExpiryTime;
+  }
+
+  /** Actual negotiated SASL QOP for the current native RPC, or null if unknown. */
+  public static String getRemoteEstablishedQOP() {
+    Call call = CurCall.get();
+    return call instanceof RpcCall ? ((RpcCall) call).connection.establishedQOP : null;
   }
 
   public static String getProtocol() {
@@ -1051,6 +1084,7 @@ public abstract class Server {
     // the priority level assigned by scheduler, 0 by default
     private long clientStateId;
     private boolean isCallCoordinated;
+    private String rpcMethodName;
     // Serialized RouterFederatedStateProto message to
     // store last seen states for multiple namespaces.
     private ByteString federatedNamespaceState;
@@ -1230,6 +1264,21 @@ public abstract class Server {
     public boolean isCallCoordinated() {
       return this.isCallCoordinated;
     }
+
+    /**
+     * Returns the parsed protobuf RPC operation name, or null if unavailable.
+     * Unlike the detailed metrics name, this value is not changed on errors.
+     *
+     * @return operation name from the request header
+     */
+    public String getRpcMethodName() {
+      return rpcMethodName;
+    }
+
+    void setRpcMethodName(String methodName) {
+      this.rpcMethodName = methodName;
+    }
+
 
     @InterfaceStability.Unstable
     public void deferResponse() {
@@ -2143,6 +2192,12 @@ public abstract class Server {
     String protocolName;
     SaslServer saslServer;
     private String establishedQOP;
+    private Subject kerberosTicketSubject;
+    private String kerberosTicketService;
+    private String kerberosTicketPrincipal;
+    private byte[] initialKerberosToken;
+    private boolean kerberosTicketTokenSeen;
+    private long kerberosTicketExpiryTime = -1;
     private AuthMethod authMethod;
     private AuthProtocol authProtocol;
     private boolean saslContextEstablished;
@@ -2392,6 +2447,7 @@ public abstract class Server {
                 saslServer.getNegotiatedProperty(Sasl.QOP));
           }
           user = getAuthorizedUgi(saslServer.getAuthorizationID());
+          captureKerberosTicketExpiry();
           LOG.debug("SASL server successfully authenticated client: {}.", user);
           rpcMetrics.incrAuthenticationSuccesses();
           AUDITLOG.info(AUTH_SUCCESSFUL_FOR + user + " from " + toString());
@@ -2497,6 +2553,12 @@ public abstract class Server {
         throw new SaslException("Client did not send a token");
       }
       byte[] saslToken = saslMessage.getToken().toByteArray();
+      if (kerberosTicketSubject != null && !kerberosTicketTokenSeen) {
+        kerberosTicketTokenSeen = true;
+        if (saslToken.length <= KerberosTicketExpiry.MAX_TOKEN_BYTES) {
+          initialKerberosToken = saslToken.clone();
+        }
+      }
       LOG.debug("Have read input token of size {} for processing by saslServer.evaluateResponse()",
           saslToken.length);
       saslToken = saslServer.evaluateResponse(saslToken);
@@ -2540,6 +2602,7 @@ public abstract class Server {
     }
 
     private void disposeSasl() {
+      clearKerberosTicketCapture();
       if (saslServer != null) {
         try {
           saslServer.dispose();
@@ -2548,6 +2611,32 @@ public abstract class Server {
           saslServer = null;
         }
       }
+    }
+
+    private void captureKerberosTicketExpiry() {
+      try {
+        if (authMethod == AuthMethod.KERBEROS && initialKerberosToken != null) {
+          kerberosTicketExpiryTime = KerberosTicketExpiry.getEndTime(initialKerberosToken,
+              user.getUserName(), kerberosTicketService, kerberosTicketSubject);
+          kerberosTicketPrincipal = user.getUserName();
+        }
+      } catch (IOException | RuntimeException unavailable) {
+        // Ordinary authentication still succeeds; bounded autonomous access must refuse.
+        kerberosTicketExpiryTime = -1;
+        kerberosTicketPrincipal = null;
+        LOG.debug("Finite Kerberos ticket expiry unavailable for authenticated RPC");
+      } finally {
+        clearKerberosTicketCapture();
+      }
+    }
+
+    private void clearKerberosTicketCapture() {
+      if (initialKerberosToken != null) {
+        Arrays.fill(initialKerberosToken, (byte) 0);
+        initialKerberosToken = null;
+      }
+      kerberosTicketSubject = null;
+      kerberosTicketService = null;
     }
 
     private void checkDataLength(int dataLength) throws IOException {
@@ -2728,6 +2817,13 @@ public abstract class Server {
     
     private SaslServer createSaslServer(AuthMethod authMethod)
         throws IOException, InterruptedException {
+      if (authMethod == AuthMethod.KERBEROS
+          && conf.getBoolean(KERBEROS_TICKET_EXPIRY_ENABLED_KEY, false)) {
+        UserGroupInformation service = UserGroupInformation.getCurrentUser();
+        kerberosTicketService = service.getUserName();
+        kerberosTicketSubject = service.doAs((PrivilegedExceptionAction<Subject>) () ->
+            Subject.getSubject(AccessController.getContext()));
+      }
       final Map<String,?> saslProps =
                   saslPropsResolver.getServerProperties(addr, ingressPort);
       return new SaslRpcServer(authMethod).create(this, saslProps, secretManager);
@@ -3076,6 +3172,7 @@ public abstract class Server {
               (ProtobufRpcEngine2.RpcProtobufRequest) call.rpcRequest;
           try {
             methodName = req.getRequestHeader().getMethodName();
+            call.setRpcMethodName(methodName);
             protoName = req.getRequestHeader().getDeclaringClassProtocolName();
             if (alignmentContext.isCoordinatedCall(protoName, methodName)) {
               call.markCallCoordinated(true);
@@ -3316,6 +3413,16 @@ public abstract class Server {
              * In case of Observer, it handles only reads, which are
              * commutative.
              */
+            long alignmentTimeoutMs = alignmentContext.getStateAlignmentWaitTimeoutMs();
+            if (alignmentTimeoutMs > 0 &&
+                Time.monotonicNowNanos() - call.getTimestampNanos() >=
+                    TimeUnit.MILLISECONDS.toNanos(alignmentTimeoutMs)) {
+              connDropped = !call.isOpen();
+              call.doResponse(new RetriableException(
+                  "Server did not reach required state " + call.getClientStateId()
+                      + " within " + alignmentTimeoutMs + " ms"), RpcStatusProto.ERROR);
+              continue;
+            }
             // Re-queue the call and continue
             requeueCall(call);
             call = null;

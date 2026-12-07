@@ -39,6 +39,14 @@ import org.apache.hadoop.hdfs.protocol.DatanodeLocalInfo;
 import org.apache.hadoop.hdfs.protocol.DatanodeVolumeInfo;
 import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.hdfs.protocol.LocatedBlock;
+import org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryRequest;
+import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DatacenterAsyncWriterAdoptionRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DatacenterAsyncWriterAdoptionResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DatacenterAsyncWriterPublicationRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DatacenterAsyncWriterPublicationResponseProto;
+import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand;
+import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionStatus;
+import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand;
 import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DeleteBlockPoolRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.EvictWritersRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.GetBalancerBandwidthRequestProto;
@@ -65,6 +73,12 @@ import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.QueryP
 import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DiskBalancerSettingRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DiskBalancerSettingResponseProto;
 import org.apache.hadoop.hdfs.security.token.block.BlockTokenIdentifier;
+import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof;
+import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DatacenterAsyncReceiptRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DatacenterAsyncPrefixRepairRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DatacenterAsyncReceiptResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos.DatacenterAsyncPrefixRepairResponseProto;
+import org.apache.hadoop.thirdparty.protobuf.ByteString;
 import org.apache.hadoop.hdfs.server.datanode.DiskBalancerWorkStatus;
 import org.apache.hadoop.hdfs.server.datanode.DiskBalancerWorkStatus.Result;
 import org.apache.hadoop.ipc.ProtobufRpcEngine2;
@@ -189,6 +203,325 @@ public class ClientDatanodeProtocolTranslatorPB implements
   @Override
   public void close() {
     RPC.stopProxy(rpcProxy);
+  }
+
+  @Override
+  public byte[] getDatacenterAsyncRetirementStatus(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > org.apache.hadoop.hdfs.security
+        .token.block.DatacenterAsyncRetirementCommand.MAX_REQUEST_BYTES) {
+      throw new IOException("Invalid retirement status request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncRetirementStatusRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.getDatacenterAsyncRetirementStatus(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getResponse().isEmpty()
+        || response.getResponse().size() > org.apache.hadoop.hdfs.security.token.block
+            .DatacenterAsyncRetirementStatus.MAX_RESPONSE_BYTES) {
+      throw new IOException("Invalid retirement status response");
+    }
+    return response.getResponse().toByteArray();
+  }
+
+  @Override
+  public byte[] quarantineDatacenterAsyncRetirement(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > org.apache.hadoop.hdfs.security
+        .token.block.DatacenterAsyncRetirementCommand.MAX_REQUEST_BYTES) {
+      throw new IOException("Invalid retirement quarantine request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncRetirementQuarantineRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.quarantineDatacenterAsyncRetirement(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid retirement quarantine response");
+    }
+    return response.getReceipt().toByteArray();
+  }
+
+  @Override
+  public byte[] cancelDatacenterAsyncRetirement(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > org.apache.hadoop.hdfs.security
+        .token.block.DatacenterAsyncRetirementCommand.MAX_REQUEST_BYTES) {
+      throw new IOException("Invalid retirement cancellation request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncRetirementCancellationRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.cancelDatacenterAsyncRetirement(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid retirement cancellation response");
+    }
+    return response.getReceipt().toByteArray();
+  }
+
+  @Override
+  public byte[] reclaimDatacenterAsyncRetirement(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > org.apache.hadoop.hdfs.security
+        .token.block.DatacenterAsyncRetirementCommand.MAX_REQUEST_BYTES) {
+      throw new IOException("Invalid retirement reclamation request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncRetirementReclamationRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.reclaimDatacenterAsyncRetirement(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid retirement reclamation response");
+    }
+    return response.getReceipt().toByteArray();
+  }
+
+  @Override
+  public byte[] purgeDatacenterAsyncBlockRelease(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid block release request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncBlockReleaseRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.purgeDatacenterAsyncBlockRelease(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid block release response");
+    }
+    return response.getReceipt().toByteArray();
+  }
+
+  @Override
+  public byte[] inspectDatacenterAsyncWriter(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > org.apache.hadoop.hdfs.security
+        .token.block.DatacenterAsyncWriterInspection.MAX_BYTES) {
+      throw new IOException("Invalid writer inspection request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncWriterInspectionRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.inspectDatacenterAsyncWriter(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getReceipt().isEmpty()
+        || response.getReceipt().size() > org.apache.hadoop.hdfs.security.token.block
+            .DatacenterAsyncWriterInspection.MAX_RESULT_BYTES) {
+      throw new IOException("Invalid writer inspection response");
+    }
+    return response.getReceipt().toByteArray();
+  }
+  private DatacenterAsyncWriterPublicationRequestProto writerPublicationRequest(byte[] encoded)
+      throws IOException {
+    if (encoded == null || encoded.length == 0
+        || encoded.length > DatacenterAsyncWriterPublicationCommand.MAX_BYTES) {
+      throw new IOException("Missing or oversized writer publication request");
+    }
+    return DatacenterAsyncWriterPublicationRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+  }
+
+  private void requireEmptyWriterPublicationResponse(
+      DatacenterAsyncWriterPublicationResponseProto reply) throws IOException {
+    if (!reply.getUnknownFields().asMap().isEmpty() || reply.hasReadyReceipt()) {
+      throw new IOException("Invalid writer publication mutation response");
+    }
+  }
+
+  @Override
+  public byte[] beginDatacenterAsyncWriterPublication(byte[] encoded) throws IOException {
+    var request = writerPublicationRequest(encoded);
+    var reply = ipc(() -> rpcProxy.beginDatacenterAsyncWriterPublication(null, request));
+    if (!reply.getUnknownFields().asMap().isEmpty() || reply.getReadyReceipt().isEmpty()
+        || reply.getReadyReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Missing or oversized writer ready receipt");
+    }
+    return reply.getReadyReceipt().toByteArray();
+  }
+
+  @Override
+  public void activateDatacenterAsyncWriterReplica(byte[] encoded) throws IOException {
+    var request = writerPublicationRequest(encoded);
+    requireEmptyWriterPublicationResponse(
+        ipc(() -> rpcProxy.activateDatacenterAsyncWriterReplica(null, request)));
+  }
+
+  @Override
+  public void persistDatacenterAsyncWriterResume(byte[] encoded) throws IOException {
+    var request = writerPublicationRequest(encoded);
+    requireEmptyWriterPublicationResponse(
+        ipc(() -> rpcProxy.persistDatacenterAsyncWriterResume(null, request)));
+  }
+
+  private DatacenterAsyncWriterAdoptionRequestProto writerAdoptionRequest(byte[] encoded)
+      throws IOException {
+    if (encoded == null || encoded.length == 0
+        || encoded.length > DatacenterAsyncWriterAdoptionCommand.MAX_BYTES) {
+      throw new IOException("Missing or oversized writer adoption request");
+    }
+    return DatacenterAsyncWriterAdoptionRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+  }
+
+  private void requireEmptyWriterAdoptionResponse(DatacenterAsyncWriterAdoptionResponseProto reply)
+      throws IOException {
+    if (!reply.getUnknownFields().asMap().isEmpty() || reply.hasStatus()) {
+      throw new IOException("Invalid writer adoption mutation response");
+    }
+  }
+
+  @Override
+  public void beginDatacenterAsyncWriterAdoption(byte[] encoded) throws IOException {
+    var request = writerAdoptionRequest(encoded);
+    requireEmptyWriterAdoptionResponse(ipc(() ->
+        rpcProxy.beginDatacenterAsyncWriterAdoption(null, request)));
+  }
+
+  @Override
+  public void commitDatacenterAsyncWriterAdoption(byte[] encoded) throws IOException {
+    var request = writerAdoptionRequest(encoded);
+    requireEmptyWriterAdoptionResponse(ipc(() ->
+        rpcProxy.commitDatacenterAsyncWriterAdoption(null, request)));
+  }
+
+  @Override
+  public byte[] getDatacenterAsyncWriterAdoptedStatus(byte[] encoded) throws IOException {
+    var request = writerAdoptionRequest(encoded);
+    var reply = ipc(() -> rpcProxy.getDatacenterAsyncWriterAdoptedStatus(null, request));
+    if (!reply.getUnknownFields().asMap().isEmpty() || reply.getStatus().isEmpty()
+        || reply.getStatus().size() > DatacenterAsyncWriterAdoptionStatus.MAX_BYTES) {
+      throw new IOException("Missing or oversized writer adopted status");
+    }
+    return reply.getStatus().toByteArray();
+  }
+
+  @Override
+  public byte[] prepareDatacenterAsyncWriterTransition(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > org.apache.hadoop.hdfs.security
+        .token.block.DatacenterAsyncWriterTransitionCommand.MAX_BYTES) {
+      throw new IOException("Invalid writer transition prepare request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncWriterTransitionRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.prepareDatacenterAsyncWriterTransition(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid writer transition prepare response");
+    }
+    return response.getReceipt().toByteArray();
+  }
+  @Override
+  public byte[] freezeDatacenterAsyncWriter(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > org.apache.hadoop.hdfs.security
+        .token.block.DatacenterAsyncWriterFreeze.MAX_REQUEST_BYTES) {
+      throw new IOException("Invalid writer freeze request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncWriterFreezeRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.freezeDatacenterAsyncWriter(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid writer freeze response");
+    }
+    return response.getReceipt().toByteArray();
+  }
+
+  @Override
+  public byte[] inspectDatacenterAsyncRetirement(byte[] encoded) throws IOException {
+    if (encoded == null || encoded.length == 0 || encoded.length > org.apache.hadoop.hdfs.security
+        .token.block.DatacenterAsyncRetirementInspection.MAX_BYTES) {
+      throw new IOException("Invalid retirement inspection request length");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncRetirementInspectionRequestProto.newBuilder()
+        .setRequest(ByteString.copyFrom(encoded)).build();
+    var response = ipc(() -> rpcProxy.inspectDatacenterAsyncRetirement(NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty() || response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid retirement inspection response");
+    }
+    return response.getReceipt().toByteArray();
+  }
+
+  @Override
+  public byte[] inspectDatacenterAsyncDeliveredSeal(byte[] receiverRequest) throws IOException {
+    if (receiverRequest == null || receiverRequest.length == 0
+        || receiverRequest.length > DatacenterAsyncDeliveryRequest.MAX_ENCODED_BYTES) {
+      throw new IOException("Invalid native existing-delivery header size");
+    }
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncDeliveryInspectionRequestProto.newBuilder()
+        .setReceiverRequest(ByteString.copyFrom(receiverRequest)).build();
+    var response = ipc(() -> rpcProxy.inspectDatacenterAsyncDeliveredSeal(
+        NULL_CONTROLLER, request));
+    if (!response.getUnknownFields().asMap().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES
+        || (response.hasReceipt() && response.getReceipt().isEmpty())) {
+      throw new IOException("Invalid native existing-delivery inspection response");
+    }
+    return response.hasReceipt() ? response.getReceipt().toByteArray() : null;
+  }
+
+  @Override
+  public byte[] deliverDatacenterAsyncSealed(byte[] command) throws IOException {
+    var parsed = org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryCommand
+        .fromBytes(command);
+    var request = org.apache.hadoop.hdfs.protocol.proto.ClientDatanodeProtocolProtos
+        .DatacenterAsyncDeliveryCommandProto.parseFrom(parsed.toBytes());
+    var reply = ipc(() -> rpcProxy.deliverDatacenterAsyncSealed(NULL_CONTROLLER, request));
+    if (!reply.getUnknownFields().asMap().isEmpty() || reply.getReceipt().isEmpty()
+        || reply.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid native delivery command response");
+    }
+    return reply.getReceipt().toByteArray();
+  }
+
+  @Override
+  public byte[] repairDatacenterAsyncPrefix(ExtendedBlock block, byte[] grant,
+      boolean requireSync, long notAfterMs, int protocolVersion, String repairId) throws IOException {
+    if (block == null || grant == null || grant.length == 0
+        || grant.length > DatacenterAsyncProof.MAX_BYTES || protocolVersion != 1
+        || notAfterMs <= 0 || repairId == null || repairId.length() != 36) {
+      throw new IOException("Invalid async receipt request/version");
+    }
+    DatacenterAsyncPrefixRepairRequestProto request = DatacenterAsyncPrefixRepairRequestProto.newBuilder()
+        .setBlock(PBHelperClient.convert(block)).setRepairGrant(ByteString.copyFrom(grant))
+        .setRequireSync(requireSync).setNotAfterMs(notAfterMs)
+        .setProtocolVersion(protocolVersion).setRepairId(repairId).build();
+    DatacenterAsyncPrefixRepairResponseProto response =
+        ipc(() -> rpcProxy.repairDatacenterAsyncPrefix(NULL_CONTROLLER, request));
+    if (response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid async receipt response size");
+    }
+    return response.getReceipt().toByteArray(); // Native consumer must verify server MAC/scope.
+  }
+
+  @Override
+  public byte[] requestDatacenterAsyncReceipt(ExtendedBlock block, byte[] grant,
+      boolean requireSync, long notAfterMs, int protocolVersion) throws IOException {
+    if (block == null || grant == null || grant.length == 0
+        || grant.length > DatacenterAsyncProof.MAX_BYTES || protocolVersion != 1
+        || notAfterMs <= 0) {
+      throw new IOException("Invalid async receipt request/version");
+    }
+    DatacenterAsyncReceiptRequestProto request = DatacenterAsyncReceiptRequestProto.newBuilder()
+        .setBlock(PBHelperClient.convert(block)).setWriteGrant(ByteString.copyFrom(grant))
+        .setRequireSync(requireSync).setNotAfterMs(notAfterMs)
+        .setProtocolVersion(protocolVersion).build();
+    DatacenterAsyncReceiptResponseProto response =
+        ipc(() -> rpcProxy.requestDatacenterAsyncReceipt(NULL_CONTROLLER, request));
+    if (response.getReceipt().isEmpty()
+        || response.getReceipt().size() > DatacenterAsyncProof.MAX_BYTES) {
+      throw new IOException("Invalid async receipt response size");
+    }
+    return response.getReceipt().toByteArray(); // Native consumer must verify server MAC/scope.
   }
 
   @Override

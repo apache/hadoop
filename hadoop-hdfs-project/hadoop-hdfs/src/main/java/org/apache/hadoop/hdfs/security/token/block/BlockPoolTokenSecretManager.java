@@ -63,6 +63,73 @@ public class BlockPoolTokenSecretManager extends
     return map.containsKey(bpid);
   }
 
+  /** Cryptographic async verification, separate from ordinary IPC/data token access. */
+  public BlockTokenSecretManager.VerifiedAsyncProof verifyDatacenterAsyncProof(String pool,
+      byte[] bytes, DatacenterAsyncProof.Purpose expected) throws IOException {
+    BlockTokenSecretManager manager = map.get(pool);
+    if (manager == null) {
+      throw new IOException("No block keys registered for async proof pool");
+    }
+    return manager.verifyDatacenterAsyncProof(bytes, expected);
+  }
+
+  /** Sign server-owned claims only after the native caller's physical/authority checks. */
+  public byte[] generateDatacenterAsyncProof(DatacenterAsyncProof.Claims claims, long deadline)
+      throws IOException {
+    if (claims == null) {
+      throw new IOException("Missing async proof claims");
+    }
+    BlockTokenSecretManager manager = map.get(claims.getBlock().getBlockPoolId());
+    if (manager == null) {
+      throw new IOException("No block keys registered for async receipt pool");
+    }
+    return manager.generateDatacenterAsyncProof(claims, deadline);
+  }
+
+  /** Receipt signing follows the verified grant issuer, not the DN's incidental current key. */
+  public byte[] generateDatacenterAsyncReceipt(DatacenterAsyncProof.Claims receipt,
+      BlockTokenSecretManager.VerifiedAsyncProof grant, long deadline) throws IOException {
+    if (receipt == null) {
+      throw new IOException("Missing native receipt facts");
+    }
+    BlockTokenSecretManager manager = map.get(receipt.getBlock().getBlockPoolId());
+    if (manager == null) {
+      throw new IOException("No registered receipt block pool");
+    }
+    return manager.generateDatacenterAsyncReceipt(receipt, grant, deadline);
+  }
+
+  public byte[] generateDatacenterAsyncPrefixReceipt(DatacenterAsyncProof.Claims receipt,
+      BlockTokenSecretManager.VerifiedAsyncProof grant, long deadline) throws IOException {
+    if (receipt == null) {
+      throw new IOException("Missing native prefix facts");
+    }
+    BlockTokenSecretManager manager = map.get(receipt.getBlock().getBlockPoolId());
+    if (manager == null) {
+      throw new IOException("No registered prefix receipt pool");
+    }
+    return manager.generateDatacenterAsyncPrefixReceipt(receipt, grant, deadline);
+  }
+
+  public BlockTokenIdentifier verifyDatacenterAsyncTransportToken(String pool,
+      Token<BlockTokenIdentifier> token, ExtendedBlock block, String storage) throws IOException {
+    BlockTokenSecretManager manager = map.get(pool);
+    if (manager == null) {
+      throw new IOException("No registered async transport pool");
+    }
+    return manager.verifyDatacenterAsyncTransportToken(token, block, storage);
+  }
+
+  /** Explicit pool-bound authority witness verification, not IPC authentication. */
+  public BlockTokenSecretManager.VerifiedAsyncAuthority verifyDatacenterAsyncAuthorityProof(
+      String pool, byte[] bytes) throws IOException {
+    BlockTokenSecretManager manager = map.get(pool);
+    if (manager == null) {
+      throw new IOException("No block keys registered for async authority pool");
+    }
+    return manager.verifyDatacenterAsyncAuthorityProof(bytes);
+  }
+
   /** Return an empty BlockTokenIdentifer */
   @Override
   public BlockTokenIdentifier createIdentifier() {
@@ -78,6 +145,32 @@ public class BlockPoolTokenSecretManager extends
   public byte[] retrievePassword(BlockTokenIdentifier identifier)
       throws InvalidToken {
     return get(identifier.getBlockPoolId()).retrievePassword(identifier);
+  }
+
+  /** DataNode IPC cannot authenticate a data-transfer-only autonomous capability. */
+  public SecretManager<BlockTokenIdentifier> clientRpcVerifier() {
+    return new SecretManager<BlockTokenIdentifier>() {
+      @Override
+      public BlockTokenIdentifier createIdentifier() {
+        return new BlockTokenIdentifier();
+      }
+
+      @Override
+      protected byte[] createPassword(BlockTokenIdentifier identifier) {
+        if (identifier.isAutonomousRead() || identifier.isAsyncTransport()) {
+          throw new IllegalArgumentException("Data-transfer capability is not an IPC credential");
+        }
+        return BlockPoolTokenSecretManager.this.createPassword(identifier);
+      }
+
+      @Override
+      public byte[] retrievePassword(BlockTokenIdentifier identifier) throws InvalidToken {
+        if (identifier.isAutonomousRead() || identifier.isAsyncTransport()) {
+          throw new InvalidToken("Data-transfer capability cannot authenticate DataNode IPC");
+        }
+        return BlockPoolTokenSecretManager.this.retrievePassword(identifier);
+      }
+    };
   }
 
   /**

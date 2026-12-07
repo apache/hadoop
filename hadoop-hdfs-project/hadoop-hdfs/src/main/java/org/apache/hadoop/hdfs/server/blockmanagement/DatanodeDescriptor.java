@@ -239,8 +239,20 @@ public class DatanodeDescriptor extends DatanodeInfo {
    * DatanodeDescriptor constructor
    * @param nodeID id of the data node
    */
+  private boolean datacenterMovementGuardEnabled;
+
+  public boolean isDatacenterMovementGuardEnabled() {
+    return datacenterMovementGuardEnabled;
+  }
+
+  public void setDatacenterMovementGuardEnabled(boolean enabled) {
+    datacenterMovementGuardEnabled = enabled;
+  }
+
   public DatanodeDescriptor(DatanodeID nodeID) {
     super(nodeID);
+    datacenterMovementGuardEnabled = nodeID instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
+        && ((org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration) nodeID).isDatacenterMovementGuardEnabled();
     setLastUpdate(Time.now());
     setLastUpdateMonotonic(Time.monotonicNow());
   }
@@ -253,6 +265,8 @@ public class DatanodeDescriptor extends DatanodeInfo {
   public DatanodeDescriptor(DatanodeID nodeID, 
                             String networkLocation) {
     super(nodeID, networkLocation);
+    datacenterMovementGuardEnabled = nodeID instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
+        && ((org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration) nodeID).isDatacenterMovementGuardEnabled();
     setLastUpdate(Time.now());
     setLastUpdateMonotonic(Time.monotonicNow());
   }
@@ -1002,6 +1016,8 @@ public class DatanodeDescriptor extends DatanodeInfo {
   @Override
   public void updateRegInfo(DatanodeID nodeReg) {
     super.updateRegInfo(nodeReg);
+    datacenterMovementGuardEnabled = nodeReg instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
+        && ((org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration) nodeReg).isDatacenterMovementGuardEnabled();
     
     // must re-process IBR after re-registration
     for(DatanodeStorageInfo storage : getStorageInfos()) {

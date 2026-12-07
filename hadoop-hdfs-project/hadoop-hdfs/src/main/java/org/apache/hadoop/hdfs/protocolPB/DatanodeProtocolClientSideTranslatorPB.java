@@ -20,9 +20,13 @@ package org.apache.hadoop.hdfs.protocolPB;
 
 import java.io.Closeable;
 import java.io.IOException;
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.DatacenterAsyncAuthorityRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.DatacenterAsyncInstallationRequestProto;
 import java.net.InetSocketAddress;
 import java.util.List;
 
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.CheckDatacenterBlockMovementRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.CheckDatacenterBlockMovementResponseProto;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.classification.InterfaceStability;
 import org.apache.hadoop.conf.Configuration;
@@ -118,6 +122,59 @@ public class DatanodeProtocolClientSideTranslatorPB implements
   }
 
   @Override
+  public void confirmDatacenterAsyncInstallation(DatanodeRegistration registration,
+      String boot, byte[] witness, int protocolVersion) throws IOException {
+    confirmDatacenterAsyncInstallation(registration, boot, witness, protocolVersion, 0);
+  }
+
+  @Override
+  public void confirmDatacenterAsyncInstallation(DatanodeRegistration registration,
+      String boot, byte[] witness, int protocolVersion, int freshWriterProtocol) throws IOException {
+    if (freshWriterProtocol < 0 || freshWriterProtocol > 1) {
+      throw new IOException("Unsupported fresh async writer protocol");
+    }
+    if (registration == null || boot == null || boot.length() != 36 || protocolVersion != 1
+        || witness == null || witness.length == 0 || witness.length
+            > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAuthorityProof.MAX_BYTES) {
+      throw new IOException("Invalid DN installation acknowledgement request");
+    }
+    var request = DatacenterAsyncInstallationRequestProto.newBuilder()
+        .setRegistration(PBHelper.convert(registration).toBuilder().setKeys(PBHelper.convert(
+            org.apache.hadoop.hdfs.security.token.block.ExportedBlockKeys.DUMMY_KEYS)))
+        .setBoot(boot).setAuthorityWitness(
+            org.apache.hadoop.thirdparty.protobuf.ByteString.copyFrom(witness))
+        .setProtocolVersion(protocolVersion);
+    if (freshWriterProtocol != 0) {
+      request.setFreshWriterProtocol(freshWriterProtocol);
+    }
+    var message = request.build();
+    var response = ipc(() -> rpcProxy.confirmDatacenterAsyncInstallation(NULL_CONTROLLER, message));
+    if (!response.getUnknownFields().asMap().isEmpty()) {
+      throw new IOException("Unknown fields in DN installation acknowledgement response");
+    }
+  }
+
+  @Override
+  public byte[] requestDatacenterAsyncAuthority(DatanodeRegistration registration,
+      String challenge, long notAfterMs, int protocolVersion) throws IOException {
+    if (registration == null || challenge == null || challenge.length() != 36
+        || protocolVersion != 1) {
+      throw new IOException("Invalid DN authority witness request");
+    }
+    var request = DatacenterAsyncAuthorityRequestProto.newBuilder()
+        // Registration identity is needed; exported block KEY BYTES are not.
+        .setRegistration(PBHelper.convert(registration).toBuilder().setKeys(PBHelper.convert(
+            org.apache.hadoop.hdfs.security.token.block.ExportedBlockKeys.DUMMY_KEYS)))
+        .setChallenge(challenge).setNotAfterMs(notAfterMs).setProtocolVersion(protocolVersion).build();
+    var response = ipc(() -> rpcProxy.requestDatacenterAsyncAuthority(NULL_CONTROLLER, request));
+    if (response.getAuthorityProof().isEmpty() || response.getAuthorityProof().size()
+        > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAuthorityProof.MAX_BYTES) {
+      throw new IOException("Invalid bounded DN authority witness response");
+    }
+    return response.getAuthorityProof().toByteArray();
+  }
+
+  @Override
   public DatanodeRegistration registerDatanode(DatanodeRegistration registration
       ) throws IOException {
     RegisterDatanodeRequestProto.Builder builder = RegisterDatanodeRequestProto
@@ -125,7 +182,10 @@ public class DatanodeProtocolClientSideTranslatorPB implements
     RegisterDatanodeResponseProto resp;
     resp = ipc(() -> rpcProxy.registerDatanode(NULL_CONTROLLER, builder.build()));
 
-    return PBHelper.convert(resp.getRegistration());
+    DatanodeRegistration returned = PBHelper.convert(resp.getRegistration());
+    // This is a DataNode-owned capability, not a field assigned by an older NN.
+    returned.setDatacenterMovementGuardEnabled(registration.isDatacenterMovementGuardEnabled());
+    return returned;
   }
 
   @Override
@@ -260,6 +320,15 @@ public class DatanodeProtocolClientSideTranslatorPB implements
         .setRegistartion(PBHelper.convert(registration))
         .setErrorCode(errorCode).setMsg(msg).build();
     ipc(() -> rpcProxy.errorReport(NULL_CONTROLLER, req));
+  }
+
+  @Override
+  public boolean checkDatacenterBlockMovement(DatanodeRegistration target, ExtendedBlock block,
+      String sourceUuid, org.apache.hadoop.fs.StorageType storageType) throws IOException {
+    CheckDatacenterBlockMovementRequestProto request = CheckDatacenterBlockMovementRequestProto.newBuilder()
+        .setTarget(PBHelper.convert(target)).setBlock(PBHelperClient.convert(block))
+        .setSourceUuid(sourceUuid).setStorageType(PBHelperClient.convertStorageType(storageType)).build();
+    return ipc(() -> rpcProxy.checkDatacenterBlockMovement(NULL_CONTROLLER, request)).getAllowed();
   }
 
   @Override

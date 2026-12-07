@@ -893,6 +893,13 @@ public class FSImage implements Closeable {
       FSNamesystem target, long maxTxnsToRead,
       StartupOption startOpt, MetaRecoveryContext recovery)
       throws IOException {
+    return loadEdits(editStreams, target, maxTxnsToRead, startOpt, recovery, null);
+  }
+
+  public long loadEdits(Iterable<EditLogInputStream> editStreams,
+      FSNamesystem target, long maxTxnsToRead, StartupOption startOpt,
+      MetaRecoveryContext recovery, java.util.function.LongConsumer rollbackBoundary)
+      throws IOException {
     if (LOG.isDebugEnabled()) {
       LOG.debug("About to load edits:\n  {}.", Joiner.on("\n  ").join(editStreams));
     }
@@ -901,6 +908,7 @@ public class FSImage implements Closeable {
     long remainingReadTxns = maxTxnsToRead;
     try {    
       FSEditLogLoader loader = new FSEditLogLoader(target, lastAppliedTxId);
+      loader.setRollbackCheckpointBoundary(rollbackBoundary);
       
       // Load latest edits
       for (EditLogInputStream editIn : editStreams) {
@@ -927,7 +935,7 @@ public class FSImage implements Closeable {
             && recovery != null) {
           lastAppliedTxId = editIn.getLastTxId();
         }
-        if (remainingReadTxns <= 0) {
+        if (remainingReadTxns <= 0 || loader.isStoppedForRollbackCheckpoint()) {
           break;
         }
       }
@@ -1151,6 +1159,7 @@ public class FSImage implements Closeable {
    */
   public synchronized void saveNamespace(FSNamesystem source, NameNodeFile nnf,
       Canceler canceler) throws IOException {
+    FSImageFormatPBINode.checkTruncateRecoveryLayout(source);
     assert editLog != null : "editLog must be initialized";
     LOG.info("Save namespace ...");
     storage.attemptRestoreRemovedStorage();
@@ -1219,6 +1228,7 @@ public class FSImage implements Closeable {
   }
 
   void save(FSNamesystem src, File dst) throws IOException {
+    FSImageFormatPBINode.checkTruncateRecoveryLayout(src);
     final long txid = getCorrectLastAppliedOrWrittenTxId();
     LOG.info("save fsimage with txid={} to {}", txid, dst.getAbsolutePath());
     final SaveNamespaceContext context = new SaveNamespaceContext(src, txid, new Canceler());
@@ -1229,6 +1239,7 @@ public class FSImage implements Closeable {
 
   private synchronized void saveFSImageInAllDirs(FSNamesystem source,
       NameNodeFile nnf, long txid, Canceler canceler) throws IOException {
+    FSImageFormatPBINode.checkTruncateRecoveryLayout(source);
     StartupProgress prog = NameNode.getStartupProgress();
     prog.beginPhase(Phase.SAVING_CHECKPOINT);
     if (storage.getNumStorageDirs(NameNodeDirType.IMAGE) == 0) {

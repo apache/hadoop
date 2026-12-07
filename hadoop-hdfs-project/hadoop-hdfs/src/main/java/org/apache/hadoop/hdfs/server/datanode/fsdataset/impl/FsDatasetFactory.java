@@ -29,6 +29,11 @@ import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsDatasetSpi;
  */
 public class FsDatasetFactory extends FsDatasetSpi.Factory<FsDatasetImpl> {
   @Override
+  public boolean supportsDatacenterAsyncStorageFormat() {
+    return true;
+  }
+
+  @Override
   public FsDatasetImpl newInstance(DataNode datanode,
       DataStorage storage, Configuration conf) throws IOException {
     return new FsDatasetImpl(datanode, storage, conf);

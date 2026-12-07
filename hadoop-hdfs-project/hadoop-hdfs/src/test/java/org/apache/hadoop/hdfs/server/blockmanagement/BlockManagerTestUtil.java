@@ -241,6 +241,15 @@ public class BlockManagerTestUtil {
     return work;
   }
 
+  public static BlockPlacementStatus asyncPlacementStatus(FSNamesystem ns, BlockInfo block) {
+    ns.readLock(RwLockMode.GLOBAL);
+    try {
+      return ns.getBlockManager().getBlockPlacementStatus(block);
+    } finally {
+      ns.readUnlock(RwLockMode.GLOBAL, "testAsyncPlacementStatus");
+    }
+  }
+
   /**
    * Ensure that the given NameNode marks the specified DataNode as
    * entirely dead/expired.
@@ -439,4 +448,60 @@ public class BlockManagerTestUtil {
       Block reportedBlock) {
     block.addStorage(storage, reportedBlock);
   }
+  /** Native full-report count for a DN, observed under the NN lock. */
+  public static long storageBlockReportCount(FSNamesystem namesystem, String uuid) {
+    namesystem.readLock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL);
+    try {
+      DatanodeDescriptor node = namesystem.getBlockManager().getDatanodeManager()
+          .getDatanodeMap().get(uuid);
+      long count = 0;
+      if (node != null) {
+        for (DatanodeStorageInfo storage : node.getStorageInfos()) {
+          count += storage.getBlockReportCount();
+        }
+      }
+      return count;
+    } finally {
+      namesystem.readUnlock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL,
+          "storageBlockReportCount");
+    }
+  }
+
+  /** Observe old-generation target exclusion without mutating NN state. */
+  public static boolean hasRetainedCorruptStorage(FSNamesystem namesystem,
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block, String uuid) {
+    namesystem.readLock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL);
+    try {
+      BlockManager manager = namesystem.getBlockManager();
+      BlockInfo stored = manager.getStoredBlock(block.getLocalBlock());
+      DatanodeDescriptor node = manager.getDatanodeManager().getDatanodeMap().get(uuid);
+      return stored != null && node != null && stored.findStorageInfo(node) != null
+          && manager.corruptReplicas.isReplicaCorrupt(stored, node);
+    } finally {
+      namesystem.readUnlock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL,
+          "hasRetainedCorruptStorage");
+    }
+  }
+
+  /** Observe a real received-block report before a recovery RPC is allowed to fail. */
+  public static boolean hasReportedRecoveryGeneration(FSNamesystem namesystem,
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block, String datanodeUuid) {
+    namesystem.readLock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL);
+    try {
+      BlockInfo stored = namesystem.getBlockManager().getStoredBlock(block.getLocalBlock());
+      if (stored == null || stored.getUnderConstructionFeature() == null) { return false; }
+      BlockUnderConstructionFeature uc = stored.getUnderConstructionFeature();
+      for (DatanodeStorageInfo storage : uc.getExpectedStorageLocations()) {
+        if (storage.getDatanodeDescriptor().getDatanodeUuid().equals(datanodeUuid)
+            && uc.hasReportedGenerationAtLeast(storage, block.getGenerationStamp())) {
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      namesystem.readUnlock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL,
+          "hasReportedRecoveryGeneration");
+    }
+  }
+
 }

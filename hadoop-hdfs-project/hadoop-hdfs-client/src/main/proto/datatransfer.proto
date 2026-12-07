@@ -137,6 +137,17 @@ message OpWriteBlockProto {
   repeated string targetStorageIds = 17;
 }
   
+/** Separate opcode;never interpreted as ordinary WRITE_BLOCK by an old peer. */
+message OpDatacenterAsyncWriteBlockProto {
+  required uint32 protocolVersion = 1;
+  required OpWriteBlockProto write = 2;
+  required bytes pipelineIntent = 3;
+  required bytes writeGrant = 4;
+  required string receiverDatanodeUuid = 5;
+  // Version 2 only. One resume grant for each remaining pipeline member.
+  repeated bytes downstreamResumeGrants = 6;
+}
+
 message OpTransferBlockProto {
   required ClientOperationHeaderProto header = 1;
   repeated DatanodeInfoProto targets = 2;
@@ -330,4 +341,24 @@ message OpBlockChecksumResponseProto {
 
 message OpCustomProto {
   required string customId = 1;
+}
+
+// Existing-byte checkpoint only. This operation never opens an append writer.
+message OpDatacenterAsyncPrefixProto {
+  required uint32 protocolVersion = 1;
+  required ExtendedBlockProto prefix = 2;
+  required hadoop.common.TokenProto token = 3;
+  required bytes grant = 4;
+  required string receiverDatanodeUuid = 5;
+  required string storageId = 6;
+  required bool sync = 7;
+  required string boundaryId = 8;
+}
+
+// Copy-only quarantine. Success is not native publication or remote durability credit.
+message OpDatacenterAsyncDeliveryProto {
+  required uint32 protocolVersion = 1;
+  required bytes intent = 2;
+  required hadoop.common.TokenProto token = 3;
+  required bytes grant = 4;
 }

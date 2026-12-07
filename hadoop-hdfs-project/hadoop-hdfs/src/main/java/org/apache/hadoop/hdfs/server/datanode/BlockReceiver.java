@@ -129,6 +129,7 @@ class BlockReceiver implements Closeable {
   private final boolean isTransfer;
   private boolean isPenultimateNode = false;
 
+  private final DatacenterAsyncPacketWriteContext asyncWrite;
   private boolean syncOnClose;
   private volatile boolean dirSyncOnFinalize;
   private boolean dirSyncOnHSyncDone = false;
@@ -152,14 +153,32 @@ class BlockReceiver implements Closeable {
   BlockReceiver(final ExtendedBlock block, final StorageType storageType,
       final DataInputStream in,
       final String inAddr, final String myAddr,
-      final BlockConstructionStage stage, 
-      final long newGs, final long minBytesRcvd, final long maxBytesRcvd, 
+      final BlockConstructionStage stage,
+      final long newGs, final long minBytesRcvd, final long maxBytesRcvd,
       final String clientname, final DatanodeInfo srcDataNode,
       final DataNode datanode, DataChecksum requestedChecksum,
       CachingStrategy cachingStrategy,
       final boolean allowLazyPersist,
       final boolean pinning,
       final String storageId) throws IOException {
+    this(block, storageType, in, inAddr, myAddr, stage, newGs, minBytesRcvd,
+        maxBytesRcvd, clientname, srcDataNode, datanode, requestedChecksum,
+        cachingStrategy, allowLazyPersist, pinning, storageId, null);
+  }
+
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  BlockReceiver(final ExtendedBlock block, final StorageType storageType,
+      final DataInputStream in,
+      final String inAddr, final String myAddr,
+      final BlockConstructionStage stage,
+      final long newGs, final long minBytesRcvd, final long maxBytesRcvd,
+      final String clientname, final DatanodeInfo srcDataNode,
+      final DataNode datanode, DataChecksum requestedChecksum,
+      CachingStrategy cachingStrategy,
+      final boolean allowLazyPersist,
+      final boolean pinning,
+      final String storageId, DatacenterAsyncPacketWriteContext asyncWrite) throws IOException {
+    this.asyncWrite = asyncWrite;
     try{
       this.block = block;
       this.in = in;
@@ -218,8 +237,9 @@ class BlockReceiver implements Closeable {
       } else {
         switch (stage) {
         case PIPELINE_SETUP_CREATE:
-          replicaHandler = datanode.data.createRbw(storageType, storageId,
-              block, allowLazyPersist, newGs);
+          replicaHandler = asyncWrite == null
+              ? datanode.data.createRbw(storageType, storageId, block, allowLazyPersist, newGs)
+              : datanode.data.createDatacenterAsyncRbw(asyncWrite);
           if (newGs != 0L) {
             block.setGenerationStamp(newGs);
           }
@@ -227,9 +247,9 @@ class BlockReceiver implements Closeable {
               block, replicaHandler.getReplica().getStorageUuid());
           break;
         case PIPELINE_SETUP_STREAMING_RECOVERY:
-          replicaHandler = datanode.data.recoverRbw(
-              block, newGs, minBytesRcvd, maxBytesRcvd);
-          block.setGenerationStamp(newGs);
+          replicaHandler = recoverStreamingReplica(block, newGs, minBytesRcvd,
+              maxBytesRcvd, asyncWrite);
+
           break;
         case PIPELINE_SETUP_APPEND:
           replicaHandler = datanode.data.append(block, newGs, minBytesRcvd);
@@ -278,7 +298,13 @@ class BlockReceiver implements Closeable {
           datanode.getConf())));
       // write data chunk header if creating a new replica
       if (isCreate) {
-        BlockMetadataHeader.writeHeader(checksumOut, diskChecksum);
+        if (asyncWrite == null) {
+          BlockMetadataHeader.writeHeader(checksumOut, diskChecksum);
+        } else {
+          asyncWrite.check();
+          checksumOut.writeShort(BlockMetadataHeader.DATACENTER_ASYNC_VERSION);
+          diskChecksum.writeHeader(checksumOut);
+        }
       } 
     } catch (ReplicaAlreadyExistsException | ReplicaNotFoundException
         | DiskOutOfSpaceException e) {
@@ -302,6 +328,24 @@ class BlockReceiver implements Closeable {
       
       throw ioe;
     }
+  }
+
+  private ReplicaHandler recoverStreamingReplica(ExtendedBlock version, long newGs,
+      long minBytesRcvd, long maxBytesRcvd, DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    if (context == null) {
+      var replica = datanode.data.recoverRbw(version, newGs, minBytesRcvd, maxBytesRcvd);
+      version.setGenerationStamp(newGs);
+      return replica;
+    }
+    var intended = context.getCapacity();
+    long cut = context.getRequest().getResumeOffset();
+    if (!intended.equals(version)
+        || intended.getGenerationStamp() != version.getGenerationStamp() || newGs != 0
+        || version.getNumBytes() != cut || minBytesRcvd != cut || maxBytesRcvd != cut) {
+      throw new IOException("Recovered receiver changes its admitted version or cut");
+    }
+    return datanode.data.openDatacenterAsyncResumedRbw(context);
   }
 
   /** Return the datanode object. */
@@ -333,6 +377,14 @@ class BlockReceiver implements Closeable {
             Long.toString(maxWriteToDiskMs));
     }
     packetReceiver.close();
+    if (streams == null) {
+      // A failed receiver setup may have acquired the volume before opening the files.
+      if (replicaHandler != null) {
+        replicaHandler.close();
+        replicaHandler = null;
+      }
+      return;
+    }
 
     IOException ioe = null;
     if (syncOnClose && (streams.getDataOut() != null || checksumOut != null)) {
@@ -542,7 +594,8 @@ class BlockReceiver implements Closeable {
    * @return true if checksum verification is needed, otherwise false.
    */
   private boolean shouldVerifyChecksum() {
-    return (mirrorOut == null || isDatanode || needsChecksumTranslation);
+    // Every required local DN must verify AND finish its own write before ACK enqueue.
+    return (asyncWrite != null || mirrorOut == null || isDatanode || needsChecksumTranslation);
   }
 
   /** 
@@ -551,8 +604,41 @@ class BlockReceiver implements Closeable {
    */
   private int receivePacket() throws IOException {
     // read the next packet
+    if (asyncWrite != null) {
+      asyncWrite.check();
+    }
     packetReceiver.receiveNextPacket(in);
+    try (var operation = asyncWrite == null ? null : asyncWrite.lockIo()) {
+      return receiveVerifiedPacket();
+    }
+  }
 
+  private void verifyAsyncPacket(PacketHeader header) throws IOException {
+    long offset = header.getOffsetInBlock();
+    asyncWrite.beforePacket(offset, header.getDataLen(), header.getSeqno(),
+        header.isLastPacketInBlock());
+    long overlap = replicaInfo.getBytesOnDisk() - offset;
+    if (!asyncWrite.getRequest().isResume() || overlap <= 0
+        || header.getDataLen() == 0) {
+      return;
+    }
+    ByteBuffer incoming = packetReceiver.getDataSlice().duplicate();
+    if (overlap > incoming.remaining()) {
+      throw new IOException("Resumed packet omits bytes already stored in its checksum chunk");
+    }
+    byte[] retained = new byte[(int) overlap];
+    try (var existing = new DataInputStream(
+        replicaInfo.getReplicaInfo().getDataInputStream(offset))) {
+      existing.readFully(retained);
+    }
+    for (byte value : retained) {
+      if (incoming.get() != value) {
+        throw new IOException("Resumed packet changes bytes already stored in its checksum chunk");
+      }
+    }
+  }
+
+  private int receiveVerifiedPacket() throws IOException {
     PacketHeader header = packetReceiver.getHeader();
     long seqno = header.getSeqno();
     LOG.debug("Receiving one packet for block {} seqno:{} header:{} ", block,
@@ -575,6 +661,9 @@ class BlockReceiver implements Closeable {
     boolean lastPacketInBlock = header.isLastPacketInBlock();
     final int len = header.getDataLen();
     boolean syncBlock = header.getSyncBlock();
+    if (asyncWrite != null) {
+      verifyAsyncPacket(header);
+    }
 
     // avoid double sync'ing on close
     if (syncBlock && lastPacketInBlock) {
@@ -636,6 +725,9 @@ class BlockReceiver implements Closeable {
       }
     }
     
+    if (asyncWrite != null) {
+      asyncWrite.beforeLocalWrite(firstByteInBlock, len);
+    }
     ByteBuffer dataBuf = packetReceiver.getDataSlice();
     ByteBuffer checksumBuf = packetReceiver.getChecksumSlice();
     
@@ -857,6 +949,10 @@ class BlockReceiver implements Closeable {
       }
     }
 
+    if (asyncWrite != null) {
+      asyncWrite.afterPacket(firstByteInBlock, len, seqno);
+    }
+
     // if sync was requested, put in queue for pending acks here
     // (after the fsync finished)
     if (responder != null && (syncBlock || shouldVerifyChecksum())) {
@@ -1004,9 +1100,14 @@ class BlockReceiver implements Closeable {
 
     try {
       if (isClient && !isTransfer) {
-        responder = new Daemon(datanode.threadGroup, 
-            new PacketResponder(replyOut, mirrIn, downstreams));
-        responder.start(); // start thread to processes responses
+        PacketResponder packetResponder = new PacketResponder(replyOut, mirrIn, downstreams);
+        responder = new Daemon(datanode.threadGroup, packetResponder);
+        try {
+          responder.start(); // start thread to process responses
+        } catch (RuntimeException | Error failure) {
+          packetResponder.releaseWriteReference();
+          throw failure;
+        }
       }
 
       while (receivePacket() >= 0) { /* Receive until the last packet */ }
@@ -1265,6 +1366,17 @@ class BlockReceiver implements Closeable {
     /** for log and error messages */
     private final String myString; 
     private boolean sending = false;
+    private final DatacenterAsyncPacketWriteContext.Reference asyncReference;
+
+    private void releaseWriteReference() {
+      if (asyncReference != null) {
+        try {
+          asyncReference.close();
+        } catch (IOException failure) {
+          LOG.warn("Closing async responder ownership for {} failed", block, failure);
+        }
+      }
+    }
 
     @Override
     public String toString() {
@@ -1272,7 +1384,7 @@ class BlockReceiver implements Closeable {
     }
 
     PacketResponder(final DataOutputStream upstreamOut,
-        final DataInputStream downstreamIn, final DatanodeInfo[] downstreams) {
+        final DataInputStream downstreamIn, final DatanodeInfo[] downstreams) throws IOException {
       this.downstreamIn = downstreamIn;
       this.upstreamOut = upstreamOut;
 
@@ -1287,6 +1399,7 @@ class BlockReceiver implements Closeable {
             .append(":").append(Arrays.asList(downstreams));
       }
       this.myString = b.toString();
+      asyncReference = asyncWrite == null ? null : asyncWrite.retain();
     }
 
     private boolean isRunning() {
@@ -1402,6 +1515,14 @@ class BlockReceiver implements Closeable {
      */
     @Override
     public void run() {
+      try {
+        runNativeResponder();
+      } finally {
+        releaseWriteReference();
+      }
+    }
+
+    private void runNativeResponder() {
       datanode.metrics.incrDataNodePacketResponderCount();
       boolean lastPacketInBlock = false;
       final long startTime = CLIENT_TRACE_LOG.isInfoEnabled() ? System.nanoTime() : 0;
@@ -1561,7 +1682,11 @@ class BlockReceiver implements Closeable {
         BlockReceiver.this.close();
         endTime = CLIENT_TRACE_LOG.isInfoEnabled() ? System.nanoTime() : 0;
         block.setNumBytes(replicaInfo.getNumBytes());
-        datanode.data.finalizeBlock(block, dirSyncOnFinalize);
+        if (asyncWrite == null) {
+          datanode.data.finalizeBlock(block, dirSyncOnFinalize);
+        } else {
+          datanode.data.finalizeDatacenterAsyncBlock(block, asyncWrite, dirSyncOnFinalize);
+        }
       }
 
       if (pinning) {
@@ -1678,6 +1803,9 @@ class BlockReceiver implements Closeable {
       DataNodeFaultInjector.get().delay();
       /* for test only, no-op in production system */
       DataNodeFaultInjector.get().delaySendingAckToUpstream(inAddr);
+      if (asyncWrite != null) {
+        asyncWrite.check();
+      }
       replyAck.write(upstreamOut);
       upstreamOut.flush();
       long duration = Time.monotonicNow() - begin;

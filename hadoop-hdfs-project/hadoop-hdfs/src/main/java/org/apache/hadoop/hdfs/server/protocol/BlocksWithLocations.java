@@ -36,6 +36,7 @@ public class BlocksWithLocations {
   @InterfaceAudience.Private
   @InterfaceStability.Evolving
   public static class BlockWithLocations {
+    private final BlockMovementConstraint movementConstraint;
     final Block block;
     final String[] datanodeUuids;
     final String[] storageIDs;
@@ -44,12 +45,26 @@ public class BlocksWithLocations {
     /** constructor */
     public BlockWithLocations(Block block, String[] datanodeUuids,
         String[] storageIDs, StorageType[] storageTypes) {
+      this(block, datanodeUuids, storageIDs, storageTypes, null);
+    }
+
+    public BlockWithLocations(Block block, String[] datanodeUuids,
+        String[] storageIDs, StorageType[] storageTypes, BlockMovementConstraint constraint) {
+      if (constraint != null && !java.util.Arrays.asList(datanodeUuids)
+          .contains(constraint.getSourceUuid())) {
+        throw new IllegalArgumentException("Movement source is not a block location");
+      }
+      this.movementConstraint = constraint;
       this.block = block;
       this.datanodeUuids = datanodeUuids;
       this.storageIDs = storageIDs;
       this.storageTypes = storageTypes;
     }
     
+    public BlockMovementConstraint getMovementConstraint() {
+      return movementConstraint;
+    }
+
     /** get the block */
     public Block getBlock() {
       return block;
@@ -101,6 +116,8 @@ public class BlocksWithLocations {
          short dataBlockNum, int cellSize) {
       super(blk.getBlock(), blk.getDatanodeUuids(), blk.getStorageIDs(),
           blk.getStorageTypes());
+      Preconditions.checkArgument(blk.getMovementConstraint() == null,
+          "Movement constraints do not support striped blocks");
       Preconditions.checkArgument(
           blk.getDatanodeUuids().length == indices.length);
       this.indices = indices;

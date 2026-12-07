@@ -395,6 +395,20 @@ public class DistributedFileSystem extends FileSystem
     storageStatistics.incrementOpCounter(OpType.OPEN);
     final Path absF = fixRelativePart(path);
     return LambdaUtils.eval(new CompletableFuture<>(), () -> {
+      if (getConf().getBoolean(
+          org.apache.hadoop.hdfs.client.AutonomousReadSessionClient.ENABLED_KEY, false)) {
+        if (parameters.getOptions().iterator().hasNext()) {
+          throw new IOException("Autonomous open builder options are not supported");
+        }
+        final DFSInputStream stream = dfs.open(getPathName(absF),
+            parameters.getBufferSize(), verifyChecksum);
+        try {
+          return dfs.createWrappedInputStream(stream);
+        } catch (IOException failure) {
+          stream.close();
+          throw failure;
+        }
+      }
       LocatedBlocks locatedBlocks =
           getLocatedBlocksFromStatus(absF, parameters.getStatus());
       final DFSInputStream dfsis;
@@ -3962,6 +3976,10 @@ public class DistributedFileSystem extends FileSystem
      */
     @Override
     public FSDataOutputStream build() throws IOException {
+      if (dfs.getConf().getBoolean(DatacenterAsyncWriteSession.CLIENT_ENABLED, false)
+          && getOptions().iterator().hasNext()) {
+        throw new IOException("Async create does not support builder options");
+      }
       String ecPolicy = getOptions().get(Options.OpenFileOptions.FS_OPTION_OPENFILE_EC_POLICY, "");
       if (!ecPolicy.isEmpty()) {
         ecPolicyName(ecPolicy);

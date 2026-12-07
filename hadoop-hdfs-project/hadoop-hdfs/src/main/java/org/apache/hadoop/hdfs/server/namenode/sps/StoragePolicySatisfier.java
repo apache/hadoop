@@ -32,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyDefault;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.StorageType;
@@ -126,6 +128,7 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
 
     private Status status = null;
     private Map<Block, Set<StorageTypeNodePair>> assignedBlocks = null;
+    private List<BlockMovingInfo> pendingMoves = java.util.Collections.emptyList();
 
     BlocksMovingAnalysis(Status status,
         Map<Block, Set<StorageTypeNodePair>> assignedBlocks) {
@@ -134,8 +137,41 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
     }
   }
 
+  private BlockPlacementPolicyDefault nativeMovementPolicy;
+
+  private BlockMovementConstraint movementConstraint(LocatedBlock block, DatanodeInfo source)
+      throws IOException {
+    if (!block.isProfileMovementRequired()) {
+      return null;
+    }
+    BlockMovementConstraint constraint = ctxt.getMovementConstraint(block, source);
+    if (constraint == null) {
+      throw new IOException("SPS context did not confirm recorded block movement constraints");
+    }
+    return constraint;
+  }
+
+  private boolean allowsMovement(LocatedBlock block, DatanodeInfo source, DatanodeInfo target,
+      BlockMovementConstraint constraint) {
+    if (constraint == null) {
+      return true;
+    }
+    if (!constraint.allows(source, target)) {
+      return false;
+    }
+    if (source.equals(target)) {
+      return true;
+    }
+    List<DatanodeInfo> locations = new ArrayList<>(Arrays.asList(block.getLocations()));
+    locations.add(target);
+    return nativeMovementPolicy.isMovable(locations, source, target);
+  }
+
   public void init(final Context context) {
     this.ctxt = context;
+    nativeMovementPolicy = org.apache.hadoop.util.ReflectionUtils.newInstance(
+        BlockPlacementPolicyDefault.class, conf);
+    nativeMovementPolicy.initialize(conf, null, org.apache.hadoop.net.NetworkTopology.getInstance(conf), null);
     this.storageMovementNeeded = new BlockStorageMovementNeeded(context);
     this.storageMovementsMonitor = new BlockStorageMovementAttemptedItems(
         this, storageMovementNeeded, context);
@@ -228,7 +264,8 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
         if (!ctxt.isInSafeMode()) {
           itemInfo = storageMovementNeeded.get();
           if (itemInfo != null) {
-            if(itemInfo.getRetryCount() >= blockMovementMaxRetry){
+            if(itemInfo.getRetryCount() >= blockMovementMaxRetry
+                && itemInfo.getProfileRemainingMoves() < 0){
               LOG.info("Failed to satisfy the policy after "
                   + blockMovementMaxRetry + " retries. Removing inode "
                   + itemInfo.getFile() + " from the queue");
@@ -252,6 +289,20 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
                   .getStoragePolicy(existingStoragePolicyID);
 
               HdfsLocatedFileStatus file = (HdfsLocatedFileStatus) fileStatus;
+              if (file.getLocatedBlocks().getLocatedBlocks().stream()
+                  .anyMatch(LocatedBlock::isProfileMovementRequired)) {
+                long remaining = remainingStorageMoves(file, existingStoragePolicy);
+                if (itemInfo.getProfileRemainingMoves() >= 0
+                    && remaining < itemInfo.getProfileRemainingMoves()) {
+                  itemInfo.resetRetryCount(); // Only observed storage progress resets the budget.
+                }
+                itemInfo.setProfileRemainingMoves(remaining);
+                if (itemInfo.getRetryCount() >= blockMovementMaxRetry) {
+                  LOG.info("Recorded file {} exhausted retries without storage progress", trackId);
+                  storageMovementNeeded.removeItemTrackInfo(itemInfo, false);
+                  continue;
+                }
+              }
               status = analyseBlocksStorageMovementsAndAssignToDN(file,
                   existingStoragePolicy);
               switch (status.status) {
@@ -266,9 +317,26 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
                       + "movement attempt finished report",
                       status.status, fileStatus.getFileId());
                 }
-                this.storageMovementsMonitor.add(itemInfo.getStartPath(),
-                    itemInfo.getFile(), monotonicNow(), status.assignedBlocks,
-                    itemInfo.getRetryCount());
+                if (itemInfo.getProfileRemainingMoves() >= 0) {
+                  storageMovementsMonitor.add(itemInfo.getStartPath(), itemInfo.getFile(),
+                      monotonicNow(), status.assignedBlocks, itemInfo.getRetryCount(),
+                      itemInfo.getProfileRemainingMoves());
+                } else {
+                  this.storageMovementsMonitor.add(itemInfo.getStartPath(),
+                      itemInfo.getFile(), monotonicNow(), status.assignedBlocks,
+                      itemInfo.getRetryCount());
+                }
+                for (BlockMovingInfo move : status.pendingMoves) {
+                  try {
+                    ctxt.submitMoveTask(move);
+                    blockCount++;
+                  } catch (IOException failedSubmission) {
+                    LOG.warn("Recorded movement submission failed; reanalyse after attempts finish",
+                        failedSubmission);
+                    storageMovementsMonitor.notifyReportedBlock(move.getTarget(),
+                        move.getTargetStorageType(), move.getBlock());
+                  }
+                }
                 break;
               case NO_BLOCKS_TARGETS_PAIRED:
                 if (LOG.isDebugEnabled()) {
@@ -317,6 +385,9 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
           blockCount = 0L;
         }
         if (retryItem) {
+          if (itemInfo.getProfileRemainingMoves() >= 0) {
+            itemInfo.increRetryCount();
+          }
           this.storageMovementNeeded.add(itemInfo);
         }
       } catch (IOException e) {
@@ -342,6 +413,17 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
         }
       }
     }
+  }
+
+  private long remainingStorageMoves(HdfsLocatedFileStatus file, BlockStoragePolicy policy) {
+    long remaining = 0;
+    for (LocatedBlock block : file.getLocatedBlocks().getLocatedBlocks()) {
+      List<StorageType> expected = new ArrayList<>(policy.chooseStorageTypes(file.getReplication()));
+      List<StorageType> existing = new ArrayList<>(Arrays.asList(block.getStorageTypes()));
+      removeOverlapBetweenStorageTypes(expected, existing, true);
+      remaining += expected.size();
+    }
+    return remaining;
   }
 
   private BlocksMovingAnalysis analyseBlocksStorageMovementsAndAssignToDN(
@@ -409,9 +491,16 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
           Arrays.asList(blockInfo.getStorageTypes()));
       if (!removeOverlapBetweenStorageTypes(expectedStorageTypes,
           existing, true)) {
-        boolean blocksPaired = computeBlockMovingInfos(blockMovingInfos,
-            blockInfo, expectedStorageTypes, existing, blockInfo.getLocations(),
-            liveDns, ecPolicy);
+        final boolean blocksPaired;
+        try {
+          blocksPaired = computeBlockMovingInfos(blockMovingInfos,
+              blockInfo, expectedStorageTypes, existing, blockInfo.getLocations(),
+              liveDns, ecPolicy);
+        } catch (IOException unavailable) {
+          LOG.warn("Cannot confirm recorded block movement: {}", unavailable.getMessage());
+          status = BlocksMovingAnalysis.Status.BLOCKS_FAILED_TO_MOVE;
+          continue; // Use the normal delayed retry path, not the immediate IOException loop.
+        }
         if (blocksPaired) {
           status = BlocksMovingAnalysis.Status.BLOCKS_TARGETS_PAIRED;
         } else if (status !=
@@ -432,6 +521,16 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
       status = BlocksMovingAnalysis.Status.FEW_LOW_REDUNDANCY_BLOCKS;
     }
     Map<Block, Set<StorageTypeNodePair>> assignedBlocks = new HashMap<>();
+    if (!blockMovingInfos.isEmpty() && blocks.stream().anyMatch(LocatedBlock::isProfileMovementRequired)) {
+      for (BlockMovingInfo move : blockMovingInfos) {
+        assignedBlocks.computeIfAbsent(move.getBlock(), ignored -> new HashSet<>())
+            .add(new StorageTypeNodePair(move.getTargetStorageType(), move.getTarget()));
+      }
+      BlocksMovingAnalysis planned = new BlocksMovingAnalysis(
+          BlocksMovingAnalysis.Status.BLOCKS_TARGETS_PAIRED, assignedBlocks);
+      planned.pendingMoves = new ArrayList<>(blockMovingInfos);
+      return planned; // Register all attempts in run() before any task can finish.
+    }
     for (BlockMovingInfo blkMovingInfo : blockMovingInfos) {
       // Check for at least one block storage movement has been chosen
       try {
@@ -511,8 +610,9 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
       List<BlockMovingInfo> blockMovingInfos, LocatedBlock blockInfo,
       List<StorageType> expectedStorageTypes, List<StorageType> existing,
       DatanodeInfo[] storages, DatanodeMap liveDns,
-      ErasureCodingPolicy ecPolicy) {
+      ErasureCodingPolicy ecPolicy) throws IOException {
     boolean foundMatchingTargetNodesForBlock = true;
+    int before = blockMovingInfos.size();
     if (!removeOverlapBetweenStorageTypes(expectedStorageTypes,
         existing, true)) {
       List<StorageTypeNodePair> sourceWithStorageMap =
@@ -563,7 +663,8 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
           expectedStorageTypes, targetDns,
           ecPolicy, excludeNodes);
     }
-    return foundMatchingTargetNodesForBlock;
+    return blockInfo.isProfileMovementRequired()
+        ? blockMovingInfos.size() > before : foundMatchingTargetNodesForBlock;
   }
 
   /**
@@ -592,7 +693,7 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
       List<StorageTypeNodePair> sourceWithStorageList,
       List<StorageType> expectedTypes,
       EnumMap<StorageType, List<DatanodeWithStorage.StorageDetails>> targetDns,
-      ErasureCodingPolicy ecPolicy, List<DatanodeInfo> excludeNodes) {
+      ErasureCodingPolicy ecPolicy, List<DatanodeInfo> excludeNodes) throws IOException {
     boolean foundMatchingTargetNodesForBlock = true;
 
     // Looping over all the source node locations and choose the target
@@ -604,8 +705,9 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
       // Check whether the block replica is already placed in the expected
       // storage type in this source datanode.
       if (!expectedTypes.contains(existingTypeNodePair.storageType)) {
+        BlockMovementConstraint constraint = movementConstraint(blockInfo, existingTypeNodePair.dn);
         StorageTypeNodePair chosenTarget = chooseTargetTypeInSameNode(blockInfo,
-            existingTypeNodePair.dn, targetDns, expectedTypes);
+            existingTypeNodePair.dn, targetDns, expectedTypes, constraint);
         if (chosenTarget != null) {
           if (blockInfo.isStriped()) {
             buildStripedBlockMovingInfos(blockInfo, existingTypeNodePair.dn,
@@ -636,23 +738,24 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
       if (checkIfAlreadyChosen(blockMovingInfos, existingTypeNodePair.dn)) {
         continue;
       }
+      BlockMovementConstraint constraint = movementConstraint(blockInfo, existingTypeNodePair.dn);
       if (chosenTarget == null && dnCacheMgr.getCluster().isNodeGroupAware()) {
         chosenTarget = chooseTarget(blockInfo, existingTypeNodePair.dn,
             expectedTypes, Matcher.SAME_NODE_GROUP, targetDns,
-            excludeNodes);
+            excludeNodes, constraint);
       }
 
       // Then, match nodes on the same rack
       if (chosenTarget == null) {
         chosenTarget =
             chooseTarget(blockInfo, existingTypeNodePair.dn, expectedTypes,
-                Matcher.SAME_RACK, targetDns, excludeNodes);
+                Matcher.SAME_RACK, targetDns, excludeNodes, constraint);
       }
 
       if (chosenTarget == null) {
         chosenTarget =
             chooseTarget(blockInfo, existingTypeNodePair.dn, expectedTypes,
-                Matcher.ANY_OTHER, targetDns, excludeNodes);
+                Matcher.ANY_OTHER, targetDns, excludeNodes, constraint);
       }
       if (null != chosenTarget) {
         if (blockInfo.isStriped()) {
@@ -667,6 +770,9 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
 
         expectedTypes.remove(chosenTarget.storageType);
         excludeNodes.add(chosenTarget.dn);
+        if (blockInfo.isProfileMovementRequired()) {
+          break; // Reanalyse the real locations before another cross-DN move of this block.
+        }
       } else {
         LOG.warn(
             "Failed to choose target datanode for the required"
@@ -749,15 +855,19 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
   private StorageTypeNodePair chooseTargetTypeInSameNode(LocatedBlock blockInfo,
       DatanodeInfo source,
       EnumMap<StorageType, List<DatanodeWithStorage.StorageDetails>> targetDns,
-      List<StorageType> targetTypes) {
+      List<StorageType> targetTypes, BlockMovementConstraint constraint) {
     for (StorageType t : targetTypes) {
+      if (constraint != null && t == StorageType.PROVIDED) {
+        continue;
+      }
       List<DatanodeWithStorage.StorageDetails> targetNodeStorages =
           targetDns.get(t);
       if (targetNodeStorages == null) {
         continue;
       }
       for (DatanodeWithStorage.StorageDetails targetNode : targetNodeStorages) {
-        if (targetNode.getDatanodeInfo().equals(source)) {
+        if (targetNode.getDatanodeInfo().equals(source)
+            && allowsMovement(blockInfo, source, source, constraint)) {
           // Good target with enough space to write the given block size.
           if (targetNode.hasSpaceForScheduling(blockInfo.getBlockSize())) {
             targetNode.incScheduledSize(blockInfo.getBlockSize());
@@ -777,8 +887,12 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
   private StorageTypeNodePair chooseTarget(LocatedBlock block,
       DatanodeInfo source, List<StorageType> targetTypes, Matcher matcher,
       EnumMap<StorageType, List<DatanodeWithStorage.StorageDetails>>
-      locsForExpectedStorageTypes, List<DatanodeInfo> excludeNodes) {
+      locsForExpectedStorageTypes, List<DatanodeInfo> excludeNodes,
+      BlockMovementConstraint constraint) {
     for (StorageType t : targetTypes) {
+      if (constraint != null && t == StorageType.PROVIDED) {
+        continue;
+      }
       List<DatanodeWithStorage.StorageDetails> nodesWithStorages =
           locsForExpectedStorageTypes.get(t);
       if (nodesWithStorages == null || nodesWithStorages.isEmpty()) {
@@ -788,7 +902,8 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
       for (DatanodeWithStorage.StorageDetails targetNode : nodesWithStorages) {
         DatanodeInfo target = targetNode.getDatanodeInfo();
         if (!excludeNodes.contains(target)
-            && matcher.match(dnCacheMgr.getCluster(), source, target)) {
+            && matcher.match(dnCacheMgr.getCluster(), source, target)
+            && allowsMovement(block, source, target, constraint)) {
           // Good target with enough space to write the given block size.
           if (targetNode.hasSpaceForScheduling(block.getBlockSize())) {
             targetNode.incScheduledSize(block.getBlockSize());

@@ -91,6 +91,9 @@ import org.apache.hadoop.hdfs.DFSUtilClient;
 import org.apache.hadoop.hdfs.HDFSPolicyProvider;
 import org.apache.hadoop.hdfs.inotify.EventBatch;
 import org.apache.hadoop.hdfs.inotify.EventBatchList;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadBoundary;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadSession;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadBlock;
 import org.apache.hadoop.hdfs.protocol.AclException;
 import org.apache.hadoop.hdfs.protocol.AddErasureCodingPolicyResponse;
 import org.apache.hadoop.hdfs.protocol.AlreadyBeingCreatedException;
@@ -352,6 +355,17 @@ public class NameNodeRpcServer implements NamenodeProtocols {
     BlockingService reconfigurationPbService = ReconfigurationProtocolService
         .newReflectiveBlockingService(reconfigurationProtocolXlator);
 
+    boolean enableStateContext = conf.getBoolean(
+        DFS_NAMENODE_STATE_CONTEXT_ENABLED_KEY,
+        DFS_NAMENODE_STATE_CONTEXT_ENABLED_DEFAULT);
+    LOG.info("Enable NameNode state context:" + enableStateContext);
+
+    GlobalStateIdContext stateIdContext = null;
+    if (enableStateContext) {
+      stateIdContext = new GlobalStateIdContext(namesystem);
+    }
+
+
     InetSocketAddress serviceRpcAddr = nn.getServiceRpcServerAddress(conf);
     if (serviceRpcAddr != null) {
       String bindHost = nn.getServiceRpcServerBindHost(conf);
@@ -364,7 +378,7 @@ public class NameNodeRpcServer implements NamenodeProtocols {
       int serviceHandlerCount =
         conf.getInt(DFS_NAMENODE_SERVICE_HANDLER_COUNT_KEY,
                     DFS_NAMENODE_SERVICE_HANDLER_COUNT_DEFAULT);
-      serviceRpcServer = new RPC.Builder(conf)
+      serviceRpcServer = new RPC.Builder(autonomousSessionTransport(conf))
           .setProtocol(
               org.apache.hadoop.hdfs.protocolPB.ClientNamenodeProtocolPB.class)
           .setInstance(clientNNPbService)
@@ -373,6 +387,7 @@ public class NameNodeRpcServer implements NamenodeProtocols {
           .setNumHandlers(serviceHandlerCount)
           .setVerbose(false)
           .setSecretManager(namesystem.getDelegationTokenSecretManager())
+          .setAlignmentContext(nn.isStandbyReadEnabled() ? stateIdContext : null)
           .build();
 
       // Add all the RPC protocols that the namenode implements
@@ -425,7 +440,7 @@ public class NameNodeRpcServer implements NamenodeProtocols {
         lifelineHandlerCount = Math.max(
             (int)(handlerCount * lifelineHandlerRatio), 1);
       }
-      lifelineRpcServer = new RPC.Builder(conf)
+      lifelineRpcServer = new RPC.Builder(autonomousSessionTransport(conf))
           .setProtocol(HAServiceProtocolPB.class)
           .setInstance(haPbService)
           .setBindAddress(bindHost)
@@ -454,17 +469,8 @@ public class NameNodeRpcServer implements NamenodeProtocols {
     }
     LOG.info("RPC server is binding to " + bindHost + ":" + rpcAddr.getPort());
 
-    boolean enableStateContext = conf.getBoolean(
-        DFS_NAMENODE_STATE_CONTEXT_ENABLED_KEY,
-        DFS_NAMENODE_STATE_CONTEXT_ENABLED_DEFAULT);
-    LOG.info("Enable NameNode state context:" + enableStateContext);
 
-    GlobalStateIdContext stateIdContext = null;
-    if (enableStateContext) {
-      stateIdContext = new GlobalStateIdContext(namesystem);
-    }
-
-    clientRpcServer = new RPC.Builder(conf)
+    clientRpcServer = new RPC.Builder(autonomousSessionTransport(conf))
         .setProtocol(
             org.apache.hadoop.hdfs.protocolPB.ClientNamenodeProtocolPB.class)
         .setInstance(clientNNPbService)
@@ -689,6 +695,12 @@ public class NameNodeRpcServer implements NamenodeProtocols {
   public BlocksWithLocations getBlocks(DatanodeInfo datanode, long size, long
       minBlockSize, long timeInterval, StorageType storageType)
       throws IOException {
+    return getBlocks(datanode, size, minBlockSize, timeInterval, storageType, false);
+  }
+
+  @Override
+  public BlocksWithLocations getBlocks(DatanodeInfo datanode, long size, long minBlockSize,
+      long timeInterval, StorageType storageType, boolean profileMovementAware) throws IOException {
     String operationName = "getBlocks";
     if(size <= 0) {
       throw new IllegalArgumentException(
@@ -701,7 +713,18 @@ public class NameNodeRpcServer implements NamenodeProtocols {
     checkNNStartup();
     namesystem.checkSuperuserPrivilege(operationName);
     namesystem.checkNameNodeSafeMode("Cannot execute getBlocks");
-    return namesystem.getBlocks(datanode, size, minBlockSize, timeInterval, storageType);
+    return profileMovementAware
+        ? namesystem.getBlocks(datanode, size, minBlockSize, timeInterval, storageType, true)
+        : namesystem.getBlocks(datanode, size, minBlockSize, timeInterval, storageType);
+  }
+
+  @Override
+  public BlocksWithLocations.BlockWithLocations getBlockMovementInfo(ExtendedBlock block,
+      DatanodeInfo source) throws IOException {
+    checkNNStartup();
+    namesystem.checkSuperuserPrivilege("getBlockMovementInfo");
+    namesystem.checkNameNodeSafeMode("Cannot execute getBlockMovementInfo");
+    return namesystem.getBlockMovementInfo(block, source);
   }
 
   @Override // NamenodeProtocol
@@ -827,11 +850,16 @@ public class NameNodeRpcServer implements NamenodeProtocols {
                                           long offset, 
                                           long length) 
       throws IOException {
+    return getBlockLocations(src, offset, length, false);
+  }
+
+  @Override
+  public LocatedBlocks getBlockLocations(String src, long offset, long length,
+      boolean acceptConfirmedAsyncPrefix) throws IOException {
     checkNNStartup();
     metrics.incrGetBlockLocations();
-    LocatedBlocks locatedBlocks =
-        namesystem.getBlockLocations(getClientMachine(), src, offset, length);
-    return locatedBlocks;
+    return namesystem.getBlockLocations(getClientMachine(), src, offset, length,
+        acceptConfirmedAsyncPrefix);
   }
   
   @Override // ClientProtocol
@@ -1490,10 +1518,231 @@ public class NameNodeRpcServer implements NamenodeProtocols {
     return namesystem.listOpenFiles(prevId, openFilesTypes, path);
   }
 
+  private Configuration autonomousSessionTransport(Configuration original) {
+    if (!namesystem.areAutonomousReadSessionsEnabled()) {
+      return original;
+    }
+    Configuration conf = new Configuration(original);
+    conf.setBoolean(Server.KERBEROS_TICKET_EXPIRY_ENABLED_KEY, true);
+    return conf;
+  }
+
+  @Override
+  public AutonomousReadSession openAutonomousReadSession(boolean optedIn,
+      boolean allowStaleAuthorization, long minimumTxId, long epochFloor,
+      long lifetimeMs, long maxProofAgeMs) throws IOException {
+    checkNNStartup();
+    AutonomousReadSessions owner = namesystem.getAutonomousReadSessions();
+    AutonomousReadSessions.OpenRequest request = owner.prepare(optedIn, allowStaleAuthorization,
+        minimumTxId, epochFloor, lifetimeMs, maxProofAgeMs);
+    if (retryCache == null) {
+      throw new IOException("Autonomous session bootstrap requires native retry cache");
+    }
+    CacheEntryWithPayload cached = getCacheEntryWithPayload(null);
+    if (cached == null) {
+      throw new IOException("Autonomous session bootstrap requires native RPC call identity");
+    }
+    if (cached.isSuccess()) {
+      if (!(cached.getPayload() instanceof AutonomousReadSessions.OpenResult)) {
+        throw new IOException("Autonomous session retry scope mismatch");
+      }
+      // Recheck caller/liveness and recompute remaining time; never mint a new cookie.
+      return owner.describe((AutonomousReadSessions.OpenResult) cached.getPayload(), request);
+    }
+    AutonomousReadSessions.OpenResult result = null;
+    boolean success = false;
+    try {
+      result = owner.open(request);
+      AutonomousReadSession response = owner.describe(result, request);
+      success = true;
+      return response;
+    } finally {
+      RetryCache.setState(cached, success, result);
+    }
+  }
+
+  @Override
+  public AutonomousReadBlock getAutonomousReadBlock(String pool, String boot, String cookie,
+      String src, long offset, long minimumTxId, String datacenter) throws IOException {
+    checkNNStartup();
+    return namesystem.getAutonomousReadSessions().getBlock(pool, boot, cookie, src, offset,
+        minimumTxId, datacenter);
+  }
+
+  @Override
+  public void closeAutonomousReadSession(String pool, String boot, String handle)
+      throws IOException {
+    checkNNStartup();
+    namesystem.getAutonomousReadSessions().closeSession(pool, boot, handle);
+  }
+
+  @Override
+  public HdfsFileStatus createDatacenterAsyncFile(String src, FsPermission permission,
+      String holder, short replication, long blockSize) throws IOException {
+    return createDatacenterAsyncFile(src, permission, holder, replication, blockSize,
+        EnumSet.of(CreateFlag.CREATE), true);
+  }
+
+  @Override
+  public HdfsFileStatus createDatacenterAsyncFile(String src, FsPermission permission,
+      String holder, short replication, long blockSize, EnumSet<CreateFlag> flags,
+      boolean createParent) throws IOException {
+    checkNNStartup();
+    if (flags == null || !flags.contains(CreateFlag.CREATE)
+        || !EnumSet.of(CreateFlag.CREATE, CreateFlag.OVERWRITE).containsAll(flags)) {
+      throw new IOException("Async create supports only CREATE and optional OVERWRITE");
+    }
+    if (!checkPathLength(src) || FSDirectory.isReservedName(src)) {
+      throw new IOException("Async create pathname exceeds native limits or uses reserved aliases");
+    }
+    namesystem.checkOperation(OperationCategory.WRITE);
+    CacheEntryWithPayload entry = getCacheEntryWithPayload(null);
+    if (entry != null && entry.isSuccess()) {
+      return (HdfsFileStatus) entry.getPayload();
+    }
+    HdfsFileStatus status = null;
+    try {
+      var permissions = new PermissionStatus(getRemoteUser().getShortUserName(), null, permission);
+      status = namesystem.startDatacenterAsyncFile(src, permissions, holder, getClientMachine(),
+          flags, createParent, replication, blockSize,
+          CryptoProtocolVersion.supported(), null, null, entry != null);
+    } finally {
+      RetryCache.setState(entry, status != null, status);
+    }
+    metrics.incrFilesCreated();
+    metrics.incrCreateFileOps();
+    return status;
+  }
+
+  @Override
+  public byte[] allocateDatacenterAsyncBlock(String src, long fileId, String holder,
+      ExtendedBlock previous, org.apache.hadoop.util.DataChecksum checksum) throws IOException {
+    checkNNStartup();
+    var allocation = namesystem.allocateDatacenterAsyncBlock(src, fileId, holder, previous, checksum);
+    return org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAllocation.create(
+        allocation.located, allocation.reserved.getPipelineIntent(), allocation.grant).toBytes();
+  }
+
+  @Override
+  public byte[] getDatacenterAsyncCheckpointAuthority(String src, long fileId, String holder,
+      ExtendedBlock block, boolean sync) throws IOException {
+    checkNNStartup();
+    return namesystem.getDatacenterAsyncCheckpointAuthority(src, fileId, holder, block, sync);
+  }
+
+  @Override
+  public void commitDatacenterAsyncPrefix(String src, long fileId, String holder,
+      ExtendedBlock prefix, String boundary, boolean sync, List<byte[]> receipts) throws IOException {
+    checkNNStartup();
+    namesystem.commitDatacenterAsyncPrefix(src, fileId, holder, prefix, boundary, sync, receipts);
+  }
+
+  @Override
+  public void commitDatacenterAsyncSeal(String src, long fileId, String holder,
+      ExtendedBlock block, String boundary, boolean sync, List<byte[]> receipts)
+      throws IOException {
+    checkNNStartup();
+    namesystem.commitDatacenterAsyncSeal(src, fileId, holder, block, boundary, sync, receipts);
+  }
+
+  @Override
+  public byte[] publishDatacenterAsyncWriter(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    checkNNStartup();
+    namesystem.checkOperation(OperationCategory.WRITE);
+    return namesystem.publishDatacenterAsyncWriter(src, fileId, holder, block,
+        operation, attempt, nn.getConf());
+  }
+
+  @Override
+  public void migrateDatacenterAsyncWriter(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    checkNNStartup();
+    namesystem.checkOperation(OperationCategory.WRITE);
+    namesystem.migrateDatacenterAsyncWriter(src, fileId, holder, block,
+        operation, attempt, nn.getConf());
+  }
+
+  @Override
+  public void adoptDatacenterAsyncWriterTarget(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    checkNNStartup();
+    namesystem.checkOperation(OperationCategory.WRITE);
+    namesystem.adoptDatacenterAsyncWriterTarget(src, fileId, holder, block,
+        operation, attempt, nn.getConf());
+  }
+
+  @Override
+  public void prepareDatacenterAsyncWriterTarget(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    checkNNStartup();
+    namesystem.checkOperation(OperationCategory.WRITE);
+    namesystem.prepareDatacenterAsyncWriterTarget(src, fileId, holder, block,
+        operation, attempt, nn.getConf());
+  }
+
+  @Override
+  public void prepareDatacenterAsyncWriterSuccessor(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, String attempt) throws IOException {
+    checkNNStartup();
+    namesystem.checkOperation(OperationCategory.WRITE);
+    namesystem.prepareDatacenterAsyncWriterSuccessorFromPipeline(src, fileId, holder, block,
+        operation, attempt, nn.getConf());
+  }
+
+  @Override
+  public void freezeDatacenterAsyncWriterPipeline(String src, long fileId, String holder,
+      ExtendedBlock block, String operation) throws IOException {
+    checkNNStartup();
+    namesystem.checkOperation(OperationCategory.WRITE);
+    namesystem.freezeDatacenterAsyncWriterPipeline(src, fileId, holder, block, operation,
+        nn.getConf());
+  }
+
+  @Override
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  public void beginDatacenterAsyncWriterRecovery(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, long acknowledged, long sent) throws IOException {
+    checkNNStartup();
+    namesystem.checkOperation(OperationCategory.WRITE);
+    namesystem.prepareDatacenterAsyncWriterRecovery(src, fileId, holder, block, operation,
+        acknowledged, sent);
+  }
+
+  @Override
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  public void commitDatacenterAsyncWriterSuccessorSeal(String src, long fileId, String holder,
+      ExtendedBlock origin, ExtendedBlock block, String boundary, List<byte[]> receipts)
+      throws IOException {
+    checkNNStartup();
+    namesystem.checkOperation(OperationCategory.WRITE);
+    namesystem.commitDatacenterAsyncWriterSuccessorSeal(src, fileId, holder, origin, block,
+        boundary, receipts);
+  }
+
+  @Override
+  public boolean completeDatacenterAsyncFile(String src, long fileId, String holder,
+      ExtendedBlock last) throws IOException {
+    checkNNStartup();
+    return namesystem.completeDatacenterAsyncFile(src, fileId, holder, last);
+  }
+
+  @Override
+  public AutonomousReadBoundary getAutonomousReadBoundary(String receiverId,
+      long minimumTxId) throws IOException {
+    checkNNStartup();
+    return namesystem.getAutonomousReadBoundary(receiverId, minimumTxId);
+  }
+
   @Override // ClientProtocol
   public void msync() throws IOException {
     // Check for write access to ensure that msync only happens on active
     namesystem.checkOperation(OperationCategory.WRITE);
+  }
+
+  @Override
+  public boolean isStandbyReadEnabled() {
+    return nn.isStandbyReadEnabled();
   }
 
   @Override // ClientProtocol
@@ -1810,7 +2059,65 @@ public class NameNodeRpcServer implements NamenodeProtocols {
    * @param nodeReg node registration
    * @throws UnregisteredNodeException if the registration is invalid
    */
+  @Override
+  public boolean checkDatacenterBlockMovement(DatanodeRegistration target, ExtendedBlock block,
+      String sourceUuid, StorageType type) throws IOException {
+    checkNNStartup();
+    verifyRequest(target);
+    namesystem.checkNameNodeSafeMode("Cannot admit block movement");
+    org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerFaultInjector.getInstance()
+        .beforeDatacenterMovementAdmission();
+    boolean allowed = namesystem.checkDatacenterBlockMovement(target, block, sourceUuid, type);
+    org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerFaultInjector.getInstance()
+        .afterDatacenterMovementAdmission(block, allowed);
+    return allowed;
+  }
+
+  @Override
+  public void confirmDatacenterAsyncInstallation(DatanodeRegistration registration,
+      String boot, byte[] witness, int protocolVersion) throws IOException {
+    confirmDatacenterAsyncInstallation(registration, boot, witness, protocolVersion, 0);
+  }
+
+  @Override
+  public void confirmDatacenterAsyncInstallation(DatanodeRegistration registration,
+      String boot, byte[] witness, int protocolVersion, int freshWriterProtocol) throws IOException {
+    checkNNStartup();
+    if (freshWriterProtocol < 0 || freshWriterProtocol > 1) {
+      throw new IOException("Unsupported fresh async writer protocol");
+    }
+    if (registration == null || protocolVersion != 1) {
+      throw new IOException("Unsupported DN installation acknowledgement protocol");
+    }
+    verifyRequest(registration);
+    DatacenterAsyncDatanodeAuth.require(nn.getConf(), namesystem.getBlockManager()
+        .getDatanodeManager().getDatanode(registration.getDatanodeUuid()),
+        getRemoteUser(), UserGroupInformation.isSecurityEnabled());
+    namesystem.getDatacenterAsyncNamespace().confirmDatanodeInstallation(
+        registration.getDatanodeUuid(), boot, witness, freshWriterProtocol);
+  }
+
+  @Override
+  public byte[] requestDatacenterAsyncAuthority(DatanodeRegistration registration,
+      String challenge, long notAfterMs, int protocolVersion) throws IOException {
+    checkNNStartup();
+    if (registration == null || protocolVersion != 1) {
+      throw new IOException("Unsupported DN async authority protocol");
+    }
+    verifyRequest(registration);
+    DatacenterAsyncDatanodeAuth.require(nn.getConf(), namesystem.getBlockManager()
+        .getDatanodeManager().getDatanode(registration.getDatanodeUuid()),
+        getRemoteUser(), UserGroupInformation.isSecurityEnabled());
+    return namesystem.getDatacenterAsyncNamespace().confirmDatanodeAuthority(
+        registration.getDatanodeUuid(), challenge, notAfterMs);
+  }
+
   private void verifyRequest(NodeRegistration nodeReg) throws IOException {
+    if (namesystem.getBlockManager().isDatacenterMovementGuardActive()
+        && nodeReg instanceof DatanodeRegistration
+        && !((DatanodeRegistration) nodeReg).isDatacenterMovementGuardEnabled()) {
+      throw new UnregisteredNodeException(nodeReg);
+    }
     // verify registration ID
     final String id = nodeReg.getRegistrationID();
     final String expectedID = namesystem.getRegistrationID();

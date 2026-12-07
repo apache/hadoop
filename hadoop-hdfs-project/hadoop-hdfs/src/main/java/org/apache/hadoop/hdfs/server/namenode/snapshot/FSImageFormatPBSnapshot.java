@@ -232,7 +232,7 @@ public class FSImageFormatPBSnapshot {
           XAttrFeature xAttrs = null;
           if (fileInPb.hasXAttrs()) {
             xAttrs = new XAttrFeature(FSImageFormatPBINode.Loader.loadXAttrs(
-                fileInPb.getXAttrs(), state.getStringTable()));
+                fileInPb.getXAttrs(), state));
           }
 
           boolean isStriped =
@@ -261,6 +261,11 @@ public class FSImageFormatPBSnapshot {
             storedBlock = (BlockInfoContiguous) fsn.getBlockManager()
                 .addBlockCollectionWithCheck(new BlockInfoContiguous(blk,
                     copy.getFileReplication()), file);
+          } else if (storedBlock.getReplication() < copy.getFileReplication()) {
+            // A pending copy-truncate source may already have been restored
+            // from FileUC using the current file's lower replication factor.
+            bm.setReplication(storedBlock.getReplication(),
+                copy.getFileReplication(), storedBlock);
           }
           blocks[j] = storedBlock;
         }
@@ -364,7 +369,7 @@ public class FSImageFormatPBSnapshot {
           XAttrFeature xAttrs = null;
           if (dirCopyInPb.hasXAttrs()) {
             xAttrs = new XAttrFeature(FSImageFormatPBINode.Loader.loadXAttrs(
-                dirCopyInPb.getXAttrs(), state.getStringTable()));
+                dirCopyInPb.getXAttrs(), state));
           }
 
           long modTime = dirCopyInPb.getModificationTime();

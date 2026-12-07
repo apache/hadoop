@@ -87,6 +87,10 @@ final class FSDirTruncateOp {
         fsd.checkPathAccess(pc, iip, FsAction.WRITE);
       }
       INodeFile file = INodeFile.valueOf(iip.getLastINode(), src);
+      if (file.getDatacenterAsyncContract() != null) {
+        throw new IOException("Async truncate requires aware block and delivery cancellation");
+      }
+      file.validateDatacenterFilePolicy(fsd.getBlockManager());
 
       // not support truncating file with striped blocks
       if (file.isStriped()) {

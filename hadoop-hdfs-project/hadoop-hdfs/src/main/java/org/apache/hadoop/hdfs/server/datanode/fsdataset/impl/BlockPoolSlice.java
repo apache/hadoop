@@ -57,11 +57,15 @@ import org.apache.hadoop.fs.GetSpaceUsed;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.DFSUtilClient;
 import org.apache.hadoop.hdfs.protocol.Block;
+import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.hdfs.protocol.BlockListAsLongs;
 import org.apache.hadoop.hdfs.protocol.BlockListAsLongs.BlockReportReplica;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.ReplicaState;
 import org.apache.hadoop.hdfs.server.datanode.FileIoProvider;
 import org.apache.hadoop.hdfs.server.datanode.BlockMetadataHeader;
+import org.apache.hadoop.hdfs.server.datanode.LocalReplica;
+import org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaState;
+import org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaStateStore;
 import org.apache.hadoop.hdfs.server.datanode.DataStorage;
 import org.apache.hadoop.hdfs.server.datanode.DatanodeUtil;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaInfo;
@@ -123,6 +127,53 @@ public class BlockPoolSlice {
   private final FileIoProvider fileIoProvider;
   private final Configuration config;
   private final File bpDir;
+  private final DatacenterAsyncReplicaStateStore asyncReplicaStates;
+  // Startup-only sources. They remain read-only after repair; future writer admission
+  // must explicitly fence/consume this quarantine, never infer permission from a grant.
+  private final java.util.concurrent.ConcurrentMap<Long, Boolean> asyncPending =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  private final java.util.concurrent.ConcurrentMap<Long, ReplicaInfo> asyncReadable =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  // Populated only after startup replay and full verification of each sealed destination.
+  private final java.util.Set<Long> recoveredWriterPlacements =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  ReplicaInfo protectedPublished(long blockId) {
+    return asyncReadable.get(blockId);
+  }
+
+  void protectedPublished(ReplicaInfo replica) {
+    asyncReadable.put(replica.getBlockId(), replica);
+  }
+
+  void protectedWithdraw(long blockId) {
+    asyncReadable.remove(blockId);
+  }
+
+  void protectedPublicationRecovered(long blockId) {
+    asyncPending.remove(blockId);
+  }
+
+  Boolean protectedPendingLocation(long blockId) {
+    return asyncPending.get(blockId);
+  }
+
+  LocalReplica protectedPendingSource(DatacenterAsyncReplicaState state) throws IOException {
+    ExtendedBlock block = state.getBlock();
+    Boolean finalized = asyncPending.get(block.getBlockId());
+    if (finalized == null || finalized != state.isFinalized()) {
+      throw new IOException("No matching startup-quarantined protected source");
+    }
+    File directory = finalized ? DatanodeUtil.idToBlockDir(finalizedDir, block.getBlockId())
+        : rbwDir;
+    return (LocalReplica) new ReplicaBuilder(finalized ? ReplicaState.FINALIZED : ReplicaState.RBW)
+        .setBlockId(block.getBlockId()).setGenerationStamp(block.getGenerationStamp())
+        .setLength(state.getVisiblePrefix()).setFsVolume(volume).setDirectoryToUse(directory)
+        .build();
+  }
+
 
   private static ForkJoinPool addReplicaThreadPool = null;
   private static final int VOLUMES_REPLICA_ADD_THREADPOOL_SIZE = Runtime
@@ -155,6 +206,10 @@ public class BlockPoolSlice {
     this.volume = volume;
     this.fileIoProvider = volume.getFileIoProvider();
     this.currentDir = new File(bpDir, DataStorage.STORAGE_DIR_CURRENT);
+    FsDatasetImpl owner = volume.getDataset() instanceof FsDatasetImpl
+        ? (FsDatasetImpl) volume.getDataset() : null;
+    this.asyncReplicaStates = owner == null || owner.datanode == null ? null
+        : owner.datanode.openDatacenterAsyncReplicaStateStore(bpid, volume);
     this.finalizedDir = new File(
         currentDir, DataStorage.STORAGE_DIR_FINALIZED);
     this.lazypersistDir = new File(currentDir, DataStorage.STORAGE_DIR_LAZY_PERSIST);
@@ -502,7 +557,26 @@ public class BlockPoolSlice {
           "Recovered " + numRecovered + " replicas from " + lazypersistDir);
     }
 
-    boolean success = readReplicasFromCache(volumeMap, lazyWriteReplicaMap);
+    recoveredWriterPlacements.clear();
+    if (asyncReplicaStates != null) {
+      for (long block : asyncReplicaStates.writerPlacementBlocks()) {
+        if (asyncReplicaStates.hasArmedBlockRelease(block)) {
+          continue;
+        }
+        try {
+          asyncReplicaStates.placeSealedWriter(block, true, () -> { },
+              (sealed, destination) -> DatacenterAsyncReplicaVerifier.verifyWriterPlacement(
+                  volume, sealed, destination, () -> { }));
+          recoveredWriterPlacements.add(block);
+        } catch (IOException failure) {
+          LOG.warn("Retaining incomplete successor placement {}:{}", bpid, block, failure);
+        }
+      }
+    }
+
+    // Native cache does not describe protected/pending state; never let it skip that scan.
+    boolean success = asyncReplicaStates == null
+        && readReplicasFromCache(volumeMap, lazyWriteReplicaMap);
     if (!success) {
       List<IOException> exceptions = Collections
           .synchronizedList(new ArrayList<IOException>());
@@ -645,6 +719,60 @@ public class BlockPoolSlice {
     ReplicaInfo newReplica = null;
     long blockId = block.getBlockId();
     long genStamp = block.getGenerationStamp();
+    File dataFile = isFinalized
+        ? new File(DatanodeUtil.idToBlockDir(finalizedDir, blockId), block.getBlockName())
+        : new File(rbwDir, block.getBlockName());
+    File metadataFile = FsDatasetUtil.getMetaFile(dataFile, genStamp);
+    if (asyncReplicaStates != null && asyncReplicaStates.hasArmedBlockRelease(blockId)) {
+      return;
+    }
+    boolean recoveredWriter = isFinalized && recoveredWriterPlacements.contains(blockId);
+    if (asyncReplicaStates != null && asyncReplicaStates.hasWriterTransition(blockId)
+        && !recoveredWriter) {
+      asyncPending.put(blockId, isFinalized);
+      FsDatasetImpl.LOG.warn("Retaining writer-transition incarnation {}:{}", bpid, blockId);
+      return;
+    }
+    if (asyncReplicaStates != null && asyncReplicaStates.hasRetirement(blockId)) {
+      asyncPending.put(blockId, isFinalized);
+      FsDatasetImpl.LOG.warn("Retaining retired physical incarnation {}:{}", bpid, blockId);
+      return;
+    }
+    if (asyncReplicaStates != null && asyncReplicaStates.hasPendingPublication(blockId)) {
+      asyncPending.put(blockId, isFinalized);
+      FsDatasetImpl.LOG.warn("Retaining unfinished prefix publication {}:{}", bpid, blockId);
+      return;
+    }
+    boolean label = asyncReplicaStates != null && asyncReplicaStates.hasState(blockId);
+    boolean protectedHeader = (asyncReplicaStates != null || !isFinalized)
+        && DatacenterAsyncReplicaProtection.metadataIsProtected(metadataFile);
+    if (label || protectedHeader) {
+      if (!isFinalized) {
+        // NO native integrity/truncate/restart-meta cleanup for a protected RBW.
+        // Aware recovery must verify the persisted visible/durable prefix first.
+        asyncPending.put(blockId, false);
+        FsDatasetImpl.LOG.info("Retaining protected RBW {}:{} for aware recovery", bpid, blockId);
+        return;
+      }
+      try {
+        if (!protectedHeader || asyncReplicaStates == null) {
+          throw new IOException("Incomplete protected replica classification");
+        }
+        DatacenterAsyncReplicaState state = asyncReplicaStates.read(blockId);
+        ExtendedBlock recorded = state.getBlock();
+        if (!state.isFinalized() || !recorded.getBlockPoolId().equals(bpid)
+            || recorded.getBlockId() != blockId || recorded.getGenerationStamp() != genStamp
+            || recorded.getNumBytes() != block.getNumBytes()
+            || dataFile.length() != recorded.getNumBytes()) {
+          throw new IOException("Protected finalized replica differs from its local state");
+        }
+      } catch (IOException pending) {
+        asyncPending.put(blockId, true);
+        FsDatasetImpl.LOG.warn("Retaining protected replica {}:{} pending aware recovery: {}",
+            bpid, blockId, pending.getMessage());
+        return;
+      }
+    }
     if (isFinalized) {
       newReplica = new ReplicaBuilder(ReplicaState.FINALIZED)
           .setBlockId(blockId)
@@ -718,6 +846,10 @@ public class BlockPoolSlice {
           (FsVolumeImpl) newReplica.getVolume(), 0);
     } else {
       lazyWriteReplicaMap.discardReplica(bpid, blockId, false);
+    }
+    if (recoveredWriter && newReplica.getVolume() == volume && newReplica.getState()
+        == ReplicaState.FINALIZED && newReplica.getGenerationStamp() == genStamp) {
+      protectedPublished(newReplica);
     }
     if (oldReplica == null) {
       incrNumBlocks();
@@ -798,6 +930,12 @@ public class BlockPoolSlice {
       final ReplicaInfo replica1, final ReplicaInfo replica2,
       final ReplicaMap volumeMap) throws IOException {
 
+    if (DatacenterAsyncReplicaProtection.isProtected(bpid, replica1)
+        || DatacenterAsyncReplicaProtection.isProtected(bpid, replica2)) {
+      FsDatasetImpl.LOG.info("Retaining duplicate protected replica {}:{} for aware reconciliation",
+          bpid, replica1.getBlockId());
+      return replica2; // addAndGet retained the existing mapping; delete neither physical copy.
+    }
     if (!deleteDuplicateReplicas) {
       // Leave both block replicas in place.
       return replica1;

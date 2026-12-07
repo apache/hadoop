@@ -120,6 +120,7 @@ import static org.apache.hadoop.ha.HAServiceProtocol.HAServiceState.OBSERVER;
 
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicyInfo;
 
+import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterFilePolicy;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockInfoStriped;
 import org.apache.hadoop.hdfs.server.namenode.fgl.FSNLockManager;
 import org.apache.hadoop.thirdparty.com.google.common.collect.Maps;
@@ -241,6 +242,7 @@ import org.apache.hadoop.hdfs.protocol.CacheDirectiveInfo;
 import org.apache.hadoop.hdfs.protocol.CachePoolEntry;
 import org.apache.hadoop.hdfs.protocol.CachePoolInfo;
 import org.apache.hadoop.hdfs.protocol.ClientProtocol;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadBoundary;
 import org.apache.hadoop.hdfs.protocol.DatanodeID;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo.DatanodeInfoBuilder;
@@ -514,6 +516,23 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
   private final UserGroupInformation fsOwner;
   private final String supergroup;
   private final boolean standbyShouldCheckpoint;
+  private final boolean standbyReadsEnabled;
+  private final boolean autonomousReadsEnabled;
+  private static final String DFS_NAMENODE_ASYNC_PREFIX_READ_ROUTING =
+      "dfs.namenode.datacenter.async.prefix.read.routing.enabled";
+  private final boolean asyncPrefixReadRouting;
+  private final DatacenterAsyncNamespace datacenterAsyncNamespace;
+  private final String asyncActivationPool;
+  private final DatacenterAsyncDeliveryMonitor asyncDeliveryMonitor;
+  private final DatacenterAsyncRetirementMonitor asyncRetirementMonitor;
+  private final DatacenterAsyncReclamationMonitor asyncReclamationMonitor;
+  private final AutonomousReadSessions autonomousReadSessions;
+  private final AutonomousReadStaticSecurity autonomousStaticSecurity;
+  private final boolean autonomousServiceAuthorizationEnabled;
+  private volatile Object autonomousReadGeneration = new Object();
+  private final AutonomousReadNodeService autonomousReadNodeService =
+      new AutonomousReadNodeService(this);
+  private final long standbyReadCatchupTimeoutMs;
   private final boolean isSnapshotTrashRootEnabled;
   private final int snapshotDiffReportLimit;
 
@@ -739,6 +758,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    * Clear all loaded data
    */
   void clear() {
+    invalidateAutonomousReadViews();
     dir.reset();
     dtSecretManager.reset();
     leaseManager.removeAllLeases();
@@ -879,6 +899,14 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    */
   FSNamesystem(Configuration conf, FSImage fsImage, boolean ignoreRetryCache)
       throws IOException {
+    datacenterAsyncNamespace =
+        new DatacenterAsyncNamespace(this, DatacenterAsyncNamespace.preparedAdmission(conf));
+    asyncActivationPool = conf.getTrimmed(
+        DFSConfigKeys.DFS_NAMENODE_DATACENTER_ASYNC_ACTIVATE_POOL_KEY);
+    asyncDeliveryMonitor = new DatacenterAsyncDeliveryMonitor(this, conf);
+    asyncPrefixReadRouting = conf.getBoolean(DFS_NAMENODE_ASYNC_PREFIX_READ_ROUTING, false);
+    asyncRetirementMonitor = new DatacenterAsyncRetirementMonitor(this, conf);
+    asyncReclamationMonitor = new DatacenterAsyncReclamationMonitor(this, conf);
     provider = DFSUtil.createKeyProviderCryptoExtension(conf);
     LOG.info("KeyProvider: " + provider);
     checkForAsyncLogEnabledByOldConfigs(conf);
@@ -893,13 +921,11 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
         FSNLockManager.class);
     fsLock = createLock(lockKlass, conf, detailedLockHoldTimeMetrics);
     cpLock = new ReentrantLock();
-
     this.fsImage = fsImage;
     try {
       resourceRecheckInterval = conf.getLong(
           DFS_NAMENODE_RESOURCE_CHECK_INTERVAL_KEY,
           DFS_NAMENODE_RESOURCE_CHECK_INTERVAL_DEFAULT);
-
       this.fsOwner = UserGroupInformation.getCurrentUser();
       this.supergroup = conf.get(DFS_PERMISSIONS_SUPERUSERGROUP_KEY, 
                                  DFS_PERMISSIONS_SUPERUSERGROUP_DEFAULT);
@@ -912,7 +938,6 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       this.isStoragePolicySuperuserOnly =
           conf.getBoolean(DFS_STORAGE_POLICY_PERMISSIONS_SUPERUSER_ONLY_KEY,
               DFS_STORAGE_POLICY_PERMISSIONS_SUPERUSER_ONLY_DEFAULT);
-
       this.snapshotDiffReportLimit =
           conf.getInt(DFS_NAMENODE_SNAPSHOT_DIFF_LISTING_LIMIT,
               DFS_NAMENODE_SNAPSHOT_DIFF_LISTING_LIMIT_DEFAULT);
@@ -999,9 +1024,27 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       this.maxCorruptFileBlocksReturn = conf.getInt(
           DFSConfigKeys.DFS_NAMENODE_MAX_CORRUPT_FILE_BLOCKS_RETURNED_KEY,
           DFSConfigKeys.DFS_NAMENODE_MAX_CORRUPT_FILE_BLOCKS_RETURNED_DEFAULT);
-
       this.dtpReplaceDatanodeOnFailure = ReplaceDatanodeOnFailure.get(conf);
       
+      this.autonomousReadsEnabled = conf.getBoolean(
+          DFSConfigKeys.DFS_NAMENODE_AUTONOMOUS_READS_ENABLED_KEY,
+          DFSConfigKeys.DFS_NAMENODE_AUTONOMOUS_READS_ENABLED_DEFAULT);
+      this.autonomousStaticSecurity = autonomousReadsEnabled && conf.getBoolean(
+          DFSConfigKeys.DFS_NAMENODE_AUTONOMOUS_STATIC_SECURITY_ENABLED_KEY,
+          DFSConfigKeys.DFS_NAMENODE_AUTONOMOUS_STATIC_SECURITY_ENABLED_DEFAULT)
+          ? new AutonomousReadStaticSecurity(fsOwner.getShortUserName(), supergroup) : null;
+      this.autonomousServiceAuthorizationEnabled = conf.getBoolean(
+          "hadoop.security.authorization", false);
+      this.autonomousReadSessions = AutonomousReadSessions.create(this, conf);
+      this.standbyReadsEnabled = conf.getBoolean(
+          DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_ENABLED_KEY,
+          DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_ENABLED_DEFAULT);
+      this.standbyReadCatchupTimeoutMs = conf.getTimeDuration(
+          DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_CATCHUP_TIMEOUT_KEY,
+          DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_CATCHUP_TIMEOUT_DEFAULT,
+          TimeUnit.MILLISECONDS);
+      Preconditions.checkArgument(!standbyReadsEnabled || standbyReadCatchupTimeoutMs > 0,
+          "Standby read catch-up timeout must be positive");
       this.standbyShouldCheckpoint = conf.getBoolean(
           DFS_HA_STANDBY_CHECKPOINTS_KEY, DFS_HA_STANDBY_CHECKPOINTS_DEFAULT);
       // # edit autoroll threshold is a multiple of the checkpoint threshold 
@@ -1310,6 +1353,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       if (RollingUpgradeStartupOption.ROLLBACK.matches(startOpt)) {
         rollingUpgradeInfo = null;
       }
+      DatacenterMovementBarrier.initialize(this);
+      datacenterAsyncNamespace.validateAll(false);
       final boolean needToSave = staleImage && !haEnabled && !isRollingUpgrade(); 
       LOG.info("Need to save fs image? " + needToSave
           + " (staleImage=" + staleImage + ", haEnabled=" + haEnabled
@@ -1422,6 +1467,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    * @throws IOException
    */
   void startActiveServices() throws IOException {
+    invalidateAutonomousReadViews();
     startingActiveService = true;
     LOG.info("Starting services required for active state");
     writeLock(RwLockMode.GLOBAL);
@@ -1462,6 +1508,10 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
         editLog.setNextTxId(nextTxId);
 
         getFSImage().editLog.openForWrite(getEffectiveLayoutVersion());
+      }
+
+      if (getBlockPoolId().equals(asyncActivationPool)) {
+        datacenterAsyncNamespace.activateOnPromotion();
       }
 
       // Initialize the quota.
@@ -1517,6 +1567,9 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       if (blockManager.getSPSManager() != null) {
         blockManager.getSPSManager().start();
       }
+      asyncDeliveryMonitor.start();
+      asyncRetirementMonitor.start();
+      asyncReclamationMonitor.start();
     } finally {
       startingActiveService = false;
       blockManager.checkSafeMode();
@@ -1553,6 +1606,10 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    * Stop services required in active state
    */
   void stopActiveServices() {
+    asyncReclamationMonitor.stop();
+    asyncRetirementMonitor.stop();
+    asyncDeliveryMonitor.stop();
+    invalidateAutonomousReadViews();
     LOG.info("Stopping services started for active state");
     writeLock(RwLockMode.GLOBAL);
     try {
@@ -1613,6 +1670,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    */
   void startStandbyServices(final Configuration conf, boolean isObserver)
       throws IOException {
+    invalidateAutonomousReadViews();
     LOG.info("Starting services required for " +
         (isObserver ? "observer" : "standby") + " state");
     if (!getFSImage().editLog.isOpenForRead()) {
@@ -1633,6 +1691,9 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       LOG.info("Standby should not enter safe mode when resources are low, exiting safe mode.");
       leaveSafeMode(false);
     }
+    if (!isObserver) {
+      autonomousReadNodeService.start(conf, autonomousReadGeneration);
+    }
   }
 
   /**
@@ -1652,6 +1713,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    * currently being taken.
    */
   void prepareToStopStandbyServices() throws ServiceFailedException {
+    invalidateAutonomousReadViews();
     if (standbyCheckpointer != null) {
       standbyCheckpointer.cancelAndPreventCheckpoints(
           "About to leave standby state");
@@ -1660,6 +1722,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
 
   /** Stop services required in standby state */
   void stopStandbyServices() throws IOException {
+    invalidateAutonomousReadViews();
     HAServiceState curState = getState() == OBSERVER? OBSERVER : STANDBY;
     LOG.info("Stopping services started for {} state", curState);
     if (standbyCheckpointer != null) {
@@ -1671,6 +1734,120 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     if (dir != null && getFSImage() != null && getFSImage().editLog != null) {
       getFSImage().editLog.close();
     }
+  }
+
+  private void invalidateAutonomousReadViews() {
+    autonomousReadGeneration = new Object();
+    if (autonomousReadSessions != null) {
+      autonomousReadSessions.invalidate();
+    }
+    autonomousReadNodeService.stop();
+  }
+
+  @VisibleForTesting
+  boolean isAsyncReclamationMonitorRunning() {
+    return asyncReclamationMonitor.isRunning();
+  }
+
+  boolean isAsyncRetirementMonitorRunning() {
+    return asyncRetirementMonitor.isRunning();
+  }
+
+  boolean areAutonomousReadSessionsEnabled() {
+    return autonomousReadSessions != null;
+  }
+
+  /** Monotonic async suppression index only, not live inventory or mutation authority. */
+  @Override
+  public boolean isDatacenterAsyncRetiredReplica(ExtendedBlock block, String uuid) {
+    return datacenterAsyncNamespace != null
+        && datacenterAsyncNamespace.isRetiredReplica(block, uuid);
+  }
+
+  DatacenterAsyncNamespace getDatacenterAsyncNamespace() {
+    return datacenterAsyncNamespace;
+  }
+
+  @Override
+  public void prioritizeDatacenterAsyncRepair(long fileId, ExtendedBlock block) throws IOException {
+    datacenterAsyncNamespace.prioritizeRepair(fileId, block);
+  }
+
+  AutonomousReadSessions getAutonomousReadSessions() throws IOException {
+    if (autonomousReadSessions == null) {
+      throw new UnsupportedActionException("Autonomous sessions are disabled");
+    }
+    return autonomousReadSessions;
+  }
+
+  AutonomousReadNodeService getAutonomousReadNodeService() {
+    return autonomousReadNodeService;
+  }
+
+  /** Internal metadata view; no user RPC or isolation permission is granted. */
+  AutonomousReadView openAutonomousReadView(long maxAgeMs,
+      AutonomousReadIsolationController.Settings isolationSettings) throws IOException {
+    readLock(RwLockMode.GLOBAL);
+    try {
+      if (!autonomousReadsEnabled) {
+        throw new UnsupportedActionException("Autonomous reads are disabled");
+      }
+      if (!fsRunning || getState() != STANDBY) {
+        throw new StandbyException("Autonomous receiving views require running standby");
+      }
+      return new AutonomousReadView(this,
+          new AutonomousReadProofReceiver(getBlockPoolId(), maxAgeMs), autonomousReadGeneration,
+          new AutonomousReadIsolationController(isolationSettings));
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "openAutonomousReadView");
+    }
+  }
+
+  boolean isAutonomousReadViewCurrent(Object generation) {
+    return fsRunning && autonomousReadGeneration == generation && getState() == STANDBY;
+  }
+
+  AutonomousReadBoundary getAutonomousReadBoundary(String receiverId, long minimumTxId)
+      throws IOException {
+    checkSuperuserPrivilege("getAutonomousReadBoundary");
+    if (!autonomousReadsEnabled) {
+      throw new UnsupportedActionException("Autonomous reads are disabled");
+    }
+    if (receiverId == null || receiverId.isEmpty() || receiverId.length() > 128
+        || minimumTxId < 0) {
+      throw new IOException("Invalid autonomous boundary request");
+    }
+    readLock(RwLockMode.GLOBAL);
+    try {
+      if (getState() != ACTIVE) {
+        throw new StandbyException("Only active can confirm an autonomous boundary");
+      }
+      AutonomousReadBoundary boundary = getEditLog().confirmAutonomousReadBoundary(
+          getBlockPoolId(), receiverId, minimumTxId);
+      AutonomousReadStaticSecurity.Snapshot security = getAutonomousStaticSecuritySnapshot();
+      return new AutonomousReadBoundary(boundary.getBlockPoolId(), boundary.getReceiverId(),
+          boundary.getWriterEpoch(), boundary.getSyncedTxId(),
+          security == null ? null : security.getDigest());
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "getAutonomousReadBoundary");
+    }
+  }
+
+  AutonomousReadStaticSecurity.Snapshot getAutonomousStaticSecuritySnapshot() {
+    return autonomousStaticSecurity != null && isPermissionEnabled && inodeAttributeProvider == null
+        && !autonomousServiceAuthorizationEnabled ? autonomousStaticSecurity.capture() : null;
+  }
+
+  /**
+   * Token authentication precedes RPC state alignment. A readable Standby may
+   * look up a token here, but its secret manager must still validate it. This
+   * permission does not grant an uncoordinated namespace read.
+   */
+  public void checkTokenReadAllowed() throws StandbyException {
+    if (standbyReadsEnabled && getState() == STANDBY) {
+      return;
+    }
+    checkOperation(OperationCategory.READ);
   }
 
   public void checkOperation(OperationCategory op) throws StandbyException {
@@ -1958,6 +2135,11 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    * them to finish, but a short timeout returns control back to caller.
    */
   void close() {
+    invalidateAutonomousReadViews();
+    autonomousReadNodeService.close();
+    if (autonomousReadSessions != null) {
+      autonomousReadSessions.close();
+    }
     fsRunning = false;
     try {
       stopCommonServices();
@@ -2004,6 +2186,11 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    */
   public BlocksWithLocations getBlocks(DatanodeID datanode, long size, long
       minimumBlockSize, long timeInterval, StorageType storageType) throws IOException {
+    return getBlocks(datanode, size, minimumBlockSize, timeInterval, storageType, false);
+  }
+
+  public BlocksWithLocations getBlocks(DatanodeID datanode, long size, long minimumBlockSize,
+      long timeInterval, StorageType storageType, boolean profileMovementAware) throws IOException {
     OperationCategory checkOp =
         isGetBlocksCheckOperationEnabled ? OperationCategory.READ :
             OperationCategory.UNCHECKED;
@@ -2012,9 +2199,35 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     try {
       checkOperation(checkOp);
       return getBlockManager().getBlocksWithLocations(datanode, size,
-          minimumBlockSize, timeInterval, storageType);
+          minimumBlockSize, timeInterval, storageType, profileMovementAware);
     } finally {
       readUnlock(RwLockMode.BM, "getBlocks");
+    }
+  }
+
+  boolean checkDatacenterBlockMovement(DatanodeRegistration target, ExtendedBlock block,
+      String sourceUuid, StorageType type) throws IOException {
+    // Authorization permits a mutating transfer; readable standby must never grant it.
+    checkOperation(OperationCategory.WRITE);
+    readLock(RwLockMode.BM);
+    try {
+      checkOperation(OperationCategory.WRITE);
+      checkNameNodeSafeMode("Cannot admit block movement");
+      return blockManager.checkDatacenterBlockMovement(target, block, sourceUuid, type);
+    } finally {
+      readUnlock(RwLockMode.BM, "checkDatacenterBlockMovement");
+    }
+  }
+
+  public BlocksWithLocations.BlockWithLocations getBlockMovementInfo(ExtendedBlock block,
+      DatanodeID source) throws IOException {
+    checkOperation(OperationCategory.READ);
+    readLock(RwLockMode.BM);
+    try {
+      checkOperation(OperationCategory.READ);
+      return blockManager.getBlockMovementInfo(block, source);
+    } finally {
+      readUnlock(RwLockMode.BM, "getBlockMovementInfo");
     }
   }
 
@@ -2238,9 +2451,15 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    */
   LocatedBlocks getBlockLocations(String clientMachine, String srcArg,
       long offset, long length) throws IOException {
+    return getBlockLocations(clientMachine, srcArg, offset, length, false);
+  }
+
+  LocatedBlocks getBlockLocations(String clientMachine, String srcArg, long offset, long length,
+      boolean acceptConfirmedAsyncPrefix) throws IOException {
     final String operationName = "open";
     checkOperation(OperationCategory.READ);
     GetBlockLocationsResult res = null;
+    LocatedBlocks routed = null;
     final FSPermissionChecker pc = getPermissionChecker();
     FSPermissionChecker.setOperationType(operationName);
     final INode inode;
@@ -2258,16 +2477,19 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
               SafeModeException se = newSafemodeException(
                   "Zero blocklocations for " + srcArg);
               if (haEnabled && haContext != null &&
-                  (haContext.getState().getServiceState() == ACTIVE ||
-                      haContext.getState().getServiceState() == OBSERVER)) {
+                  (haContext.getState().getServiceState() == ACTIVE || isReadReplica())) {
                 throw new RetriableException(se);
               } else {
                 throw se;
               }
             }
           }
-        } else if (isObserver()) {
+        } else if (isReadReplica()) {
           checkBlockLocationsWhenObserver(res.blocks, srcArg);
+        } else if (asyncPrefixReadRouting && acceptConfirmedAsyncPrefix
+            && !res.getIIp().isSnapshot() && haContext != null
+            && haContext.getState().getServiceState() == ACTIVE) {
+          routed = datacenterAsyncNamespace.withConfirmedReadLocations(inode.getId(), res.blocks);
         }
       } finally {
         readUnlock(RwLockMode.GLOBAL, operationName, getLockReportInfoSupplier(srcArg));
@@ -2307,7 +2529,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       }
     }
 
-    LocatedBlocks blocks = res.blocks;
+    LocatedBlocks blocks = routed == null ? res.blocks : routed;
     sortLocatedBlocks(clientMachine, blocks);
     return blocks;
   }
@@ -2315,12 +2537,9 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
   private void sortLocatedBlocks(String clientMachine, LocatedBlocks blocks) {
     if (blocks != null) {
       List<LocatedBlock> blkList = blocks.getLocatedBlocks();
-      if (blkList == null || blkList.size() == 0) {
-        // simply return, block list is empty
-        return;
+      if (blkList != null && !blkList.isEmpty()) {
+        blockManager.getDatanodeManager().sortLocatedBlocks(clientMachine, blkList);
       }
-      blockManager.getDatanodeManager().sortLocatedBlocks(clientMachine,
-          blkList);
 
       // lastBlock is not part of getLocatedBlocks(), might need to sort it too
       LocatedBlock lastBlock = blocks.getLastLocatedBlock();
@@ -2762,19 +2981,39 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       boolean createParent, short replication, long blockSize,
       CryptoProtocolVersion[] supportedVersions, String ecPolicyName,
       String storagePolicy, boolean logRetryCache) throws IOException {
+    return startFileMode(src, permissions, holder, clientMachine, flag, createParent,
+        replication, blockSize, supportedVersions, ecPolicyName, storagePolicy, logRetryCache,
+        false);
+  }
 
+  /** Internal born-v2 create, not a public client entry until the complete writer is connected. */
+  HdfsFileStatus startDatacenterAsyncFile(String src, PermissionStatus permissions,
+      String holder, String clientMachine, EnumSet<CreateFlag> flag,
+      boolean createParent, short replication, long blockSize,
+      CryptoProtocolVersion[] supportedVersions, String ecPolicyName,
+      String storagePolicy, boolean logRetryCache) throws IOException {
+    return startFileMode(src, permissions, holder, clientMachine, flag, createParent,
+        replication, blockSize, supportedVersions, ecPolicyName, storagePolicy, logRetryCache,
+        true);
+  }
+
+  private HdfsFileStatus startFileMode(String src, PermissionStatus permissions,
+      String holder, String clientMachine, EnumSet<CreateFlag> flag,
+      boolean createParent, short replication, long blockSize,
+      CryptoProtocolVersion[] supportedVersions, String ecPolicyName,
+      String storagePolicy, boolean logRetryCache, boolean datacenterAsync) throws IOException {
     HdfsFileStatus status;
-    final String operationName = "create";
+    final String operationName = datacenterAsync ? "createDatacenterAsync" : "create";
     FSPermissionChecker.setOperationType(operationName);
     try {
       status = startFileInt(src, permissions, holder, clientMachine, flag,
           createParent, replication, blockSize, supportedVersions, ecPolicyName,
-          storagePolicy, logRetryCache);
+          storagePolicy, logRetryCache, datacenterAsync);
     } catch (AccessControlException e) {
-      logAuditEvent(false, "create", src);
+      logAuditEvent(false, operationName, src);
       throw e;
     }
-    logAuditEvent(true, "create", src, status);
+    logAuditEvent(true, operationName, src, status);
     return status;
   }
 
@@ -2782,7 +3021,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       PermissionStatus permissions, String holder, String clientMachine,
       EnumSet<CreateFlag> flag, boolean createParent, short replication,
       long blockSize, CryptoProtocolVersion[] supportedVersions,
-      String ecPolicyName, String storagePolicy, boolean logRetryCache)
+      String ecPolicyName, String storagePolicy, boolean logRetryCache, boolean datacenterAsync)
       throws IOException {
     if (NameNode.stateChangeLog.isDebugEnabled()) {
       StringBuilder builder = new StringBuilder();
@@ -2875,7 +3114,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
         stat = FSDirWriteFileOp.startFile(this, iip, permissions, holder,
             clientMachine, flag, createParent, replication, blockSize, feInfo,
             toRemoveBlocks, shouldReplicate, ecPolicyName, storagePolicy,
-            logRetryCache);
+            logRetryCache, datacenterAsync);
       } catch (IOException e) {
         skipSync = e instanceof StandbyException;
         throw e;
@@ -3153,6 +3392,162 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     return lb;
   }
 
+  /** Internal fresh allocation result. Public stream admission remains disabled. */
+  static final class AsyncAllocation {
+    final LocatedBlock located;
+    final org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation reserved;
+    final byte[] grant;
+    private AsyncAllocation(LocatedBlock located,
+        org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation reserved,
+        byte[] grant) {
+      this.located = located;
+      this.reserved = reserved;
+      this.grant = grant.clone();
+    }
+  }
+
+  /** First block/retry compatibility entry; cannot silently allocate a successor. */
+  AsyncAllocation allocateDatacenterAsyncBlock(String src, long fileId, String holder,
+      org.apache.hadoop.util.DataChecksum checksum) throws IOException {
+    return allocateDatacenterAsyncBlock(src, fileId, holder, null, checksum);
+  }
+
+  AsyncAllocation allocateDatacenterAsyncBlock(String src, long fileId, String holder,
+      ExtendedBlock previous, org.apache.hadoop.util.DataChecksum checksum) throws IOException {
+    org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation reservation;
+    LocatedBlock located;
+    checkOperation(OperationCategory.WRITE);
+    writeLock(RwLockMode.GLOBAL);
+    boolean sync = false;
+    try {
+      checkOperation(OperationCategory.WRITE);
+      checkNameNodeSafeMode("Cannot allocate async block " + src);
+      getDatacenterAsyncNamespace().requireNewAsyncFile();
+      if (fileId <= 0 || holder == null || holder.isEmpty() || checksum == null) {
+        throw new IOException("Missing native async allocation identity/checksum");
+      }
+      var pc = getPermissionChecker();
+      var iip = dir.resolvePath(pc, src, fileId);
+      var file = checkLease(iip, holder, fileId);
+      if (isPermissionEnabled) {
+        dir.checkPathAccess(pc, iip, FsAction.WRITE);
+      }
+      var contract = file.getDatacenterAsyncContract();
+      if (file.getId() != fileId || file.isStriped() || contract == null) {
+        throw new IOException("Async allocation requires the exact born-v2 replicated file");
+      }
+      if ((checksum.getChecksumType() != org.apache.hadoop.util.DataChecksum.Type.CRC32
+          && checksum.getChecksumType() != org.apache.hadoop.util.DataChecksum.Type.CRC32C)
+          || checksum.getBytesPerChecksum() <= 0 || checksum.getBytesPerChecksum() > 1024 * 1024
+          || file.getPreferredBlockSize() % checksum.getBytesPerChecksum() != 0) {
+        throw new IOException("Async block size must preserve the native checksum boundary");
+      }
+      var placement = blockManager.getBlockPlacementPolicy();
+      if (!(placement instanceof org.apache.hadoop.hdfs.server.blockmanagement
+          .BlockPlacementPolicyDatacenter)) {
+        throw new IOException("Native datacenter placement required");
+      }
+      var policy = (org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyDatacenter)
+          placement;
+      var limits = policy.getAsyncAdmissionLimits();
+      long epoch = getEditLog().getActiveQJMWriterEpoch();
+      var blocks = file.getBlocks();
+      var last = file.getLastBlock();
+      boolean retry = last != null && !last.isComplete();
+      BlockInfo expectedPrevious = retry ? blocks.length < 2 ? null : blocks[blocks.length - 2]
+          : last;
+      if ((previous == null) != (expectedPrevious == null)
+          || (previous != null && (!getBlockPoolId().equals(previous.getBlockPoolId())
+              || !Block.matchingIdAndGenStamp(previous.getLocalBlock(), expectedPrevious)
+              || previous.getNumBytes() != expectedPrevious.getNumBytes()))) {
+        throw new IOException("Async allocation changes its exact previous sealed block");
+      }
+      getDatacenterAsyncNamespace().validateAllocationPredecessors(file, retry);
+      long startOffset = file.computeFileSize() - (retry ? last.getNumBytes() : 0);
+      if (retry) {
+        if (last.getNumBytes() != 0) {
+          throw new IOException("Nonempty async allocation requires aware writer recovery");
+        }
+        policy.validateAsyncAdmissionContract(contract, file.getFileReplication());
+        var version = new ExtendedBlock(getExtendedBlock(file.getLastBlock()));
+        reservation = getDatacenterAsyncNamespace().reservationForWriter(fileId, version);
+        if (!java.util.Arrays.equals(reservation.getPipelineIntent().getChecksum().getHeader(),
+            checksum.getHeader())) {
+          throw new IOException("Allocation retry changes the immutable checksum specification");
+        }
+        var members = reservation.getPipelineIntent().getMembers();
+        DatanodeStorageInfo[] targets = new DatanodeStorageInfo[members.size()];
+        for (int n = 0; n < members.size(); n++) {
+          var member = members.get(n);
+          var dn = blockManager.getDatanodeManager().getDatanode(member.getDatanodeUuid());
+          targets[n] = dn == null ? null : dn.getStorageInfo(member.getStorageId());
+          policy.validateAsyncIntentStorage(contract, member, targets[n]);
+        }
+        located = BlockManager.newLocatedBlock(version, file.getLastBlock(), targets, startOffset);
+      } else {
+        if (file.getBlocks().length >= maxBlocksPerFile) {
+          throw new IOException("Async file has reached the native block count limit");
+        }
+        var writer = blockManager.getDatanodeManager().getDatanodeByHost(
+            file.getFileUnderConstructionFeature().getClientMachine());
+        var targets = policy.chooseAsyncLocalTargets(contract, file.getFileReplication(), src,
+            writer, Collections.emptySet(), file.getPreferredBlockSize(),
+            blockManager.getStoragePolicy(file.getStoragePolicyID()),
+            EnumSet.noneOf(AddBlockFlag.class),
+            dn -> {
+              try {
+                getDatacenterAsyncNamespace().installedFreshWriterBoot(dn.getDatanodeUuid(), epoch);
+                return true;
+              } catch (IOException unavailable) {
+                return false;
+              }
+            });
+        sync = true; // Native block ID/GS edits may be logged even on a later quota refusal.
+        Block allocated = createNewBlock(BlockType.CONTIGUOUS);
+        var capacity = new ExtendedBlock(getExtendedBlock(allocated));
+        capacity.setNumBytes(file.getPreferredBlockSize());
+        var members = new java.util.ArrayList<org.apache.hadoop.hdfs.security.token.block
+            .DatacenterAsyncPipelineIntent.Member>();
+        for (var storage : targets) {
+          var dn = storage.getDatanodeDescriptor();
+          members.add(new org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent
+              .Member(dn.getDatanodeUuid(), storage.getStorageID(), getDatacenterAsyncNamespace()
+                  .installedFreshWriterBoot(dn.getDatanodeUuid(), epoch), dn.getNetworkLocation(),
+                  contract.getPrimaryDatacenter()));
+        }
+        var intent = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent
+            .create(fileId, capacity, epoch, java.util.UUID.randomUUID().toString(),
+                java.util.UUID.randomUUID().toString(),
+                org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBlockRecord
+                    .digest(contract), file.getFileReplication(),
+                members, checksum);
+        reservation = new org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog
+            .Reservation(contract, fileId, getExtendedBlock(allocated),
+                file.getPreferredBlockSize(),
+                file.getFileReplication(), epoch, intent.getStreamId(), intent);
+        getDatacenterAsyncNamespace().checkAllocationCapacity(reservation, limits);
+        var block = FSDirWriteFileOp.saveAllocatedBlock(this, src, iip, allocated, targets,
+            BlockType.CONTIGUOUS); // Native quota charged at full RF, not only local pipeline L.
+        FSDirWriteFileOp.persistNewBlock(this, src, file);
+        getDatacenterAsyncNamespace().stageAllocation(reservation);
+        located = BlockManager.newLocatedBlock(new ExtendedBlock(getExtendedBlock(block)),
+            block, targets, startOffset);
+      }
+    } finally {
+      writeUnlock(RwLockMode.GLOBAL, "allocateDatacenterAsyncBlock");
+      if (sync) {
+        getEditLog().logSync(); // Native block + reservation are durable BEFORE any capability.
+      }
+    }
+    long deadline = Time.now() + 30000;
+    byte[] grant = getDatacenterAsyncNamespace().issueInitialWriterGrant(reservation,
+        false, deadline);
+    located.setBlockToken(blockManager.getBlockTokenSecretManager()
+        .generateDatacenterAsyncTransportToken(getPermissionChecker().getUser(),
+            reservation.getPipelineIntent(), deadline));
+    return new AsyncAllocation(located, reservation, grant);
+  }
+
   /** @see ClientProtocol#getAdditionalDatanode */
   LocatedBlock getAdditionalDatanode(String src, long fileId,
       final ExtendedBlock blk, final DatanodeInfo[] existings,
@@ -3169,6 +3564,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     final byte storagePolicyID;
     final List<DatanodeStorageInfo> chosen;
     final BlockType blockType;
+    final DatacenterFilePolicy fileProfile;
     final String operationName = "getAdditionalDatanode";
     checkOperation(OperationCategory.WRITE);
     final FSPermissionChecker pc = getPermissionChecker();
@@ -3186,6 +3582,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
 
       //check lease
       final INodeFile file = checkLease(iip, clientName, fileId);
+      fileProfile = file.getDatacenterFilePolicy();
+      if (fileProfile != null) { fileProfile.validateReplication(file.getFileReplication()); }
       clientMachine = file.getFileUnderConstructionFeature().getClientMachine();
       clientnode = blockManager.getDatanodeManager().getDatanodeByHost(clientMachine);
       preferredblocksize = file.getPreferredBlockSize();
@@ -3206,9 +3604,11 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     }
 
     // choose new datanodes.
-    final DatanodeStorageInfo[] targets = blockManager.chooseTarget4AdditionalDatanode(
-        src, numAdditionalNodes, clientnode, chosen, 
-        excludes, preferredblocksize, storagePolicyID, blockType);
+    final DatanodeStorageInfo[] targets = fileProfile == null
+        ? blockManager.chooseTarget4AdditionalDatanode(src, numAdditionalNodes, clientnode,
+            chosen, excludes, preferredblocksize, storagePolicyID, blockType)
+        : blockManager.chooseTarget4AdditionalDatanode(src, numAdditionalNodes, clientnode,
+            chosen, excludes, preferredblocksize, storagePolicyID, blockType, fileProfile);
     final LocatedBlock lb = BlockManager.newLocatedBlock(
         blk, targets, -1, false);
     blockManager.setBlockToken(lb, BlockTokenIdentifier.AccessMode.COPY);
@@ -3552,7 +3952,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       logAuditEvent(false, operationName, src);
       throw e;
     }
-    if (needLocation && isObserver() && stat instanceof HdfsLocatedFileStatus) {
+    if (needLocation && isReadReplica() && stat instanceof HdfsLocatedFileStatus) {
       LocatedBlocks lbs = ((HdfsLocatedFileStatus) stat).getLocatedBlocks();
       checkBlockLocationsWhenObserver(lbs, src);
     }
@@ -3730,6 +4130,563 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     logAuditEvent(true, operationName, src);
   }
 
+  /** Authorization prerequisite for native async writer operations; GLOBAL lock held. */
+  private org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation
+      requireDatacenterAsyncWriter(String src, long fileId, String holder, ExtendedBlock block)
+      throws IOException {
+    return requireDatacenterAsyncBlockOwner(src, fileId, holder, block, false);
+  }
+
+  private org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation
+      requireDatacenterAsyncBlockOwner(String src, long fileId, String holder, ExtendedBlock block,
+      boolean allowCompleted) throws IOException {
+    checkOperation(OperationCategory.WRITE);
+    checkNameNodeSafeMode("Cannot checkpoint async file " + src);
+    if (src == null || fileId <= 0 || holder == null || holder.isEmpty() || block == null
+        || !getBlockPoolId().equals(block.getBlockPoolId())) {
+      throw new IOException("Missing exact native async writer identity");
+    }
+    var pc = getPermissionChecker();
+    var iip = dir.resolvePath(pc, src, fileId);
+    var file = checkLease(iip, holder, fileId);
+    var owned = blockManager.getStoredBlock(block.getLocalBlock());
+    boolean member = false;
+    for (var current : file.getBlocks()) {
+      if (current == owned) {
+        member = true;
+        break;
+      }
+    }
+    if (file.getId() != fileId || file.isStriped() || owned == null || !member
+        || owned.getBlockCollectionId() != fileId
+        || owned.getGenerationStamp() != block.getGenerationStamp()
+        || (owned.isComplete() ? !allowCompleted || owned.getNumBytes() != block.getNumBytes()
+            : owned != file.getLastBlock())) {
+      throw new IOException("Async writer does not own this exact open native block");
+    }
+    if (isPermissionEnabled) {
+      dir.checkPathAccess(pc, iip, FsAction.WRITE);
+    }
+    return allowCompleted ? getDatacenterAsyncNamespace().reservationForSeal(fileId, block)
+        : getDatacenterAsyncNamespace().reservationForWriter(fileId, block);
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBlockRecord
+      commitDatacenterAsyncSeal(String src, long fileId, String holder, ExtendedBlock block,
+      String boundary, boolean sync, List<byte[]> receipts) throws IOException {
+    checkOperation(OperationCategory.WRITE);
+    if (block == null) {
+      throw new IOException("Missing native async seal block");
+    }
+    var version = new ExtendedBlock(block);
+    org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation allocation;
+    readLock(RwLockMode.GLOBAL);
+    try {
+      allocation = requireDatacenterAsyncBlockOwner(src, fileId, holder, version, true);
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "authorizeDatacenterAsyncSeal");
+    }
+    return getDatacenterAsyncNamespace().commitSeal(allocation, boundary, version.getNumBytes(),
+        sync, receipts, () -> requireDatacenterAsyncBlockOwner(src, fileId, holder, version, true));
+  }
+
+  /** Persist recovery bounds under current file, lease and block ownership. */
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterRecovery
+      prepareDatacenterAsyncWriterRecovery(String src, long fileId, String holder,
+      ExtendedBlock block, String operation, long acknowledged, long sent) throws IOException {
+    if (block == null) {
+      throw new IOException("Writer recovery needs an exact block");
+    }
+    var version = new ExtendedBlock(block);
+    var state = getDatacenterAsyncNamespace();
+    org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation source;
+    org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation owner;
+    readLock(RwLockMode.GLOBAL);
+    try {
+      owner = requireDatacenterAsyncBlockOwner(src, fileId, holder,
+          state.writerControlBlock(fileId, version), false);
+      var previous = state.writerRecovery(fileId, version);
+      source = previous == null ? owner : previous.getSource();
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "prepareDatacenterAsyncWriterRecoveryOwner");
+    }
+    return state.prepareWriterRecovery(source, operation, acknowledged, sent, () -> {
+      var current = requireDatacenterAsyncBlockOwner(src, fileId, holder,
+          state.writerControlBlock(fileId, version), false);
+      if (!java.util.Arrays.equals(owner.toBytes(), current.toBytes())) {
+        throw new IOException("Writer recovery owner changed while preparing intent");
+      }
+    });
+  }
+
+  byte[] publishDatacenterAsyncWriter(String src, long fileId, String holder,
+      ExtendedBlock source, String operation, String attempt, Configuration conf)
+      throws IOException {
+    var block = new ExtendedBlock(source);
+    return getDatacenterAsyncNamespace().publishWriterFromPipeline(fileId, block, operation,
+        attempt, holder, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder,
+            block), conf);
+  }
+
+  void migrateDatacenterAsyncWriter(String src, long fileId, String holder,
+      ExtendedBlock source, String operation, String attempt, Configuration conf)
+      throws IOException {
+    var block = new ExtendedBlock(source);
+    getDatacenterAsyncNamespace().migrateWriterFromPipeline(fileId, block, operation, attempt,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block), conf);
+  }
+
+  void adoptDatacenterAsyncWriterTarget(String src, long fileId, String holder,
+      ExtendedBlock source, String operation, String attempt, Configuration conf)
+      throws IOException {
+    var block = new ExtendedBlock(source);
+    getDatacenterAsyncNamespace().adoptWriterTargetFromPipeline(fileId, block, operation,
+        attempt, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block), conf);
+  }
+
+  void prepareDatacenterAsyncWriterTarget(String src, long fileId, String holder,
+      ExtendedBlock source, String operation, String attempt, Configuration conf)
+      throws IOException {
+    var block = new ExtendedBlock(source);
+    getDatacenterAsyncNamespace().prepareWriterTargetFromPipeline(fileId, block, operation,
+        attempt, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block), conf);
+  }
+
+  void prepareDatacenterAsyncWriterSuccessorFromPipeline(String src, long fileId, String holder,
+      ExtendedBlock source, String operation, String attempt, Configuration conf)
+      throws IOException {
+    var block = new ExtendedBlock(source);
+    getDatacenterAsyncNamespace().prepareWriterSuccessorFromPipeline(fileId, block, operation,
+        attempt, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block), conf);
+  }
+
+  void freezeDatacenterAsyncWriterPipeline(String src, long fileId, String holder,
+      ExtendedBlock source, String operation, Configuration conf) throws IOException {
+    if (source == null || operation == null) {
+      throw new IOException("Writer pipeline freeze needs an exact source and operation");
+    }
+    var block = new ExtendedBlock(source);
+    getDatacenterAsyncNamespace().freezeWriterPipeline(fileId, block, operation,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block), conf);
+  }
+
+  org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterFreeze.Request
+      prepareDatacenterAsyncWriterFreeze(String src, long fileId, String holder,
+      ExtendedBlock block, String target, long waitMillis) throws IOException {
+    if (block == null) {
+      throw new IOException("Writer freeze needs an exact block");
+    }
+    var head = getDatacenterAsyncNamespace().writerRecovery(fileId, block);
+    return getDatacenterAsyncNamespace().prepareWriterFreeze(head, target, waitMillis,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  void verifyDatacenterAsyncWriterDrain(String src, long fileId, String holder,
+      ExtendedBlock block,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterFreeze.Request request,
+      byte[] receipt) throws IOException {
+    if (block == null) {
+      throw new IOException("Writer freeze needs an exact block");
+    }
+    var head = getDatacenterAsyncNamespace().writerRecovery(fileId, block);
+    getDatacenterAsyncNamespace().verifyWriterDrain(head, request, receipt,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterBarrier
+      recordDatacenterAsyncWriterBarrier(String src, long fileId, String holder,
+      ExtendedBlock block,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterFreeze.Request request,
+      byte[] receipt, long expectedRevision) throws IOException {
+    if (block == null) {
+      throw new IOException("Writer barrier needs an exact block");
+    }
+    var head = getDatacenterAsyncNamespace().writerRecovery(fileId, block);
+    return getDatacenterAsyncNamespace().recordWriterBarrier(head, request, receipt,
+        expectedRevision,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection.Request
+      prepareDatacenterAsyncWriterInspection(String src, long fileId, String holder,
+      ExtendedBlock block, String target, long cut) throws IOException {
+    var head = getDatacenterAsyncNamespace().writerRecovery(fileId, block);
+    return getDatacenterAsyncNamespace().prepareWriterInspection(head, target, cut,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection.Result
+      verifyDatacenterAsyncWriterInspection(String src, long fileId, String holder,
+      ExtendedBlock block,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection.Request request,
+      byte[] response) throws IOException {
+    var head = getDatacenterAsyncNamespace().writerRecovery(fileId, block);
+    return getDatacenterAsyncNamespace().verifyWriterInspection(head, request, response,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  long validateDatacenterAsyncWriterRecoveryCut(String src, long fileId, String holder,
+      ExtendedBlock block,
+      java.util.List<org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection
+          .Request> requests, java.util.List<byte[]> responses) throws IOException {
+    var head = getDatacenterAsyncNamespace().writerRecovery(fileId, block);
+    return getDatacenterAsyncNamespace().validateWriterRecoveryCut(head, requests, responses,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterSuccessor
+      prepareDatacenterAsyncWriterSuccessor(String src, long fileId, String holder,
+      ExtendedBlock block, String attempt,
+      java.util.List<org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection
+          .Request> requests, java.util.List<byte[]> responses) throws IOException {
+    var head = getDatacenterAsyncNamespace().writerRecovery(fileId, block);
+    return getDatacenterAsyncNamespace().prepareWriterSuccessor(head, attempt, requests, responses,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterTransitionCommand.Request
+      prepareDatacenterAsyncWriterTransition(String src, long fileId, String holder,
+      ExtendedBlock block, String target, long wait) throws IOException {
+    var decision = getDatacenterAsyncNamespace().writerSuccessor(fileId, block);
+    return getDatacenterAsyncNamespace().prepareWriterTransition(decision, target, wait,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  byte[] verifyDatacenterAsyncWriterPrepared(String src, long fileId, String holder,
+      ExtendedBlock block,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterTransitionCommand.Request
+          request, byte[] receipt) throws IOException {
+    var decision = getDatacenterAsyncNamespace().writerSuccessor(fileId, block);
+    return getDatacenterAsyncNamespace().verifyWriterPrepared(decision, request, receipt,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTarget
+      pinDatacenterAsyncWriterTarget(String src, long fileId, String holder, ExtendedBlock block,
+      long expectedRevision,
+      java.util.List<org.apache.hadoop.hdfs.security.token.block
+          .DatacenterAsyncWriterTransitionCommand.Request> requests,
+      java.util.List<byte[]> receipts)
+      throws IOException {
+    var decision = getDatacenterAsyncNamespace().writerSuccessor(fileId, block);
+    return getDatacenterAsyncNamespace().pinWriterTarget(decision, expectedRevision, requests,
+        receipts, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTarget
+      pinDatacenterAsyncWriterTargetEvidence(String src, long fileId, String holder,
+      ExtendedBlock block, long expectedRevision,
+      java.util.List<org.apache.hadoop.hdfs.server.blockmanagement
+          .DatacenterAsyncWriterTargetEvidence>
+          evidence) throws IOException {
+    var decision = getDatacenterAsyncNamespace().writerSuccessor(fileId, block);
+    return getDatacenterAsyncNamespace().pinWriterTargetEvidence(decision, expectedRevision,
+        evidence, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand.Request
+      prepareDatacenterAsyncWriterAdoption(String src, long fileId, String holder,
+      ExtendedBlock block,
+      org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTarget target,
+      String receiver) throws IOException {
+    if (target == null || target.getDecision().getHead().getSource().getFileId() != fileId
+        || !target.getDecision().getHead().getSource().getAllocatedBlock().equals(block)
+        || target.getDecision().getHead().getSource().getAllocatedBlock().getGenerationStamp()
+            != block.getGenerationStamp()) {
+      throw new IOException("Writer adoption target belongs to another file or block");
+    }
+    return getDatacenterAsyncNamespace().prepareWriterAdoption(target, receiver,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand.Request
+      prepareDatacenterAsyncWriterAdoptedStatus(String src, long fileId, String holder,
+      ExtendedBlock block, String receiver) throws IOException {
+    var target = getDatacenterAsyncNamespace().writerTarget(fileId, block);
+    return getDatacenterAsyncNamespace().prepareWriterAdoptedStatus(target, receiver,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncWriterAdoptedState
+      verifyDatacenterAsyncWriterAdoptedStatus(String src, long fileId, String holder,
+      ExtendedBlock block, org.apache.hadoop.hdfs.security.token.block
+          .DatacenterAsyncWriterAdoptionCommand.Request request, byte[] response)
+      throws IOException {
+    if (request == null || request.getCommand().getScope().getIntent().getFileId() != fileId
+        || !request.getCommand().getScope().getIntent().getCapacity().equals(block)
+        || request.getCommand().getScope().getIntent().getCapacity().getGenerationStamp()
+            != block.getGenerationStamp()) {
+      throw new IOException("Adopted-status request belongs to another file or block");
+    }
+    return getDatacenterAsyncNamespace().verifyWriterAdoptedStatus(request, response,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterAdoptionOutcome
+      commitDatacenterAsyncWriterAdoptionOutcome(String src, long fileId, String holder,
+      ExtendedBlock block, long expectedRevision,
+      java.util.List<org.apache.hadoop.hdfs.server.blockmanagement
+          .DatacenterAsyncWriterTargetEvidence>
+          evidence) throws IOException {
+    var target = getDatacenterAsyncNamespace().writerTarget(fileId, block);
+    return getDatacenterAsyncNamespace().commitWriterOutcome(target, expectedRevision, evidence,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  private void requireDatacenterAsyncWriterControlOwner(String src, long fileId, String holder,
+      ExtendedBlock source) throws IOException {
+    requireDatacenterAsyncBlockOwner(src, fileId, holder,
+        getDatacenterAsyncNamespace().writerControlBlock(fileId, source), false);
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterAdoptionOutcome
+      activateDatacenterAsyncWriter(String src, long fileId, String holder, ExtendedBlock source,
+      org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterAdoptionOutcome outcome,
+      List<org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTargetEvidence>
+          evidence) throws IOException {
+    if (outcome == null || source == null) {
+      throw new IOException("Missing exact writer migration source");
+    }
+    var original = outcome.getTarget().getDecision().getHead().getSource();
+    if (fileId != original.getFileId() || !source.getBlockPoolId().equals(
+        original.getAllocatedBlock().getBlockPoolId())
+        || source.getBlockId() != original.getAllocatedBlock().getBlockId()
+        || source.getGenerationStamp() != original.getAllocatedBlock().getGenerationStamp()) {
+      throw new IOException("Writer migration belongs to another file/block generation");
+    }
+    return getDatacenterAsyncNamespace().activateWriter(outcome, evidence,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, source));
+  }
+
+  org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand.Request
+      prepareDatacenterAsyncWriterPublication(String src, long fileId, String holder,
+      ExtendedBlock source, String receiver,
+      List<org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTargetEvidence>
+          evidence) throws IOException {
+    if (source == null) {
+      throw new IOException("Publication needs exact original source identity");
+    }
+    var version = new ExtendedBlock(source);
+    return getDatacenterAsyncNamespace().prepareWriterPublication(fileId, version, receiver,
+        evidence, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, version));
+  }
+
+  DatacenterAsyncWriterReady commitDatacenterAsyncWriterReady(String src, long fileId,
+      String holder, ExtendedBlock source,
+      List<org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand
+          .Request> requests, List<byte[]> receipts,
+      List<org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTargetEvidence>
+          evidence) throws IOException {
+    if (source == null) {
+      throw new IOException("Writer READY needs exact original source identity");
+    }
+    var block = new ExtendedBlock(source);
+    return getDatacenterAsyncNamespace().commitWriterReady(fileId, block, requests, receipts,
+        evidence, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, block));
+  }
+
+  List<byte[]> issueDatacenterAsyncWriterActivationGrants(String src, long fileId,
+      String holder, ExtendedBlock source,
+      List<org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand
+          .Request> requests, List<byte[]> receipts,
+      List<org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTargetEvidence>
+          evidence) throws IOException {
+    return issueDatacenterAsyncWriterReadyGrants(src, fileId, holder, source, requests, receipts,
+        evidence, org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+            .Purpose.WRITER_ACTIVATION_GRANT);
+  }
+
+  List<byte[]> issueDatacenterAsyncWriterResumeGrants(String src, long fileId,
+      String holder, ExtendedBlock source,
+      List<org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand
+          .Request> requests, List<byte[]> receipts,
+      List<org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTargetEvidence>
+          evidence) throws IOException {
+    return issueDatacenterAsyncWriterReadyGrants(src, fileId, holder, source, requests, receipts,
+        evidence, org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+            .Purpose.WRITER_RESUME_GRANT);
+  }
+
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  private List<byte[]> issueDatacenterAsyncWriterReadyGrants(String src, long fileId,
+      String holder, ExtendedBlock source,
+      List<org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand
+          .Request> requests, List<byte[]> receipts,
+      List<org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTargetEvidence>
+          evidence,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof.Purpose purpose)
+      throws IOException {
+    if (source == null) {
+      throw new IOException("Writer activation requires the original source identity");
+    }
+    var block = new ExtendedBlock(source);
+    return getDatacenterAsyncNamespace().issueWriterReadyGrants(fileId, block, requests,
+        receipts, evidence, () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder,
+            block), purpose);
+  }
+
+  byte[] verifyDatacenterAsyncWriterFinalizedReceipts(String src, long fileId, String holder,
+      ExtendedBlock source, ExtendedBlock exact, List<byte[]> receipts) throws IOException {
+    if (source == null || exact == null) {
+      throw new IOException("Successor seal requires original and final block versions");
+    }
+    var origin = new ExtendedBlock(source);
+    return getDatacenterAsyncNamespace().verifyWriterFinalizedReceipts(fileId, origin,
+        new ExtendedBlock(exact), receipts,
+        () -> requireDatacenterAsyncWriterControlOwner(src, fileId, holder, origin));
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBlockRecord
+      commitDatacenterAsyncWriterSuccessorSeal(String src, long fileId, String holder,
+      ExtendedBlock source, ExtendedBlock exact, String boundary, List<byte[]> receipts)
+      throws IOException {
+    if (source == null || exact == null || boundary == null) {
+      throw new IOException("Successor seal needs exact original, final version and boundary");
+    }
+    var origin = new ExtendedBlock(source);
+    var version = new ExtendedBlock(exact);
+    return getDatacenterAsyncNamespace().commitWriterSuccessorSeal(fileId, origin, version,
+        boundary, receipts, () -> requireDatacenterAsyncBlockOwner(src, fileId, holder,
+            getDatacenterAsyncNamespace().writerControlBlock(fileId, origin), true));
+  }
+
+  /** Internal aware close; the ordinary complete RPC cannot silently opt into async semantics. */
+  boolean completeDatacenterAsyncFile(String src, long fileId, String holder, ExtendedBlock last)
+      throws IOException {
+    long expires = Time.monotonicNow() + 30000;
+    while (!tryCompleteDatacenterAsyncFile(src, fileId, holder, last)) {
+      if (Thread.currentThread().isInterrupted()) {
+        throw new java.io.InterruptedIOException("Interrupted waiting for async close commit");
+      }
+      if (Time.monotonicNow() >= expires) {
+        throw new org.apache.hadoop.ipc.RetriableException("Async close awaits graph commit");
+      }
+      // A different worker can own the pending edit. Drain the virtual edit-log barrier
+      // outside GLOBAL (also covers FSEditLogAsync), then reacquire and revalidate.
+      checkOperation(OperationCategory.WRITE);
+      getEditLog().logSyncAll();
+    }
+    getEditLog().logSync();
+    return true;
+  }
+
+  private boolean tryCompleteDatacenterAsyncFile(String src, long fileId, String holder,
+      ExtendedBlock last) throws IOException {
+    checkOperation(OperationCategory.WRITE);
+    writeLock(RwLockMode.GLOBAL);
+    try {
+      checkOperation(OperationCategory.WRITE);
+      checkNameNodeSafeMode("Cannot close async file " + src);
+      if (fileId <= 0 || holder == null || holder.isEmpty()
+          || (last != null && !getBlockPoolId().equals(last.getBlockPoolId()))) {
+        throw new IOException("Missing exact native async close identity");
+      }
+      var pc = getPermissionChecker();
+      var iip = dir.resolvePath(pc, src, fileId);
+      var inode = iip.getLastINode();
+      if (inode == null || !inode.isFile() || inode.getId() != fileId) {
+        throw new IOException("Async close changes the native file identity");
+      }
+      var file = inode.asFile();
+      if (isPermissionEnabled) {
+        dir.checkPathAccess(pc, iip, FsAction.WRITE);
+      }
+      Block actual = file.getLastBlock();
+      Block proposed = ExtendedBlock.getLocalBlock(last);
+      if ((actual == null) != (proposed == null)
+          || (actual != null && (!Block.matchingIdAndGenStamp(actual, proposed)
+              || actual.getNumBytes() != proposed.getNumBytes()))) {
+        throw new IOException("Async close changes the exact last block");
+      }
+      if (file.isUnderConstruction()) {
+        checkLease(iip, holder, fileId);
+      }
+      if (!getDatacenterAsyncNamespace().isGraphCommitted()) {
+        return false;
+      }
+      getDatacenterAsyncNamespace().validateFileForClose(file);
+      if (file.isUnderConstruction()) {
+        finalizeINodeFileUnderConstruction(src, file, Snapshot.CURRENT_STATE_ID, false, true);
+      }
+      // A closed exact file is an idempotent retry, still subject to current WRITE permission.
+      return true;
+    } finally {
+      writeUnlock(RwLockMode.GLOBAL, "completeDatacenterAsyncFile");
+    }
+  }
+
+  byte[] getDatacenterAsyncCheckpointAuthority(String src, long fileId, String holder,
+      ExtendedBlock block, boolean sync) throws IOException {
+    checkOperation(OperationCategory.WRITE);
+    org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation allocation;
+    readLock(RwLockMode.GLOBAL);
+    try {
+      allocation = requireDatacenterAsyncBlockOwner(src, fileId, holder, block, true);
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "authorizeDatacenterAsyncCheckpoint");
+    }
+    long deadline = Time.now() + 30000;
+    byte[] grant = getDatacenterAsyncNamespace().issueSourceInspectionGrant(allocation,
+        sync, deadline);
+    readLock(RwLockMode.GLOBAL);
+    try {
+      var current = requireDatacenterAsyncBlockOwner(src, fileId, holder, block, true);
+      if (!java.util.Arrays.equals(allocation.toBytes(), current.toBytes())) {
+        throw new IOException("Async checkpoint allocation changed during confirmation");
+      }
+      var keys = getBlockManager().getBlockTokenSecretManager();
+      var token = keys.generateDatacenterAsyncTransportToken(getPermissionChecker().getUser(),
+          allocation.getPipelineIntent(), deadline);
+      return org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncCheckpointAuthority
+          .create(allocation.getPipelineIntent(), grant, token).toBytes();
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "getDatacenterAsyncCheckpointAuthority");
+    }
+  }
+
+  byte[] getDatacenterAsyncCheckpointGrant(String src, long fileId, String holder,
+      ExtendedBlock block, boolean sync, long deadline) throws IOException {
+    checkOperation(OperationCategory.WRITE);
+    org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation allocation;
+    readLock(RwLockMode.GLOBAL);
+    try {
+      allocation = requireDatacenterAsyncWriter(src, fileId, holder, block);
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "authorizeDatacenterAsyncCheckpointGrant");
+    }
+    byte[] grant = getDatacenterAsyncNamespace().issueSourceInspectionGrant(allocation,
+        sync, deadline);
+    readLock(RwLockMode.GLOBAL);
+    try {
+      var current = requireDatacenterAsyncWriter(src, fileId, holder, block);
+      if (!java.util.Arrays.equals(allocation.toBytes(), current.toBytes())) {
+        throw new IOException("Async writer changed during checkpoint confirmation");
+      }
+      return grant;
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "getDatacenterAsyncCheckpointGrant");
+    }
+  }
+
+  org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncPrefixRecord
+      commitDatacenterAsyncPrefix(String src, long fileId, String holder, ExtendedBlock block,
+      String boundary, boolean sync, List<byte[]> receipts) throws IOException {
+    checkOperation(OperationCategory.WRITE);
+    if (block == null) {
+      throw new IOException("Missing native async prefix block");
+    }
+    ExtendedBlock version = new ExtendedBlock(block);
+    org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation allocation;
+    readLock(RwLockMode.GLOBAL);
+    try {
+      allocation = requireDatacenterAsyncWriter(src, fileId, holder, version);
+    } finally {
+      readUnlock(RwLockMode.GLOBAL, "authorizeDatacenterAsyncPrefix");
+    }
+    return getDatacenterAsyncNamespace().commitPrefix(allocation, boundary, version.getNumBytes(),
+        sync, receipts, () -> requireDatacenterAsyncWriter(src, fileId, holder, version));
+  }
+
   /** Persist all metadata about this file.
    * @param src The string representation of the path
    * @param fileId The inode ID that we're fsyncing.  Older clients will pass
@@ -3784,11 +4741,16 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     assert !isInSafeMode();
     // finalizeINodeFileUnderConstruction needs global write lock.
     assert hasWriteLock(RwLockMode.GLOBAL);
-
     final INodeFile pendingFile = iip.getLastINode().asFile();
+    // LeaseManager enters here directly, bypassing the public recovery RPC guards.
+    // Legacy recovery may remove an empty block or change GS before finalization
+    // rejects the async profile. Keep the native block and obligation unchanged
+    // until aware recovery can reconcile the local pipeline and remote copies.
+    if (pendingFile.getDatacenterAsyncContract() != null) {
+      throw new IOException("Async file requires aware lease recovery: " + src);
+    }
     int nrBlocks = pendingFile.numBlocks();
     BlockInfo[] blocks = pendingFile.getBlocks();
-
     int nrCompleteBlocks;
     BlockInfo curBlock = null;
     for(nrCompleteBlocks = 0; nrCompleteBlocks < nrBlocks; nrCompleteBlocks++) {
@@ -3798,7 +4760,6 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       assert blockManager.hasMinStorage(curBlock) :
               "A COMPLETE block is not minimally replicated in " + src;
     }
-
     // If there are no incomplete blocks associated with this file,
     // then reap lease immediately and close the file.
     if(nrCompleteBlocks == nrBlocks) {
@@ -3809,7 +4770,6 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
           " lease removed, file " + src + " closed.");
       return true;  // closed!
     }
-
     // Only the last and the penultimate blocks may be in non COMPLETE state.
     // If the penultimate block is not COMPLETE, then it must be COMMITTED.
     if(nrCompleteBlocks < nrBlocks - 2 ||
@@ -3822,17 +4782,14 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       NameNode.stateChangeLog.warn(message);
       throw new IOException(message);
     }
-
     // The last block is not COMPLETE, and
     // that the penultimate block if exists is either COMPLETE or COMMITTED
     final BlockInfo lastBlock = pendingFile.getLastBlock();
     BlockUCState lastBlockState = lastBlock.getBlockUCState();
     BlockInfo penultimateBlock = pendingFile.getPenultimateBlock();
-
     // If penultimate block doesn't exist then its minReplication is met
     boolean penultimateBlockMinStorage = penultimateBlock == null ||
         blockManager.hasMinStorage(penultimateBlock);
-
     switch(lastBlockState) {
     case COMPLETE:
       assert false : "Already checked that the last block is incomplete";
@@ -3878,8 +4835,14 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
 
       // setup the last block locations from the blockManager if not known
       if (uc.getNumExpectedLocations() == 0) {
-        uc.setExpectedLocations(lastBlock, blockManager.getStorages(lastBlock),
-            lastBlock.getBlockType());
+        // No target replicas need exist when an in-flight copy was checkpointed.
+        // Recovery runs on the source replicas, which create the new block.
+        BlockInfo locationBlock = copyOnTruncate
+            ? blockManager.getStoredBlock(recoveryBlock) : lastBlock;
+        if (locationBlock != null) {
+          uc.setExpectedLocations(lastBlock,
+              blockManager.getStorages(locationBlock), lastBlock.getBlockType());
+        }
       }
 
       int minLocationsNum = 1;
@@ -3984,7 +4947,18 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
 
   void finalizeINodeFileUnderConstruction(String src, INodeFile pendingFile,
       int latestSnapshot, boolean allowCommittedBlock) throws IOException {
+    finalizeINodeFileUnderConstruction(src, pendingFile, latestSnapshot, allowCommittedBlock,
+        false);
+  }
+
+  private void finalizeINodeFileUnderConstruction(String src, INodeFile pendingFile,
+      int latestSnapshot, boolean allowCommittedBlock, boolean datacenterAsync) throws IOException {
     assert hasWriteLock(RwLockMode.GLOBAL);
+    if (datacenterAsync) {
+      getDatacenterAsyncNamespace().validateFileForClose(pendingFile);
+    } else {
+      pendingFile.validateDatacenterFilePolicy(blockManager);
+    }
 
     FileUnderConstructionFeature uc = pendingFile.getFileUnderConstructionFeature();
     if (uc == null) {
@@ -4006,7 +4980,9 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     // close file and persist block allocations for this file
     closeFile(src, pendingFile);
 
-    blockManager.checkRedundancy(pendingFile);
+    if (!datacenterAsync) {
+      blockManager.checkRedundancy(pendingFile);
+    }
   }
 
   @VisibleForTesting
@@ -4180,12 +5156,16 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
           }
         }
 
+        // Inspect original UC reports before replacing them with the participants.
+        boolean datacenterRecoveryPrepared = closeFile && !copyTruncate
+            && blockManager.markDatacenterRecoveryReplicasAsCorrupt(oldBlock.getLocalBlock(),
+                storedBlock, dsInfos);
         // add pipeline locations into the INodeUnderConstruction
         if(copyTruncate) {
           iFile.convertLastBlockToUC(truncatedBlock, dsInfos);
         } else {
           iFile.convertLastBlockToUC(storedBlock, dsInfos);
-          if (closeFile) {
+          if (closeFile && !datacenterRecoveryPrepared) {
             blockManager.markBlockReplicasAsCorrupt(oldBlock.getLocalBlock(),
                 storedBlock, oldGenerationStamp, oldNumBytes,
                 dsInfos);
@@ -4197,6 +5177,9 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
         if(copyTruncate) {
           closeFileCommitBlocks(src, iFile, truncatedBlock);
           if(!iFile.isBlockInLatestSnapshot(storedBlock)) {
+            // A source restored from an image remains associated with this inode
+            // until recovery completes. Detach it before removing its storage links.
+            storedBlock.delete();
             blockManager.removeBlock(storedBlock);
           }
         } else {
@@ -4284,7 +5267,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       logAuditEvent(false, operationName, src);
       throw e;
     }
-    if (dl != null && needLocation && isObserver()) {
+    if (dl != null && needLocation && isReadReplica()) {
       for (HdfsFileStatus fs : dl.getPartialListing()) {
         if (fs instanceof HdfsLocatedFileStatus) {
           LocatedBlocks lbs = ((HdfsLocatedFileStatus) fs).getLocatedBlocks();
@@ -4363,7 +5346,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
           if (dirListing == null) {
             throw new FileNotFoundException("Path " + src + " does not exist");
           }
-          if (needLocation && isObserver()) {
+          if (needLocation && isReadReplica()) {
             for (HdfsFileStatus fs : dirListing.getPartialListing()) {
               if (fs instanceof HdfsLocatedFileStatus) {
                 LocatedBlocks lbs = ((HdfsLocatedFileStatus) fs).getLocatedBlocks();
@@ -4485,6 +5468,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     writeLock(RwLockMode.BM);
     try {
       blockManager.registerDatanode(nodeReg);
+      datacenterAsyncNamespace.forgetDatanodeInstallation(nodeReg.getDatanodeUuid());
     } finally {
       writeUnlock(RwLockMode.BM, "registerDatanode");
     }
@@ -4531,10 +5515,18 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
         blockReportLeaseId =  blockManager.requestBlockReportLeaseId(nodeReg);
       }
 
-      //create ha status
+      // Cached discovery only: no network/quorum probe and no namespace activation.
+      long asyncEpochHint = 0;
+      if (haContext.getState().getServiceState() == HAServiceState.ACTIVE && isHaEnabled()) {
+        try {
+          asyncEpochHint = getEditLog().getActiveQJMWriterEpoch();
+        } catch (IOException unavailable) {
+          // Normal startup/transition or unavailable journal: not a heartbeat failure.
+        }
+      }
       final NNHAStatusHeartbeat haState = new NNHAStatusHeartbeat(
           haContext.getState().getServiceState(),
-          getFSImage().getCorrectLastAppliedOrWrittenTxId());
+          getFSImage().getCorrectLastAppliedOrWrittenTxId(), asyncEpochHint);
 
       Set<String> slownodes = DatanodeManager.getSlowNodesUuidSet();
       boolean isSlownode = slownodes.contains(nodeReg.getDatanodeUuid());
@@ -5796,6 +6788,11 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    * Shutdown FSNamesystem.
    */
   void shutdown() {
+    invalidateAutonomousReadViews();
+    autonomousReadNodeService.close();
+    if (autonomousReadSessions != null) {
+      autonomousReadSessions.close();
+    }
     if (snapshotDeletionGc != null) {
       snapshotDeletionGc.cancel();
     }
@@ -6074,6 +7071,9 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
           " belonged to does not exist or it is not under construction.");
     }
     
+    if (file.getDatacenterAsyncContract() != null) {
+      throw new IOException("Async block recovery requires the aware reservation/attempt protocol");
+    }
     // check lease
     if (clientName == null
         || !clientName.equals(file.getFileUnderConstructionFeature()
@@ -6706,6 +7706,23 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
   /**
    * Class representing Namenode information for JMX interfaces.
    */
+  @Override
+  public String getDatacenterAsyncDelivery() {
+    var result = getDatacenterAsyncNamespace().deliveryStatus();
+    result.putAll(asyncDeliveryMonitor.status());
+    return JsonUtils.toString(result);
+  }
+
+  @Override
+  public String getDatacenterAsyncReclamation() {
+    var result = getDatacenterAsyncNamespace().reclamationStatus();
+    result.put("workerRunning", asyncReclamationMonitor.isRunning());
+    result.put("attempts", asyncReclamationMonitor.attempts());
+    result.put("completedByWorker", asyncReclamationMonitor.completed());
+    result.put("failedAttempts", asyncReclamationMonitor.failures());
+    return JsonUtils.toString(result);
+  }
+
   @Override // NameNodeMXBean
   public String getVersion() {
     return VersionInfo.getVersion() + ", r" + VersionInfo.getRevision();
@@ -7648,6 +8665,9 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     } finally {
       writeUnlock(RwLockMode.GLOBAL, operationName, getLockReportInfoSupplier(rootPath));
     }
+    if (!blocksToBeDeleted.releasedBlockOwners().isEmpty()) {
+      getEditLog().logSync();
+    }
     blockManager.addBLocksToMarkedDeleteQueue(
         blocksToBeDeleted.getToDeleteList());
   }
@@ -7689,6 +8709,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     writeLock(RwLockMode.FS);
     try {
       checkOperation(OperationCategory.WRITE);
+      datacenterAsyncNamespace.requireLegacyUpgradeAllowed();
       if (isRollingUpgrade()) {
         return rollingUpgradeInfo;
       }
@@ -7761,6 +8782,10 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
 
   public RollingUpgradeInfo getRollingUpgradeInfo() {
     return rollingUpgradeInfo;
+  }
+
+  public boolean isStandbyCheckpointEnabled() {
+    return standbyShouldCheckpoint && getState() == STANDBY;
   }
 
   public boolean isNeedRollbackFsImage() {
@@ -7854,7 +8879,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    * @throws HadoopIllegalArgumentException if the current layout version in
    *     effect is insufficient to support the feature
    */
-  private void requireEffectiveLayoutVersionForFeature(Feature f)
+  void requireEffectiveLayoutVersionForFeature(Feature f)
       throws HadoopIllegalArgumentException {
     int lv = getEffectiveLayoutVersion();
     if (!NameNodeLayoutVersion.supports(f, lv)) {
@@ -9285,8 +10310,16 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     }
   }
 
-  private boolean isObserver() {
-    return haEnabled && haContext != null && haContext.getState().getServiceState() == OBSERVER;
+  boolean isReadReplica() {
+    return haEnabled && haContext != null && haContext.getState() != null &&
+        (haContext.getState().getServiceState() == OBSERVER ||
+            (standbyReadsEnabled &&
+                haContext.getState().getServiceState() == STANDBY));
+  }
+
+  long getStandbyReadCatchupTimeoutMs() {
+    return standbyReadsEnabled && getState() == STANDBY
+        ? standbyReadCatchupTimeoutMs : 0;
   }
 
   private void checkBlockLocationsWhenObserver(LocatedBlocks blocks, String src)

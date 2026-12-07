@@ -32,6 +32,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.hadoop.fs.XAttr;
+import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterFilePolicy;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.fs.permission.PermissionStatus;
@@ -526,10 +528,53 @@ public class INodeFile extends INodeWithAdditionalFields
     return HeaderFormat.getReplication(header);
   }
 
+  /** SYSTEM profiles are immutable after create; no path lookup or RPC is involved. */
+  public boolean hasDatacenterFilePolicy() {
+    XAttrFeature feature = getXAttrFeature();
+    return feature != null && feature.getXAttr(DatacenterFilePolicy.XATTR_NAME) != null;
+  }
+
+  /** Aware callers must explicitly request the async contract; legacy parsing stays strict. */
+  public org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncContract
+      getDatacenterAsyncContract() throws IOException {
+    XAttrFeature feature = getXAttrFeature();
+    XAttr attr = feature == null ? null : feature.getXAttr(DatacenterFilePolicy.XATTR_NAME);
+    if (attr == null) {
+      return null;
+    }
+    byte[] bytes = attr.getValue();
+    if (bytes == null || bytes.length == 0
+        || bytes.length > DatacenterFilePolicy.MAX_ENCODED_LENGTH) {
+      throw new IOException("Invalid datacenter file profile size");
+    }
+    var proto = FsImageProto.DatacenterFilePolicyProto.parseFrom(bytes);
+    if (proto.getFormatVersion() == org.apache.hadoop.hdfs.server.blockmanagement
+        .DatacenterAsyncContract.FORMAT_VERSION) {
+      return org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncContract.fromBytes(bytes);
+    }
+    DatacenterFilePolicy.fromBytes(bytes); // Validate legacy/unknown metadata before returning.
+    return null;
+  }
+
+  public DatacenterFilePolicy getDatacenterFilePolicy() throws IOException {
+    XAttrFeature feature = getXAttrFeature();
+    XAttr attr = feature == null ? null : feature.getXAttr(DatacenterFilePolicy.XATTR_NAME);
+    return attr == null ? null : DatacenterFilePolicy.fromBytes(attr.getValue());
+  }
+
+  public DatacenterFilePolicy validateDatacenterFilePolicy(BlockManager manager) throws IOException {
+    DatacenterFilePolicy profile = getDatacenterFilePolicy();
+    if (profile != null) {
+      profile.validateReplication(getFileReplication());
+      manager.getBlockPlacementPolicy().forFilePolicy(profile);
+    }
+    return profile;
+  }
+
   /**
    * The same as getFileReplication(null).
    * For erasure coded files, this returns the EC policy ID.
-   * */
+   */
   @Override // INodeFileAttributes
   public final short getFileReplication() {
     if (isStriped()) {

@@ -29,6 +29,7 @@ import org.apache.hadoop.conf.ReconfigurationException;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.MiniDFSCluster;
 import org.apache.hadoop.hdfs.protocol.DatanodeID;
+import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsDatasetSpi;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsVolumeSpi;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil;
@@ -99,6 +100,33 @@ public class DataNodeTestUtils {
 
   public static void pauseIBR(DataNode dn) {
     dn.setIBRDisabledForTest(true);
+  }
+
+  /** Count the exact deletion notices still queued while this DN's IBRs are paused. */
+  public static int countPendingDeletionReports(DataNode dn, ExtendedBlock block) {
+    int count = 0;
+    for (BPOfferService bpos : dn.getAllBpOs()) {
+      if (!bpos.getBlockPoolId().equals(block.getBlockPoolId())) { continue; }
+      for (BPServiceActor actor : bpos.getBPServiceActors()) {
+        IncrementalBlockReportManager manager = actor.getIbrManager();
+        synchronized (manager) {
+          java.util.Map<?, ?> pending = (java.util.Map<?, ?>)
+              org.apache.hadoop.test.Whitebox.getInternalState(manager, "pendingIBRs");
+          for (Object storage : pending.values()) {
+            java.util.Map<?, ?> blocks = (java.util.Map<?, ?>)
+                org.apache.hadoop.test.Whitebox.getInternalState(storage, "blocks");
+            for (Object value : blocks.values()) {
+              org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo info =
+                  (org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo) value;
+              if (info.getStatus() == org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo.
+                  BlockStatus.DELETED_BLOCK && info.getBlock().getBlockId() == block.getBlockId()
+                  && info.getBlock().getGenerationStamp() == block.getGenerationStamp()) { count++; }
+            }
+          }
+        }
+      }
+    }
+    return count;
   }
 
   public static void resumeIBR(DataNode dn) {

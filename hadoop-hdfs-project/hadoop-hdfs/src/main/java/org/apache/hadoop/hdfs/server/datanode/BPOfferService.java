@@ -23,6 +23,7 @@ import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.ha.HAServiceProtocol.HAServiceState;
+import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
 import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
@@ -76,6 +77,101 @@ class BPOfferService {
   private final String nameserviceId;
   private volatile String bpId;
   private final DataNode dn;
+  private volatile DatacenterAsyncAuthorityController asyncAuthority;
+  private volatile long asyncAuthorityEpochHint;
+
+  long getAsyncAuthorityEpochHint() {
+    return asyncAuthorityEpochHint;
+  }
+  private boolean stoppingAsyncAuthority;
+
+  /** Storage activation must already be durable; this method never creates its state. */
+  synchronized DatacenterAsyncAuthorityController startAsyncAuthority(
+      DatacenterAsyncEpochGuard guard) throws IOException {
+    if (stoppingAsyncAuthority || asyncAuthority != null) {
+      throw new IOException("Async authority lifecycle already attached or stopping");
+    }
+    DatacenterAsyncAuthorityController controller =
+        new DatacenterAsyncAuthorityController(this, guard);
+    asyncAuthority = controller;
+    controller.start();
+    return controller;
+  }
+
+  DatacenterAsyncPacketWriteContext openDatacenterAsyncPacketWriter(
+      org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncWriteRequest request,
+      java.io.Closeable client) throws IOException {
+    DatacenterAsyncAuthorityController controller = asyncAuthority;
+    if (controller == null) {
+      throw new IOException("Async packet storage is not activated");
+    }
+    return controller.openPacketWriter(request, client);
+  }
+
+  byte[] datacenterAsyncPrefixRepair(byte[] grant, ExtendedBlock block, boolean sync, long deadline, String repairId)
+      throws IOException {
+    DatacenterAsyncAuthorityController controller = asyncAuthority;
+    if (controller == null) {
+      throw new IOException("Datacenter async storage is not activated for this block pool");
+    }
+    return controller.repairPrefix(grant, block, sync, deadline, repairId);
+  }
+
+  byte[] datacenterAsyncReceipt(byte[] grant, ExtendedBlock block, boolean sync, long deadline)
+      throws IOException {
+    DatacenterAsyncAuthorityController controller = asyncAuthority;
+    if (controller == null) {
+      throw new IOException("Datacenter async storage is not activated for this block pool");
+    }
+    return controller.finalizedReceipt(grant, block, sync, deadline);
+  }
+
+  DatacenterAsyncAuthorityController getAsyncAuthorityController() {
+    return asyncAuthority;
+  }
+
+  /** Internal storage-format activation only; never advertises async data-write capability. */
+  void activateAsyncStorage() throws IOException {
+    writeLock();
+    try {
+      if (asyncAuthority != null) {
+        throw new IOException("An async authority lifecycle is already attached");
+      }
+      DatacenterAsyncEpochGuard guard = DatacenterAsyncStorageLayout.activate(dn, getBlockPoolId());
+      attachAsyncGuard(guard);
+    } finally {
+      writeUnlock();
+    }
+  }
+
+  private void attachAsyncGuard(DatacenterAsyncEpochGuard guard) throws IOException {
+    try {
+      startAsyncAuthority(guard);
+    } catch (IOException | RuntimeException failure) {
+      try {
+        guard.close();
+      } catch (IOException close) {
+        failure.addSuppressed(close);
+      }
+      throw failure;
+    }
+  }
+
+  private void stopAsyncAuthority() {
+    DatacenterAsyncAuthorityController controller;
+    synchronized (this) {
+      stoppingAsyncAuthority = true;
+      controller = asyncAuthority;
+    }
+    if (controller != null) {
+      try {
+        controller.close();
+      } catch (IOException failure) {
+        LOG.warn("Unable to close async authority controller for {}", bpId, failure);
+      }
+    }
+  }
+
 
   /**
    * A reference to the BPServiceActor associated with the currently
@@ -356,6 +452,7 @@ class BPOfferService {
   
   //This must be called only by blockPoolManager.
   void stop() {
+    stopAsyncAuthority();
     for (BPServiceActor actor : bpServices) {
       actor.stop();
     }
@@ -439,6 +536,17 @@ class BPOfferService {
         dn.blockPoolTokenSecretManager.addKeys(getBlockPoolId(),
             reg.getExportedKeys(), updateCurrentKey);
       }
+      if (asyncAuthority == null) {
+        DatacenterAsyncEpochGuard guard =
+            DatacenterAsyncStorageLayout.openIfActivated(dn, getBlockPoolId());
+        if (guard != null) {
+          attachAsyncGuard(guard); // Persisted activation cannot disappear via a disabled flag.
+        } else if (getBlockPoolId().equals(dn.getConf().getTrimmed(
+            DFSConfigKeys.DFS_DATANODE_DATACENTER_ASYNC_ACTIVATE_POOL_KEY))) {
+          attachAsyncGuard(DatacenterAsyncStorageLayout.activate(dn, getBlockPoolId()));
+          LOG.info("Activated datacenter async storage format for {}", getBlockPoolId());
+        }
+      }
     } finally {
       writeUnlock();
     }
@@ -474,19 +582,28 @@ class BPOfferService {
    * to shut down, shuts down the whole blockpool in the DN.
    */
   void shutdownActor(BPServiceActor actor) {
+    boolean lastActor = false;
     writeLock();
     try {
       if (bpServiceToActive == actor) {
         bpServiceToActive = null;
+        asyncAuthorityEpochHint = 0;
       }
 
       bpServices.remove(actor);
 
       if (bpServices.isEmpty()) {
+        lastActor = true;
+        if (asyncAuthority != null) {
+          asyncAuthority.requestStop();
+        }
         dn.shutdownBlockPool(this);
       }
     } finally {
       writeUnlock();
+      if (lastActor) {
+        stopAsyncAuthority();
+      }
     }
   }
 
@@ -609,9 +726,11 @@ class BPOfferService {
         LOG.info("Namenode " + actor + " relinquishing ACTIVE state with " +
             "txid=" + nnHaState.getTxId());
         bpServiceToActive = null;
+        asyncAuthorityEpochHint = 0;
       }
 
       if (bpServiceToActive == actor) {
+        asyncAuthorityEpochHint = nnHaState.getAsyncAuthorityEpochHint();
         assert txid >= lastActiveClaimTxId;
         lastActiveClaimTxId = txid;
       }

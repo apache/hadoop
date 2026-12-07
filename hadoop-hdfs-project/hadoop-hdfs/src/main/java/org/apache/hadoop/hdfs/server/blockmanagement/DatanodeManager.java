@@ -814,6 +814,11 @@ public class DatanodeManager {
    */
   public DatanodeDescriptor getDatanode(DatanodeID nodeID)
       throws UnregisteredNodeException {
+    if (blockManager.isDatacenterMovementGuardActive()
+        && nodeID instanceof DatanodeRegistration
+        && !((DatanodeRegistration) nodeID).isDatacenterMovementGuardEnabled()) {
+      throw new UnregisteredNodeException((DatanodeRegistration) nodeID);
+    }
     final DatanodeDescriptor node = getDatanode(nodeID.getDatanodeUuid());
     if (node == null) 
       return null;
@@ -1188,6 +1193,9 @@ public class DatanodeManager {
    */
   public void registerDatanode(DatanodeRegistration nodeReg)
       throws DisallowedDatanodeException, UnresolvedTopologyException {
+    if (blockManager.isDatacenterMovementGuardActive() && !nodeReg.isDatacenterMovementGuardEnabled()) {
+      throw new DisallowedDatanodeException(nodeReg, "Namespace requires datacenter movement guard");
+    }
     InetAddress dnAddress = Server.getRemoteIp();
     if (dnAddress != null) {
       // Mostly called inside an RPC, update ip and peer hostname

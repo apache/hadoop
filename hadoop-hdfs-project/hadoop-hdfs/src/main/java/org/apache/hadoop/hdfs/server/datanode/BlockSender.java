@@ -41,6 +41,7 @@ import org.apache.hadoop.hdfs.protocol.datatransfer.PacketHeader;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.ReplicaState;
 import org.apache.hadoop.hdfs.server.common.DataNodeLockManager.LockLevel;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsVolumeReference;
+import org.apache.hadoop.hdfs.server.datanode.fsdataset.FinalizedReplicaRead;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsVolumeSpi;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.LengthInputStream;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.ReplicaInputStreams;
@@ -148,6 +149,7 @@ class BlockSender implements java.io.Closeable {
   private boolean sentEntireByteRange;
   /** When true, verify checksum while reading from checksum file */
   private final boolean verifyChecksum;
+  private final boolean requireExactGenerationStamp;
   /** Format used to print client trace log messages */
   private final String clientTraceFmt;
   private volatile ChunkChecksum lastChunkChecksum = null;
@@ -204,11 +206,59 @@ class BlockSender implements java.io.Closeable {
               boolean sendChecksum, DataNode datanode, String clientTraceFmt,
               CachingStrategy cachingStrategy)
       throws IOException {
+    this(block, startOffset, length, corruptChecksumOk, verifyChecksum,
+        sendChecksum, datanode, clientTraceFmt, cachingStrategy, false);
+  }
+
+  private FinalizedReplicaRead ownedPrefixRead;
+
+  /** Exact generation is required by guarded COPY_BLOCK, not ordinary reads. */
+  BlockSender(ExtendedBlock block, long startOffset, long length,
+      boolean corruptChecksumOk, boolean verifyChecksum, boolean sendChecksum,
+      DataNode datanode, String clientTraceFmt, CachingStrategy cachingStrategy,
+      boolean requireExactGenerationStamp) throws IOException {
+    this(block, startOffset, length, corruptChecksumOk, verifyChecksum, sendChecksum,
+        datanode, clientTraceFmt, cachingStrategy, requireExactGenerationStamp, null);
+  }
+
+  /** Capture ownership stays with the caller until this one block operation ends. */
+  static BlockSender forAutonomousRead(FinalizedReplicaRead captured, ExtendedBlock expected,
+      long start, long length, DataNode datanode, CachingStrategy caching) throws IOException {
+    if (captured == null || expected == null || expected.getBlockPoolId() == null
+        || !expected.getBlockPoolId().equals(captured.getBlockPoolId()) || start < 0 || length < 0
+        || start > expected.getNumBytes() || length > expected.getNumBytes() - start) {
+      throw new IOException("Invalid autonomous sender scope or range");
+    }
+    Replica pinned = captured.getReplica();
+    if (pinned.getState() != ReplicaState.FINALIZED
+        || pinned.getBlockId() != expected.getBlockId()
+        || pinned.getGenerationStamp() != expected.getGenerationStamp()
+        || pinned.getNumBytes() != expected.getNumBytes()) {
+      throw new IOException("Autonomous sender requires exact captured block version");
+    }
+    // Private files, not live volumeMap: a begun operation may finish across
+    // later mutation. Always send and verify checksums; never bump generation.
+    return new BlockSender(new ExtendedBlock(expected), start, length, false, true, true,
+        datanode, null, caching, false, captured);
+  }
+
+  @SuppressWarnings({"checkstyle:ParameterNumber", "checkstyle:MethodLength"})
+  // Preserve the native constructor body and ordinary call sites.
+  private BlockSender(ExtendedBlock block, long startOffset, long length,
+      boolean corruptChecksumOk, boolean verifyChecksum, boolean sendChecksum,
+      DataNode datanode, String clientTraceFmt, CachingStrategy cachingStrategy,
+      boolean requireExactGenerationStamp, FinalizedReplicaRead captured) throws IOException {
+    this.requireExactGenerationStamp = requireExactGenerationStamp;
     InputStream blockIn = null;
     DataInputStream checksumIn = null;
     FsVolumeReference volumeRef = null;
     this.fileIoProvider = datanode.getFileIoProvider();
     try {
+      if (captured == null && datanode.isDatacenterAsyncStorageActivated(block.getBlockPoolId())) {
+        ownedPrefixRead = datanode.data.pinDatacenterAsyncImportedPrefixRead(block,
+            org.apache.hadoop.util.Time.now() + 30000);
+        captured = ownedPrefixRead;
+      }
       this.block = block;
       this.corruptChecksumOk = corruptChecksumOk;
       this.verifyChecksum = verifyChecksum;
@@ -256,10 +306,15 @@ class BlockSender implements java.io.Closeable {
       // the append write.
       ChunkChecksum chunkChecksum = null;
       final long replicaVisibleLength;
-      try (AutoCloseableLock lock = datanode.getDataSetLockManager().readLock(
-          LockLevel.BLOCK_POOl, block.getBlockPoolId())) {
-        replica = getReplica(block, datanode);
+      if (captured != null) {
+        replica = captured.getReplica();
         replicaVisibleLength = replica.getVisibleLength();
+      } else {
+        try (AutoCloseableLock lock = datanode.getDataSetLockManager().readLock(
+            LockLevel.BLOCK_POOl, block.getBlockPoolId())) {
+          replica = getReplica(block, datanode);
+          replicaVisibleLength = replica.getVisibleLength();
+        }
       }
       if (replica.getState() == ReplicaState.RBW) {
         final ReplicaInPipeline rbw = (ReplicaInPipeline) replica;
@@ -271,6 +326,11 @@ class BlockSender implements java.io.Closeable {
             (FinalizedReplica)replica);
       }
 
+      if ((requireExactGenerationStamp || captured != null)
+          && replica.getGenerationStamp() != block.getGenerationStamp()) {
+        throw new IOException("Guarded copy requires exact generation, block="
+            + block + ", replica=" + replica);
+      }
       if (replica.getGenerationStamp() < block.getGenerationStamp()) {
         throw new IOException("Replica gen stamp < block genstamp, block="
             + block + ", replica=" + replica);
@@ -296,7 +356,8 @@ class BlockSender implements java.io.Closeable {
         (!is32Bit || length <= Integer.MAX_VALUE);
 
       // Obtain a reference before reading data
-      FsVolumeSpi volume = datanode.data.getVolume(block);
+      FsVolumeSpi volume = captured == null ? datanode.data.getVolume(block)
+          : captured.getReplica().getVolume();
       if (volume == null) {
         LOG.warn("Cannot find FsVolumeSpi to obtain a reference for block: {}", block);
         throw new ReplicaNotFoundException(block);
@@ -316,7 +377,8 @@ class BlockSender implements java.io.Closeable {
         boolean keepMetaInOpen = false;
         try {
           DataNodeFaultInjector.get().throwTooManyOpenFiles();
-          metaIn = datanode.data.getMetaDataInputStream(block);
+          metaIn = captured == null ? datanode.data.getMetaDataInputStream(block)
+              : captured.getReplica().getMetadataInputStream(0);
           if (!corruptChecksumOk || metaIn != null) {
             if (metaIn == null) {
               //need checksum but meta-data not found
@@ -431,7 +493,8 @@ class BlockSender implements java.io.Closeable {
       if (DataNode.LOG.isDebugEnabled()) {
         DataNode.LOG.debug("replica=" + replica);
       }
-      blockIn = datanode.data.getBlockInputStream(block, offset); // seek to offset
+      blockIn = captured == null ? datanode.data.getBlockInputStream(block, offset)
+          : captured.getReplica().getDataInputStream(offset);
       ris = new ReplicaInputStreams(
           blockIn, checksumIn, volumeRef, fileIoProvider);
     } catch (Throwable t) {
@@ -479,6 +542,21 @@ class BlockSender implements java.io.Closeable {
    */
   @Override
   public void close() throws IOException {
+    try {
+      closeStreamsAndReference();
+    } finally {
+      var read = ownedPrefixRead;
+      ownedPrefixRead = null;
+      if (read != null) {
+        read.close();
+      }
+    }
+  }
+
+  private void closeStreamsAndReference() throws IOException {
+    if (ris == null) {
+      return;
+    }
     if (ris.getDataInFd() != null &&
         ((dropCacheBehindAllReads) ||
          (dropCacheBehindLargeReads && isLongRead()))) {
@@ -819,6 +897,9 @@ class BlockSender implements java.io.Closeable {
         long len = sendPacket(pktBuf, maxChunksPerPacket, streamForSendChunks,
             transferTo, throttler);
         offset += len;
+        if (requireExactGenerationStamp && len > 0) {
+          DataNodeFaultInjector.get().afterGuardedCopyPacketSent(block, offset);
+        }
         totalRead += len + (numberOfChunks(len) * checksumSize);
         seqno++;
       }

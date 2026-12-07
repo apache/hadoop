@@ -725,6 +725,15 @@
                     </excludes>
                   </artifactSet>
                   <filters>
+                    <!-- The shaded client API already supplies these shared package descriptors. -->
+                    <filter>
+                      <artifact>org.apache.hadoop:hadoop-hdfs</artifact>
+                      <excludes>
+                        <exclude>org/apache/hadoop/hdfs/util/package-info.class</exclude>
+                        <exclude>org/apache/hadoop/hdfs/protocol/datatransfer/package-info.class</exclude>
+                        <exclude>org/apache/hadoop/hdfs/security/token/block/package-info.class</exclude>
+                      </excludes>
+                    </filter>
                     <!-- Some of our dependencies include source, so remove it. -->
                     <filter>
                       <artifact>*:*</artifact>

@@ -19,6 +19,9 @@ package org.apache.hadoop.hdfs.protocolPB;
 
 import java.io.IOException;
 
+import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
+import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlockMovementInfoRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlockMovementInfoResponseProto;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo.DatanodeInfoBuilder;
 import org.apache.hadoop.hdfs.protocol.proto.HdfsServerProtos.VersionRequestProto;
@@ -91,15 +94,35 @@ public class NamenodeProtocolServerSideTranslatorPB implements
         .build();
     BlocksWithLocations blocks;
     try {
-      blocks = impl.getBlocks(dnInfo, request.getSize(),
-          request.getMinBlockSize(), request.getTimeInterval(),
-          request.hasStorageType() ?
-              PBHelperClient.convertStorageType(request.getStorageType()): null);
+      org.apache.hadoop.fs.StorageType type = request.hasStorageType()
+          ? PBHelperClient.convertStorageType(request.getStorageType()) : null;
+      blocks = request.getProfileMovementAware()
+          ? impl.getBlocks(dnInfo, request.getSize(), request.getMinBlockSize(),
+              request.getTimeInterval(), type, true)
+          : impl.getBlocks(dnInfo, request.getSize(), request.getMinBlockSize(),
+              request.getTimeInterval(), type);
     } catch (IOException e) {
       throw new ServiceException(e);
     }
-    return GetBlocksResponseProto.newBuilder()
-        .setBlocks(PBHelper.convert(blocks)).build();
+    GetBlocksResponseProto.Builder response = GetBlocksResponseProto.newBuilder()
+        .setBlocks(PBHelper.convert(blocks));
+    if (request.getProfileMovementAware()) {
+      response.setProfileMovementSupported(true);
+    }
+    return response.build();
+  }
+
+  @Override
+  public GetBlockMovementInfoResponseProto getBlockMovementInfo(RpcController unused,
+      GetBlockMovementInfoRequestProto request) throws ServiceException {
+    try {
+      return GetBlockMovementInfoResponseProto.newBuilder().setBlock(PBHelper.convert(
+          impl.getBlockMovementInfo(PBHelperClient.convert(request.getBlock()),
+              new DatanodeInfoBuilder().setNodeID(PBHelperClient.convert(request.getSource()))
+                  .build()))).build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
   }
 
   @Override

@@ -972,6 +972,250 @@ public class TestFileTruncate {
     fs.delete(p, false);
   }
 
+  @Test
+  @Timeout(120)
+  public void testTruncateCheckpointRecovery() throws Exception {
+    checkTruncateCheckpointRecovery(false, false, false);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testCopyTruncateCheckpointRecovery() throws Exception {
+    checkTruncateCheckpointRecovery(true, false, false);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testCopyTruncateCheckpointAfterSnapshotDeletion() throws Exception {
+    checkTruncateCheckpointRecovery(true, true, false);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testCopyTruncateCheckpointBeforeSnapshotDeletion() throws Exception {
+    checkTruncateCheckpointRecovery(true, false, true);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testInPlaceCheckpointRejectsRolling67() throws Exception {
+    checkTruncateCheckpointRecovery(false, false, false, -67, false, false);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testCopyCheckpointRejectsRolling67() throws Exception {
+    checkTruncateCheckpointRecovery(true, false, false, -67, false, false);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testInPlaceCheckpointRejectsRolling69() throws Exception {
+    checkTruncateCheckpointRecovery(false, false, false, -69, false, false);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testCopyCheckpointRejectsRolling69() throws Exception {
+    checkTruncateCheckpointRecovery(true, false, false, -69, false, false);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testCopyCheckpointRejectsSpoofedOldImageHeader() throws Exception {
+    checkTruncateCheckpointRecovery(true, false, false, 0, false, true);
+  }
+
+  @Test
+  @Timeout(120)
+  public void testCopyCheckpointActualOldReaderRejectsNamespace() throws Exception {
+    assertNotNull(System.getProperty("hdfs.multidc.compat.baseline.dir"),
+        "This test requires the real pre-feature baseline; do not silently skip it");
+    checkTruncateCheckpointRecovery(true, false, false, 0, true, false);
+  }
+
+  private void checkTruncateCheckpointRecovery(boolean copy,
+      boolean deleteBeforeImage, boolean deleteAfterLoad) throws Exception {
+    checkTruncateCheckpointRecovery(copy, deleteBeforeImage, deleteAfterLoad,
+        0, false, false);
+  }
+
+  private void checkTruncateCheckpointRecovery(boolean copy,
+      boolean deleteBeforeImage, boolean deleteAfterLoad, int rollingLayout,
+      boolean oldReader, boolean spoofHeader) throws Exception {
+    Path file = new Path(parent, "checkpoint-truncate");
+    int length = 2 * BLOCK_SIZE + BLOCK_SIZE / 2;
+    byte[] contents = AppendTestUtil.initBuffer(length);
+    writeContents(contents, length, file);
+    if (copy) {
+      fs.allowSnapshot(parent);
+      fs.createSnapshot(parent, "pinned");
+      // The source retained by the snapshot requires more replicas than the
+      // current file. Loading FileUC before snapshot diffs must preserve that.
+      assertTrue(fs.setReplication(file, (short) 2));
+    }
+    for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
+      org.apache.hadoop.hdfs.server.datanode.DataNodeTestUtils
+          .setHeartbeatsDisabledForTests(dn, true);
+    }
+    assertFalse(fs.truncate(file, length - 1));
+    INodeFile inode = cluster.getNamesystem().getFSDirectory()
+        .getINode(file.toString()).asFile();
+    Block target = new Block(inode.getLastBlock());
+    Block goal = new Block(inode.getLastBlock().getUnderConstructionFeature()
+        .getTruncateBlock());
+    assertEquals(copy, target.getBlockId() != goal.getBlockId());
+    assertFalse(fs.isFileClosed(file));
+    if (deleteBeforeImage) {
+      fs.deleteSnapshot(parent, "pinned");
+    }
+    fs.setSafeMode(SafeModeAction.ENTER);
+    if (rollingLayout != 0) {
+      FSNamesystem ns = cluster.getNamesystem();
+      NNStorage storage = ns.getFSImage().getStorage();
+      int directories = storage.getNumStorageDirs();
+      long checkpoint = storage.getMostRecentCheckpointTxId();
+      long lastWritten = ns.getEditLog().getLastWrittenTxId();
+      int current = storage.layoutVersion;
+      storage.layoutVersion = rollingLayout;
+      ns.setRollingUpgradeInfo(true, Time.now());
+      try {
+        assertEquals(rollingLayout, ns.getEffectiveLayoutVersion());
+        IOException rejected = org.junit.jupiter.api.Assertions.assertThrows(
+            IOException.class, () -> fs.saveNamespace());
+        assertTrue(rejected.getMessage().contains("Pending truncate recovery requires NameNode layout"),
+            rejected.getMessage());
+        assertEquals(directories, storage.getNumStorageDirs());
+        assertEquals(checkpoint, storage.getMostRecentCheckpointTxId());
+        assertEquals(lastWritten, ns.getEditLog().getLastWrittenTxId());
+        assertFalse(fs.isFileClosed(file));
+        System.out.println("TRUNCATE_LAYOUT_CHECKPOINT_REJECTED copy=" + copy
+            + " effectiveLayout=" + rollingLayout
+            + " storageDirsPreserved=true checkpointAndEditTxidUnchanged=true");
+      } finally {
+        ns.getRollingUpgradeInfo().finalize(Time.now());
+        storage.layoutVersion = current;
+      }
+    }
+    fs.saveNamespace();
+    fs.setSafeMode(SafeModeAction.LEAVE);
+    if (oldReader) {
+      java.nio.file.Path probeDir = java.nio.file.Files.createTempDirectory(
+          GenericTestUtils.getTestDir().toPath(), "truncate-old-reader-");
+      java.io.File copied = probeDir.resolve("namespace").toFile();
+      org.apache.commons.io.FileUtils.copyDirectory(
+          cluster.getNamesystem().getFSImage().getStorage().getStorageDir(0).getRoot(), copied);
+      String output = org.apache.hadoop.hdfs.LegacyDatacenterProcess.run(
+          LegacyDatacenterLayoutProbe.class, probeDir,
+          java.util.Arrays.asList("reject", copied.toString(),
+              Integer.toString(NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION)), 45);
+      assertTrue(output.contains("OLD_NN_REJECTED_FUTURE_LAYOUT"), output);
+      assertTrue(output.contains("LEGACY_LAYOUT=-67"), output);
+      System.out.println("TRUNCATE_LAYOUT_OLD_BINARY_REJECTED actualLayout=-67 pendingCopy=true output="
+          + output.replace('\n', '|'));
+    }
+    if (spoofHeader) {
+      java.util.List<java.io.File> imageDirs = new java.util.ArrayList<>();
+      for (java.util.Iterator<org.apache.hadoop.hdfs.server.common.Storage.StorageDirectory> it =
+          cluster.getNamesystem().getFSImage().getStorage().dirIterator(); it.hasNext();) {
+        imageDirs.add(it.next().getCurrentDir());
+      }
+      fs.close();
+      cluster.shutdownNameNode(0);
+      for (java.io.File directory : imageDirs) {
+        for (java.io.File image : directory.listFiles()) {
+          if (!image.getName().matches("fsimage_[0-9]+")) { continue; }
+          byte[] bytes = java.nio.file.Files.readAllBytes(image.toPath());
+          int lengthBytes = java.nio.ByteBuffer.wrap(bytes, bytes.length - 4, 4).getInt();
+          FsImageProto.FileSummary summary;
+          try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(image, "r")) {
+            summary = FSImageUtil.loadSummary(input);
+          }
+          java.io.ByteArrayOutputStream suffix = new java.io.ByteArrayOutputStream();
+          summary.toBuilder().setLayoutVersion(-69).build().writeDelimitedTo(suffix);
+          java.io.ByteArrayOutputStream rebuilt = new java.io.ByteArrayOutputStream();
+          rebuilt.write(bytes, 0, bytes.length - 4 - lengthBytes);
+          suffix.writeTo(rebuilt);
+          rebuilt.write(java.nio.ByteBuffer.allocate(4).putInt(suffix.size()).array());
+          java.nio.file.Files.write(image.toPath(), rebuilt.toByteArray());
+          org.apache.hadoop.hdfs.util.MD5FileUtils.saveMD5File(image,
+              org.apache.hadoop.hdfs.util.MD5FileUtils.computeMd5ForFile(image));
+        }
+      }
+      GenericTestUtils.LogCapturer capture = GenericTestUtils.LogCapturer.captureLogs(
+          org.slf4j.LoggerFactory.getLogger(FSImage.class));
+      try {
+        org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
+            () -> cluster.restartNameNode(0, false));
+        assertTrue(capture.getOutput().contains("Pending truncate recovery requires NameNode layout"),
+            capture.getOutput());
+      } finally {
+        capture.stopCapturing();
+      }
+      System.out.println("TRUNCATE_LAYOUT_SPOOFED_HEADER_REJECTED pendingCopy=true imageLayout=-69");
+      return;
+    }
+    // Heartbeats are held deliberately; do not wait for startup safe mode to
+    // finish before checking the loaded recovery metadata.
+    fs.close();
+    cluster.restartNameNode(0, false);
+    // A fresh Subject avoids sharing a pre-restart IPC connection. This is
+    // test isolation, not a retry or a fix for same-address reconnect behavior.
+    fs = UserGroupInformation.createRemoteUser(
+        UserGroupInformation.getCurrentUser().getUserName()).doAs(
+            (java.security.PrivilegedExceptionAction<DistributedFileSystem>)
+                () -> cluster.getFileSystem());
+    inode = cluster.getNamesystem().getFSDirectory().getINode(file.toString()).asFile();
+    assertFalse(fs.isFileClosed(file));
+    assertEquals(HdfsServerConstants.BlockUCState.UNDER_RECOVERY,
+        inode.getLastBlock().getBlockUCState());
+    Block restored = inode.getLastBlock().getUnderConstructionFeature().getTruncateBlock();
+    assertNotNull(restored);
+    assertEquals(goal.getBlockId(), restored.getBlockId());
+    assertEquals(goal.getGenerationStamp(), restored.getGenerationStamp());
+    assertEquals(goal.getNumBytes(), restored.getNumBytes());
+    if (copy) {
+      assertNotNull(cluster.getNamesystem().getBlockManager().getStoredBlock(goal));
+      assertEquals(deleteBeforeImage ? 2 : REPLICATION,
+          cluster.getNamesystem().getBlockManager().getStoredBlock(goal).getReplication());
+    }
+    org.apache.hadoop.hdfs.server.blockmanagement.BlockInfo restoredSource = copy
+        ? cluster.getNamesystem().getBlockManager().getStoredBlock(goal) : null;
+    fs.setSafeMode(SafeModeAction.LEAVE);
+    if (deleteAfterLoad) {
+      fs.deleteSnapshot(parent, "pinned");
+      assertNotNull(cluster.getNamesystem().getBlockManager().getStoredBlock(goal));
+    }
+    for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
+      org.apache.hadoop.hdfs.server.datanode.DataNodeTestUtils
+          .setHeartbeatsDisabledForTests(dn, false);
+    }
+    cluster.waitActive();
+    fs.recoverLease(file);
+    checkBlockRecovery(file);
+    checkFullFile(file, length - 1, contents);
+    if (copy && (deleteBeforeImage || deleteAfterLoad)) {
+      FSNamesystem namesystem = cluster.getNamesystem();
+      namesystem.readLock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL);
+      try {
+        assertTrue(restoredSource.isDeleted(),
+            "Recovery must detach the restored source from its inode");
+        assertEquals(0, restoredSource.numNodes(),
+            "Recovery must detach the restored source from all storage lists");
+      } finally {
+        namesystem.readUnlock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL,
+            "testRestoredSourceCleanup");
+      }
+    }
+    if (copy && !deleteBeforeImage && !deleteAfterLoad) {
+      checkFullFile(new Path(parent, ".snapshot/pinned/checkpoint-truncate"), length, contents);
+    }
+    System.out.println("NATIVE_TRUNCATE_CHECKPOINT copy=" + copy
+        + " snapshotDeletedBeforeImage=" + deleteBeforeImage
+        + " snapshotDeletedAfterLoad=" + deleteAfterLoad
+        + " recoveryMetadataRestored=true recoveredBytesVerified=true");
+  }
+
   /**
    * Upgrade, RollBack, and restart test for Truncate.
    */

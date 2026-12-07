@@ -99,6 +99,8 @@ import org.apache.hadoop.hdfs.server.protocol.BlockRecoveryCommand.RecoveringBlo
 import org.apache.hadoop.hdfs.server.protocol.BlockRecoveryCommand.RecoveringStripedBlock;
 import org.apache.hadoop.hdfs.server.protocol.BlockReportContext;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations;
+import org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint;
+import org.apache.hadoop.hdfs.protocol.proto.HdfsServerProtos.BlockMovementConstraintProto;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations.BlockWithLocations;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations.StripedBlockWithLocations;
 import org.apache.hadoop.hdfs.server.protocol.CheckpointCommand;
@@ -196,6 +198,12 @@ public class PBHelper {
         .addAllDatanodeUuids(Arrays.asList(blk.getDatanodeUuids()))
         .addAllStorageUuids(Arrays.asList(blk.getStorageIDs()))
         .addAllStorageTypes(PBHelperClient.convertStorageTypes(blk.getStorageTypes()));
+    if (blk.getMovementConstraint() != null) {
+      BlockMovementConstraint c = blk.getMovementConstraint();
+      builder.setMovementConstraint(BlockMovementConstraintProto.newBuilder()
+          .setSourceUuid(c.getSourceUuid()).addAllDestinationRacks(c.getDestinationRacks())
+          .setFormatVersion(1));
+    }
     if (blk instanceof StripedBlockWithLocations) {
       StripedBlockWithLocations sblk = (StripedBlockWithLocations) blk;
       builder.setIndices(PBHelperClient.getByteString(sblk.getIndices()));
@@ -206,6 +214,10 @@ public class PBHelper {
   }
 
   public static BlockWithLocations convert(BlockWithLocationsProto b) {
+    if (b.hasMovementConstraint() && (b.getMovementConstraint().getFormatVersion() != 1
+        || !b.getMovementConstraint().getUnknownFields().asMap().isEmpty())) {
+      throw new IllegalArgumentException("Unsupported block movement constraint format");
+    }
     final List<String> datanodeUuids = b.getDatanodeUuidsList();
     final List<String> storageUuids = b.getStorageUuidsList();
     final List<StorageTypeProto> storageTypes = b.getStorageTypesList();
@@ -213,8 +225,14 @@ public class PBHelper {
         convert(b.getBlock()),
         datanodeUuids.toArray(new String[datanodeUuids.size()]),
         storageUuids.toArray(new String[storageUuids.size()]),
-        PBHelperClient.convertStorageTypes(storageTypes, storageUuids.size()));
+        PBHelperClient.convertStorageTypes(storageTypes, storageUuids.size()),
+        b.hasMovementConstraint() ? new BlockMovementConstraint(
+            b.getMovementConstraint().getSourceUuid(),
+            b.getMovementConstraint().getDestinationRacksList()) : null);
     if (b.hasIndices()) {
+      if (b.hasMovementConstraint()) {
+        throw new IllegalArgumentException("Movement constraints do not support striped blocks");
+      }
       blk = new StripedBlockWithLocations(blk, b.getIndices().toByteArray(),
           (short) b.getDataBlockNum(), b.getCellSize());
     }
@@ -442,6 +460,9 @@ public class PBHelper {
       DatanodeRegistration registration) {
     DatanodeRegistrationProto.Builder builder = DatanodeRegistrationProto
         .newBuilder();
+    if (registration.isDatacenterMovementGuardEnabled()) {
+      builder.setDatacenterMovementGuardEnabled(true);
+    }
     return builder.setDatanodeID(PBHelperClient.convert((DatanodeID) registration))
         .setStorageInfo(convert(registration.getStorageInfo()))
         .setKeys(convert(registration.getExportedKeys()))
@@ -450,8 +471,10 @@ public class PBHelper {
 
   public static DatanodeRegistration convert(DatanodeRegistrationProto proto) {
     StorageInfo si = convert(proto.getStorageInfo(), NodeType.DATA_NODE);
-    return new DatanodeRegistration(PBHelperClient.convert(proto.getDatanodeID()),
-        si, convert(proto.getKeys()), proto.getSoftwareVersion());
+    DatanodeRegistration registration = new DatanodeRegistration(
+        PBHelperClient.convert(proto.getDatanodeID()), si, convert(proto.getKeys()), proto.getSoftwareVersion());
+    registration.setDatacenterMovementGuardEnabled(proto.getDatacenterMovementGuardEnabled());
+    return registration;
   }
 
   public static DatanodeCommand convert(DatanodeCommandProto proto) {
@@ -811,7 +834,8 @@ public class PBHelper {
     if (s == null) {
       return null;
     }
-    return new NNHAStatusHeartbeat(convert(s.getState()), s.getTxid());
+    return new NNHAStatusHeartbeat(convert(s.getState()), s.getTxid(),
+        s.getAsyncAuthorityEpochHint());
   }
 
   public static NNHAStatusHeartbeatProto convert(NNHAStatusHeartbeat hb) {
@@ -822,6 +846,9 @@ public class PBHelper {
         NNHAStatusHeartbeatProto.newBuilder();
     builder.setState(convert(hb.getState()));
     builder.setTxid(hb.getTxId());
+    if (hb.getAsyncAuthorityEpochHint() > 0) {
+      builder.setAsyncAuthorityEpochHint(hb.getAsyncAuthorityEpochHint());
+    }
     return builder.build();
   }
 

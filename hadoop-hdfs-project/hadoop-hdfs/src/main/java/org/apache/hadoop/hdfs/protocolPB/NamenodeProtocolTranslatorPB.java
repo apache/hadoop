@@ -20,6 +20,9 @@ package org.apache.hadoop.hdfs.protocolPB;
 import java.io.Closeable;
 import java.io.IOException;
 
+import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
+import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlockMovementInfoRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlockMovementInfoResponseProto;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.classification.InterfaceStability;
 import org.apache.hadoop.fs.StorageType;
@@ -32,6 +35,7 @@ import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.ErrorReportR
 import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlockKeysRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlockKeysResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlocksRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlocksResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetEditLogManifestRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetMostRecentCheckpointTxIdRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetMostRecentNameNodeFileTxIdRequestProto;
@@ -106,15 +110,37 @@ public class NamenodeProtocolTranslatorPB implements NamenodeProtocol,
   public BlocksWithLocations getBlocks(DatanodeInfo datanode, long size, long
       minBlockSize, long timeInterval, StorageType storageType)
       throws IOException {
+    return getBlocks(datanode, size, minBlockSize, timeInterval, storageType, false);
+  }
+
+  @Override
+  public BlocksWithLocations getBlocks(DatanodeInfo datanode, long size,
+      long minBlockSize, long timeInterval, StorageType storageType,
+      boolean profileMovementAware) throws IOException {
     GetBlocksRequestProto.Builder builder = GetBlocksRequestProto.newBuilder()
         .setDatanode(PBHelperClient.convert((DatanodeID)datanode)).setSize(size)
         .setMinBlockSize(minBlockSize).setTimeInterval(timeInterval);
     if (storageType != null) {
       builder.setStorageType(PBHelperClient.convertStorageType(storageType));
     }
+    if (profileMovementAware) {
+      builder.setProfileMovementAware(true);
+    }
     GetBlocksRequestProto req = builder.build();
-    return PBHelper.convert(ipc(() -> rpcProxy.getBlocks(NULL_CONTROLLER, req)
-        .getBlocks()));
+    GetBlocksResponseProto response = ipc(() -> rpcProxy.getBlocks(NULL_CONTROLLER, req));
+    if (profileMovementAware && !response.getProfileMovementSupported()) {
+      throw new IOException("NameNode did not confirm profile-aware movement support");
+    }
+    return PBHelper.convert(response.getBlocks());
+  }
+
+  @Override
+  public BlocksWithLocations.BlockWithLocations getBlockMovementInfo(ExtendedBlock block,
+      DatanodeInfo source) throws IOException {
+    GetBlockMovementInfoRequestProto request = GetBlockMovementInfoRequestProto.newBuilder()
+        .setBlock(PBHelperClient.convert(block)).setSource(PBHelperClient.convert((DatanodeID) source))
+        .build();
+    return PBHelper.convert(ipc(() -> rpcProxy.getBlockMovementInfo(NULL_CONTROLLER, request)).getBlock());
   }
 
   @Override
