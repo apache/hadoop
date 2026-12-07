@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.tools.offlineImageViewer;
 
+import org.apache.commons.lang3.time.FastDateFormat;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.permission.PermissionStatus;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
@@ -29,7 +30,6 @@ import org.apache.hadoop.hdfs.server.namenode.FsImageProto.INodeSection.INodeSym
 
 import java.io.IOException;
 import java.io.PrintStream;
-import java.text.SimpleDateFormat;
 
 /**
  * A PBImageDelimitedTextWriter generates a text representation of the PB fsimage,
@@ -47,10 +47,6 @@ import java.text.SimpleDateFormat;
  */
 public class PBImageDelimitedTextWriter extends PBImageTextWriter {
   private static final String DATE_FORMAT = "yyyy-MM-dd HH:mm";
-
-  private static final ThreadLocal<SimpleDateFormat> DATE_FORMATTER =
-      ThreadLocal.withInitial(() -> new SimpleDateFormat(DATE_FORMAT));
-
   private boolean printStoragePolicy;
   private boolean printECPolicy;
   private ErasureCodingPolicyManager ecManager;
@@ -137,7 +133,7 @@ public class PBImageDelimitedTextWriter extends PBImageTextWriter {
       assert permissionStatus.getGroupName() != null : "Group name is null!";
 
       StringBuffer buffer = new StringBuffer();
-      SimpleDateFormat dateFormatter = DATE_FORMATTER.get();
+      FastDateFormat dateFormatter = FastDateFormat.getInstance(DATE_FORMAT);
       writer.append(buffer, path);
       writer.append(buffer, replication);
       writer.append(buffer, dateFormatter.format(modificationTime));
