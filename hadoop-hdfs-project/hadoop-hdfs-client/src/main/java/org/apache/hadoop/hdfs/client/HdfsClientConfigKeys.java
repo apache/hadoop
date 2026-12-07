@@ -69,6 +69,8 @@ public interface HdfsClientConfigKeys {
   String  DFS_NAMESERVICES = "dfs.nameservices";
   String DFS_NAMENODE_RPC_ADDRESS_KEY = "dfs.namenode.rpc-address";
 
+  String DFS_NAMENODE_DATACENTER_KEY = "dfs.namenode.datacenter";
+
   String DFS_NAMENODE_RPC_ADDRESS_AUXILIARY_SUFFIX = "auxiliary-ports";
   String DFS_NAMENODE_RPC_ADDRESS_AUXILIARY_KEY = DFS_NAMENODE_RPC_ADDRESS_KEY
       + "." + DFS_NAMENODE_RPC_ADDRESS_AUXILIARY_SUFFIX;
@@ -379,6 +381,9 @@ public interface HdfsClientConfigKeys {
     String PREFIX = HdfsClientConfigKeys.PREFIX + "failover.";
 
     String  PROXY_PROVIDER_KEY_PREFIX = PREFIX + "proxy.provider";
+    String OBSERVER_LOCALITY_ENABLED_KEY = PREFIX + "observer.locality.enabled";
+    boolean OBSERVER_LOCALITY_ENABLED_DEFAULT = false;
+    String OBSERVER_LOCALITY_DATACENTER_KEY = PREFIX + "observer.locality.datacenter";
     String  MAX_ATTEMPTS_KEY = PREFIX + "max.attempts";
     int     MAX_ATTEMPTS_DEFAULT = 15;
     String  SLEEPTIME_BASE_KEY = PREFIX + "sleep.base.millis";
