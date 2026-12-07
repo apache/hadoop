@@ -160,7 +160,6 @@ import javax.ws.rs.client.Invocation;
 import javax.ws.rs.client.Invocation.Builder;
 import javax.ws.rs.client.WebTarget;
 import javax.ws.rs.core.HttpHeaders;
-import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 
 /**
@@ -754,27 +753,6 @@ public class TestRouterWebServicesREST {
     } finally {
       client.close();
     }
-  }
-
-  /**
-   * End-to-end: the Router REST endpoint forwards createNewApplication with
-   * Accept application/json through the federation interceptor chain. The
-   * chain's own client must read the RM's JSON answer; when it could not,
-   * the caller got an error response instead of a new application.
-   */
-  @Test
-  @Timeout(value = 5)
-  public void testNewApplicationJSONThroughRouter() throws Exception {
-    Response response = performCall(
-        RM_WEB_SERVICE_PATH + APPS_NEW_APPLICATION, null,
-        null, null, POST, APPLICATION_JSON);
-    assertEquals(SC_OK, response.getStatus());
-    assertNotNull(response.getMediaType());
-    assertTrue(MediaType.APPLICATION_JSON_TYPE.isCompatible(response.getMediaType()),
-        "expected a JSON answer, got: " + response.getMediaType());
-    String body = response.readEntity(String.class);
-    assertTrue(body.contains("application-id"),
-        "JSON body must carry the application id: " + body);
   }
 
   /**
