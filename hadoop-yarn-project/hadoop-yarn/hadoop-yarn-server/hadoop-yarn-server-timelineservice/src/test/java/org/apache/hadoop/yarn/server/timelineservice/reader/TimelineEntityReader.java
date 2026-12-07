@@ -45,7 +45,6 @@ public class TimelineEntityReader implements MessageBodyReader<TimelineEntity> {
   private final ObjectMapper objectMapper = new ObjectMapper();
 
   public TimelineEntityReader() {
-    // Read as YARN clients do: JAXB names, unknown properties fail.
     YarnJacksonJaxbJsonProvider.configObjectMapper(objectMapper);
   }
 

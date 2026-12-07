@@ -48,7 +48,6 @@ public class FlowRunEntitySetReader implements MessageBodyReader<Set<FlowRunEnti
       "java.util.Set<org.apache.hadoop.yarn.api.records.timelineservice.FlowRunEntity>";
 
   public FlowRunEntitySetReader() {
-    // Read as YARN clients do: JAXB names, unknown properties fail.
     YarnJacksonJaxbJsonProvider.configObjectMapper(objectMapper);
   }
 

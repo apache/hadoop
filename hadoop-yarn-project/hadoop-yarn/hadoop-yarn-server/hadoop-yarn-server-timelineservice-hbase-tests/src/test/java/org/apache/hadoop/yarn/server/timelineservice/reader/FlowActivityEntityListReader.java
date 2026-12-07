@@ -48,7 +48,6 @@ public class FlowActivityEntityListReader implements MessageBodyReader<List<Flow
       "java.util.List<org.apache.hadoop.yarn.api.records.timelineservice.FlowActivityEntity>";
 
   public FlowActivityEntityListReader() {
-    // Read as YARN clients do: JAXB names, unknown properties fail.
     YarnJacksonJaxbJsonProvider.configObjectMapper(objectMapper);
   }
 

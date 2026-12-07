@@ -44,7 +44,6 @@ public class FlowActivityEntityReader implements MessageBodyReader<FlowActivityE
   private final ObjectMapper objectMapper = new ObjectMapper();
 
   public FlowActivityEntityReader() {
-    // Read as YARN clients do: JAXB names, unknown properties fail.
     YarnJacksonJaxbJsonProvider.configObjectMapper(objectMapper);
   }
 

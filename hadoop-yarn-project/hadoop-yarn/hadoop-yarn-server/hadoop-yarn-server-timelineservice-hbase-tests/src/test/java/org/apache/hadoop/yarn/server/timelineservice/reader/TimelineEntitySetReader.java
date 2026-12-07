@@ -48,7 +48,6 @@ public class TimelineEntitySetReader implements MessageBodyReader<Set<TimelineEn
       "java.util.Set<org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntity>";
 
   public TimelineEntitySetReader() {
-    // Read as YARN clients do: JAXB names, unknown properties fail.
     YarnJacksonJaxbJsonProvider.configObjectMapper(objectMapper);
   }
 
