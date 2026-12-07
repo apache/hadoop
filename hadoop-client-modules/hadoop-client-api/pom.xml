@@ -360,6 +360,12 @@
                       <pattern>okio/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.okio.</shadedPattern>
                     </relocation>
+                    <!-- Shade does not move multi-release class copies. Move them with their base classes. -->
+                    <relocation>
+                      <pattern>^(META-INF/versions/[0-9]+/)(?=(com/fasterxml|com/sun/istack|com/sun/xml|net/bytebuddy|org/glassfish)/)</pattern>
+                      <shadedPattern>$1org/apache/hadoop/shaded/</shadedPattern>
+                      <rawString>true</rawString>
+                    </relocation>
                   </relocations>
                   <transformers>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">

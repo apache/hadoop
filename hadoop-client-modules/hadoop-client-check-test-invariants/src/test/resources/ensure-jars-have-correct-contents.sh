@@ -58,6 +58,9 @@ allowed_expr+="|^org.apache.hadoop.application-classloader.properties$"
 allowed_expr+="|^java.policy$"
 
 allowed_expr+=")"
+# Multi-release copies of classes must be relocated like the classes themselves.
+versioned_class_expr='^META-INF/versions/[0-9]+/.+\.class$'
+versioned_allowed_expr='^META-INF/versions/[0-9]+/org/apache/hadoop/'
 declare -i bad_artifacts=0
 declare -a bad_contents
 declare -a artifact_list
@@ -77,6 +80,7 @@ trap jar_list_failed SIGUSR1
 for artifact in "${artifact_list[@]}"; do
   # Note: On Windows the output from jar tf may contain \r\n's.  Normalize to \n.
   while IFS='' read -r line; do bad_contents+=("$line"); done < <( ( jar tf "${artifact}" | sed 's/\\r//' || kill -SIGUSR1 $$ ) | grep -v -E "${allowed_expr}" )
+  while IFS='' read -r line; do bad_contents+=("$line"); done < <( ( jar tf "${artifact}" | sed 's/\\r//' || kill -SIGUSR1 $$ ) | grep -E "${versioned_class_expr}" | grep -v -E "${versioned_allowed_expr}" )
   if [ ${#bad_contents[@]} -gt 0 ]; then
     echo "[ERROR] Found artifact with unexpected contents: '${artifact}'"
     echo "    Please check the following and either correct the build or update"
