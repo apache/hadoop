@@ -77,6 +77,9 @@
   <profiles>
     <profile>
       <id>shade</id>
+      <properties>
+        <timeline.jaxb.properties>org/apache/hadoop/yarn/api/records/timeline/jaxb.properties</timeline.jaxb.properties>
+      </properties>
       <activation>
         <property><name>!skipShade</name></property>
       </activation>
@@ -89,6 +92,31 @@
               <configuration>
                 <skipSource>true</skipSource>
               </configuration>
+          </plugin>
+          <!-- Shade relocates JAXB's provider key in bytecode. Match it in YARN's descriptor. -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>shade-timeline-jaxb-properties</id>
+                <phase>prepare-package</phase>
+                <goals><goal>run</goal></goals>
+                <configuration>
+                  <target>
+                    <copy tofile="${project.build.directory}/timeline-jaxb.properties" overwrite="true">
+                      <javaresource name="${timeline.jaxb.properties}" classpathref="maven.compile.classpath"/>
+                      <filterchain>
+                        <tokenfilter>
+                          <replacestring from="javax.xml.bind.context.factory="
+                              to="${shaded.dependency.prefix}.javax.xml.bind.context.factory="/>
+                        </tokenfilter>
+                      </filterchain>
+                    </copy>
+                  </target>
+                </configuration>
+              </execution>
+            </executions>
           </plugin>
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
@@ -112,6 +140,12 @@
                     </excludes>
                   </artifactSet>
                   <filters>
+                    <filter>
+                      <artifact>org.apache.hadoop:hadoop-yarn-api</artifact>
+                      <excludes>
+                        <exclude>${timeline.jaxb.properties}</exclude>
+                      </excludes>
+                    </filter>
                     <!-- We get these package level classes from various yarn api jars -->
                     <filter>
                       <artifact>org.apache.hadoop:hadoop-yarn-common</artifact>
@@ -297,8 +331,6 @@
                       <pattern>javax/xml/bind/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.xml.bind.</shadedPattern>
                       <excludes>
-                        <!-- Keep the factory key used in YARN's jaxb.properties. -->
-                        <exclude>javax/xml/bind/context/factory</exclude>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
                     </relocation>
@@ -330,6 +362,10 @@
                     </relocation>
                   </relocations>
                   <transformers>
+                    <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                      <resource>${timeline.jaxb.properties}</resource>
+                      <file>${project.build.directory}/timeline-jaxb.properties</file>
+                    </transformer>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheLicenseResourceTransformer"/>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.DontIncludeResourceTransformer">

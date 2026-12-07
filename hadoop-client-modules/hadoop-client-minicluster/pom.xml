@@ -1034,8 +1034,6 @@
                       <pattern>javax/xml/bind/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.xml.bind.</shadedPattern>
                       <excludes>
-                        <!-- Keep the factory key used in YARN's jaxb.properties. -->
-                        <exclude>javax/xml/bind/context/factory</exclude>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
                     </relocation>
