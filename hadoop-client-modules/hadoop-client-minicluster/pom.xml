@@ -40,7 +40,7 @@
       <artifactId>hadoop-client-api</artifactId>
       <scope>runtime</scope>
     </dependency>
-    <!-- Expose the native codecs at runtime. -->
+    <!-- This is the api's compile dependency, but we don't want it to be compile dependency here too. -->
     <dependency>
       <groupId>org.xerial.snappy</groupId>
       <artifactId>snappy-java</artifactId>
@@ -100,7 +100,8 @@
           <groupId>com.microsoft.sqlserver</groupId>
           <artifactId>mssql-jdbc</artifactId>
         </exclusion>
-        <!-- The API and runtime JARs supply the client-side Hadoop modules. -->
+        <!-- exclude everything that comes in via the shaded runtime and api  TODO remove once we have a filter for "is in these artifacts" -->
+        <!-- Skip jersey, since we need it again here. -->
         <exclusion>
           <groupId>org.apache.hadoop</groupId>
           <artifactId>hadoop-common</artifactId>
@@ -125,6 +126,7 @@
           <groupId>org.apache.hadoop</groupId>
           <artifactId>hadoop-mapreduce-client-jobclient</artifactId>
         </exclusion>
+        <!-- exclude things that came in via transitive in shaded runtime and api -->
         <exclusion>
           <groupId>io.netty</groupId>
           <artifactId>netty</artifactId>
@@ -242,6 +244,9 @@
           <artifactId>commons-codec</artifactId>
         </exclusion>
 
+        <!-- removing dependency jars from yarn-server-common, which are
+        already included in hadoop-client-runtime and hadoop-client-api
+         -->
         <exclusion>
           <groupId>org.apache.hadoop</groupId>
           <artifactId>hadoop-auth</artifactId>
@@ -360,7 +365,9 @@
         </exclusion>
       </exclusions>
     </dependency>
-    <!-- Include the timeline service classes without pulling in its transitive dependencies. -->
+    <!-- Add optional runtime dependency on the in-development timeline server module
+         to indicate that downstream folks interested in turning it on need that dep.
+      -->
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-yarn-server-timelineservice</artifactId>
@@ -373,7 +380,9 @@
         </exclusion>
       </exclusions>
     </dependency>
-    <!-- Select the Hadoop test JARs separately from the main artifacts. -->
+    <!-- Add back in transitive dependencies of hadoop-minicluster that are test-jar artifacts excluded as a side effect of excluding the jar
+         Note that all of these must be marked "optional" because they won't be removed from the reduced-dependencies pom after they're included.
+      -->
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-common</artifactId>
@@ -420,7 +429,12 @@
       <artifactId>mockito-inline</artifactId>
       <optional>true</optional>
     </dependency>
-    <!-- hadoop-client-runtime supplies jersey-common and jersey-client. -->
+    <!-- Add back in the transitive dependencies excluded from hadoop-common in client TODO remove once we have a filter for "is in these artifacts" -->
+    <!-- skip javax.servlet:javax.servlet-api because it's in client -->
+    <!-- skip jakarta.servlet:jakarta.servlet-api because it's in client -->
+    <!-- skip jakarta.ws.rs-api:jakarta.ws.rs because it's in client -->
+    <!-- Skip commons-logging:commons-logging-api because it looks like nothing actually included it -->
+    <!-- skip jersey-common and jersey-client because they're in runtime -->
     <dependency>
       <groupId>org.glassfish.jersey.core</groupId>
       <artifactId>jersey-server</artifactId>
@@ -432,11 +446,16 @@
       </exclusions>
       <optional>true</optional>
     </dependency>
+    <!-- skip org.apache.avro:avro-ipc because it doesn't look like hadoop-common actually uses it -->
     <dependency>
       <groupId>net.sf.kosmosfs</groupId>
       <artifactId>kfs</artifactId>
       <optional>true</optional>
     </dependency>
+    <!-- add back in transitive dependencies of hadoop-mapreduce-client-app removed in client -->
+    <!-- Skipping javax.servlet:javax.servlet-api because it's in client -->
+    <!-- Skipping jakarta.servlet:jakarta.servlet-api because it's in client -->
+    <!-- Skipping jakarta.ws.rs-api:jakarta.ws.rs because it's in client -->
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-yarn-server-nodemanager</artifactId>
@@ -559,11 +578,18 @@
         </exclusion>
       </exclusions>
     </dependency>
+    <!-- skipping hadoop-annotations -->
     <dependency>
       <groupId>com.google.inject.extensions</groupId>
       <artifactId>guice-servlet</artifactId>
       <optional>true</optional>
     </dependency>
+    <!-- skipping junit:junit because it is test scope -->
+    <!-- skipping avro because it is in client via hadoop-common -->
+    <!-- skipping jline:jline because it is only present at test scope in the original -->
+    <!-- skipping io.netty:netty because it's in client -->
+    <!-- add back in transitive dependencies of hadoop-yarn-api removed in client -->
+    <!-- skipping hadoop-annotations -->
     <dependency>
       <groupId>com.google.inject</groupId>
       <artifactId>guice</artifactId>
@@ -616,6 +642,29 @@
       <artifactId>jetty-util</artifactId>
       <optional>true</optional>
     </dependency>
+    <!-- skipping jersey-server because it's above -->
+    <!-- skipping guice-servlet because it's above -->
+    <!-- skipping avro because it is in client via hadoop-common -->
+    <!-- skipping jersey-core because it's above -->
+    <!-- skipping jersey-json because it's above. -->
+    <!-- skipping io.netty:netty because it's in client -->
+    <!-- Add back in transitive dependencies from hadoop-mapreduce-client-core that were excluded by client -->
+    <!-- skipping junit:junit because it is test scope -->
+    <!-- skipping guice because it's above -->
+    <!-- skipping jersey-test-framework-grizzly2 because it's above -->
+    <!-- skipping jersey-server because it's above -->
+    <!-- skipping jersey-guice because it's above -->
+    <!-- skipping avro because it is in client via hadoop-common -->
+    <!-- skipping hadoop-annotations -->
+    <!-- skipping guice-servlet because it's above -->
+    <!-- skipping jersey-json because it's above. -->
+    <!-- skipping io.netty:netty because it's in client -->
+    <!-- add back in transitive dependencies of hadoop-mapreduce-client-jobclient that were excluded from client -->
+    <!-- skipping junit:junit because it is test scope -->
+    <!-- skipping avro because it is in client via hadoop-common -->
+    <!-- skipping hadoop-annotations -->
+    <!-- skipping guice-servlet because it's above -->
+    <!-- skipping io.netty:netty because it's in client -->
   </dependencies>
   <profiles>
     <profile>
@@ -645,16 +694,19 @@
                 <configuration>
                   <artifactSet>
                     <excludes>
+                      <!-- Fine to expose our already-shaded deps as dependencies -->
                       <exclude>org.apache.hadoop:hadoop-annotations</exclude>
                       <exclude>org.apache.hadoop:hadoop-client-api</exclude>
                       <exclude>org.apache.hadoop:hadoop-client-runtime</exclude>
+                      <!-- Fine to expose our purposefully not-shaded deps as dependencies -->
                       <exclude>org.slf4j:slf4j-api</exclude>
                       <exclude>commons-logging:commons-logging</exclude>
                       <exclude>com.google.code.findbugs:jsr305</exclude>
                       <exclude>ch.qos.reload4j:reload4j</exclude>
                       <exclude>org.eclipse.jetty.websocket:websocket-common</exclude>
                       <exclude>org.eclipse.jetty.websocket:websocket-api</exclude>
-                      <!-- Preserve the signatures on the Bouncy Castle provider JARs. -->
+                      <!-- We need a filter that matches just those things that are included in the above artiacts -->
+                      <!-- Leave bouncycastle unshaded because it's signed with a special Oracle certificate so it can be a custom JCE security provider -->
                       <exclude>org.bouncycastle:*</exclude>
                       <!-- These JNI dependencies use their original class names. -->
                       <exclude>org.xerial.snappy:*</exclude>
@@ -696,6 +748,7 @@
                         <exclude>javax/json/**</exclude>
                       </excludes>
                     </filter>
+                    <!-- Some of our dependencies include source, so remove it. -->
                     <filter>
                       <artifact>*:*</artifact>
                       <excludes>
@@ -719,7 +772,9 @@
                         <exclude>**/Test*.class</exclude>
                       </excludes>
                     </filter>
-                    <!-- Omit the jobclient test fixtures. -->
+                    <!-- Since runtime has classes for these jars, we exclude them.
+                         We still want the java services api files, since those were excluded in runtime
+                      -->
                     <filter>
                       <artifact>org.apache.hadoop:hadoop-mapreduce-client-jobclient:*</artifact>
                       <excludes>
@@ -737,6 +792,7 @@
                       </excludes>
                     </filter>
 
+                    <!-- Mockito tries to include its own unrelocated copy of hamcrest. :( -->
                     <filter>
                       <artifact>org.mockito:mockito-inline</artifact>
                       <excludes>
@@ -835,7 +891,7 @@
                         <exclude>*/**</exclude>
                       </excludes>
                     </filter>
-                    <!-- The runtime JAR supplies jetty-client and jetty-xml. -->
+                    <!-- Jetty 9.4.x: jetty-client and jetty-xml are depended by org.eclipse.jetty.websocket:websocket-client.-->
                     <filter>
                       <artifact>org.eclipse.jetty:jetty-client</artifact>
                       <excludes>
@@ -957,6 +1013,7 @@
                         <exclude>net/jpountz/**/*</exclude>
                       </excludes>
                     </relocation>
+                    <!-- JSRs that haven't made it to inclusion in J2SE -->
                     <relocation>
                       <pattern>javax/activation/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.activation.</shadedPattern>
@@ -1060,6 +1117,7 @@
                         <exclude>**/pom.xml</exclude>
                       </excludes>
                     </relocation>
+                    <!-- okio declares a top level package instead of nested -->
                     <relocation>
                       <pattern>okio/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.okio.</shadedPattern>

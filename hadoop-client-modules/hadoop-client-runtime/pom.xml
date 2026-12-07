@@ -38,10 +38,12 @@
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-client</artifactId>
-      <!-- Use the hadoop-client dependency tree as input to Shade. -->
+      <!-- We list this as optional because as a type-pom it won't get included in the shading.
+           Marking it optional means it doesn't count as a transitive dependency of this artifact.
+        -->
       <optional>true</optional>
       <exclusions>
-        <!-- Use the Jakarta JAXB API and the XML APIs provided by the JDK. -->
+        <!-- these APIs are a part of the SE JDK -->
         <exclusion>
           <groupId>javax.xml.bind</groupId>
           <artifactId>jaxb-api</artifactId>
@@ -65,7 +67,7 @@
       <artifactId>hadoop-client-api</artifactId>
       <scope>runtime</scope>
     </dependency>
-    <!-- Expose the native codecs at runtime. -->
+    <!-- This is the api's compile dependency, but we don't want it to be compile dependency here too. -->
     <dependency>
       <groupId>org.xerial.snappy</groupId>
       <artifactId>snappy-java</artifactId>
@@ -83,7 +85,8 @@
       <scope>runtime</scope>
       <optional>true</optional>
     </dependency>
-    <!-- Use compile scope for Hadoop annotation types referenced by client classes. -->
+    <!-- This comes from our parent pom. If we don't expressly change it here to get included,
+         downstream will get warnings at compile time. -->
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-annotations</artifactId>
@@ -95,7 +98,11 @@
         </exclusion>
       </exclusions>
     </dependency>
-    <!-- Expose the logging APIs and JSR-305 to downstream clients. -->
+    <!-- Since hadoop-client is listed as optional, we have to list transitive
+         dependencies that we still want to show up.
+         * Slf4j API
+         * commons-logging
+      -->
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
@@ -111,7 +118,9 @@
       <artifactId>jsr305</artifactId>
       <scope>runtime</scope>
     </dependency>
-    <!-- Hadoop logging appenders use reload4j. -->
+    <!-- Move log4j to optional, since it is needed for some pieces folks might not use:
+         * one of the three custom log4j appenders we have
+      -->
     <dependency>
       <groupId>ch.qos.reload4j</groupId>
       <artifactId>reload4j</artifactId>
@@ -153,6 +162,7 @@
                 <configuration>
                   <artifactSet>
                     <excludes>
+                      <!-- We need a filter that matches just those things that aer included in the api jar -->
                       <exclude>org.apache.hadoop:hadoop-client-api</exclude>
                       <!-- Leave slf4j unshaded so downstream users can configure logging. -->
                       <exclude>org.slf4j:slf4j-api</exclude>
@@ -166,13 +176,16 @@
                       <exclude>io.dropwizard.metrics:metrics-core</exclude>
                       <exclude>org.eclipse.jetty:jetty-servlet</exclude>
                       <exclude>org.eclipse.jetty:jetty-security</exclude>
-                      <!-- The minicluster JAR supplies the Jetty server components. -->
+                      <!-- Excluding Jetty dependencies to resolve `BanDuplicateClasses` issues caused by
+                       duplicate Jetty classes in `hadoop-client-minicluster` and `hadoop-client-runtime`.
+                       so keeping it here leads to conflicts.
+                      -->
                       <exclude>org.eclipse.jetty:jetty-util</exclude>
                       <exclude>org.eclipse.jetty:jetty-util-ajax</exclude>
                       <exclude>org.eclipse.jetty:jetty-server</exclude>
                       <exclude>org.eclipse.jetty:jetty-continuation</exclude>
                       <exclude>org.ow2.asm:*</exclude>
-                      <!-- Preserve the signatures on the Bouncy Castle provider JARs. -->
+                      <!-- Leave bouncycastle unshaded because it's signed with a special Oracle certificate so it can be a custom JCE security provider -->
                       <exclude>org.bouncycastle:*</exclude>
                       <!-- These JNI dependencies use their original class names. -->
                       <exclude>org.xerial.snappy:*</exclude>
@@ -200,7 +213,7 @@
                     </excludes>
                   </artifactSet>
                   <filters>
-                    <!-- The API JAR supplies the Hadoop classes and resources. -->
+                    <!-- We need a filter that matches just those things that are included in the api jar -->
                     <filter>
                       <artifact>org.apache.hadoop:*</artifact>
                       <excludes>
@@ -208,6 +221,7 @@
                         <exclude>*</exclude>
                       </excludes>
                     </filter>
+                    <!-- Some of our dependencies include source, so remove it. -->
                     <filter>
                       <artifact>*:*</artifact>
                       <excludes>
@@ -216,7 +230,7 @@
                         <exclude>META-INF/native-image/org.glassfish.jersey.*/**</exclude>
                       </excludes>
                     </filter>
-                    <!-- Avoid duplicate Jasper Localizer classes. -->
+                    <!-- We only want one copy of the Localizer class. So long as we keep jasper compiler and runtime on the same version, which one doesn't matter -->
                     <filter>
                       <artifact>tomcat:jasper-compiler</artifact>
                       <excludes>
@@ -252,7 +266,8 @@
                         <exclude>ccache.txt</exclude>
                       </excludes>
                     </filter>
-                    <!-- Exclude dnsjava command-line tools and its Java 18 resolver provider. -->
+                    <!-- remove utility classes which are not required from
+                         dnsjava -->
                     <filter>
                       <artifact>dnsjava:dnsjava</artifact>
                       <excludes>
@@ -378,6 +393,7 @@
                         <exclude>net/jpountz/**/*</exclude>
                       </excludes>
                     </relocation>
+                    <!-- JSRs that haven't made it to inclusion in J2SE -->
                     <relocation>
                       <pattern>javax/activation/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.activation.</shadedPattern>
@@ -481,6 +497,7 @@
                         <exclude>**/pom.xml</exclude>
                       </excludes>
                     </relocation>
+                    <!-- okio declares a top level package instead of nested -->
                     <relocation>
                       <pattern>okio/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.okio.</shadedPattern>
@@ -495,6 +512,16 @@
                       <pattern>mozilla/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.mozilla.</shadedPattern>
                     </relocation>
+                    <!-- probably not. -->
+    <!--
+                    <relocation>
+                      <pattern>javax/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.</shadedPattern>
+                      <excludes>
+                        <exclude>**/pom.xml</exclude>
+                      </excludes>
+                    </relocation>
+    -->
                   </relocations>
                   <transformers>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>

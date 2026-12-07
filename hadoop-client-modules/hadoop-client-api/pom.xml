@@ -38,10 +38,12 @@
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-client</artifactId>
-      <!-- Use the hadoop-client dependency tree as input to Shade. -->
+      <!-- We list this as optional because as a type-pom it won't get included in the shading.
+           Marking it optional means it doesn't count as a transitive dependency of this artifact.
+        -->
       <optional>true</optional>
       <exclusions>
-        <!-- Use the Jakarta JAXB API and the XML APIs provided by the JDK. -->
+        <!-- these APIs are a part of the SE JDK -->
         <exclusion>
           <groupId>javax.xml.bind</groupId>
           <artifactId>jaxb-api</artifactId>
@@ -52,7 +54,8 @@
         </exclusion>
       </exclusions>
     </dependency>
-    <!-- Use compile scope for Hadoop annotation types referenced by client classes. -->
+    <!-- This comes from our parent pom. If we don't expressly change it here to get included,
+         downstream will get warnings at compile time. -->
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-annotations</artifactId>
@@ -64,7 +67,9 @@
         </exclusion>
       </exclusions>
     </dependency>
-    <!-- Publish the upstream JNI codecs so their native entry points retain their original names. -->
+    <!-- snappy-java/zstd-jni contains native library and cannot be relocated.
+         So we explicitly exclude it from shaded jar to prevent possible conflict.
+         Declare it as transitive dependency to make the downstream pull it. -->
     <dependency>
       <groupId>org.xerial.snappy</groupId>
       <artifactId>snappy-java</artifactId>
@@ -253,6 +258,7 @@
                         <exclude>net/jpountz/**/*</exclude>
                       </excludes>
                     </relocation>
+                    <!-- JSRs that haven't made it to inclusion in J2SE -->
                     <relocation>
                       <pattern>javax/activation/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.activation.</shadedPattern>
@@ -356,6 +362,7 @@
                         <exclude>**/pom.xml</exclude>
                       </excludes>
                     </relocation>
+                    <!-- okio declares a top level package instead of nested -->
                     <relocation>
                       <pattern>okio/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.okio.</shadedPattern>

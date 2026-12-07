@@ -76,7 +76,9 @@
                   </message>
 -->
                   <excludes>
-                    <!-- Allow hadoop-annotations from the client dependency tree. -->
+                    <!-- annotations is provided, and both artifacts exclude the tools transitive,
+                         but enforcer still sees it.
+                    -->
                     <exclude>org.apache.hadoop:hadoop-annotations</exclude>
                     <!-- Leave slf4j unshaded so downstream users can configure logging. -->
                     <exclude>org.slf4j:slf4j-api</exclude>
@@ -88,9 +90,9 @@
                     <exclude>com.google.code.findbugs:jsr305</exclude>
                     <exclude>jakarta.annotation:jakarta.annotation-api</exclude>
                     <exclude>org.glassfish.jersey:*</exclude>
-                    <!-- Leave BouncyCastle unshaded because it's signed with a special Oracle certificate so it can be a custom JCE security provider -->
+                    <!-- Leave bouncycastle unshaded because it's signed with a special Oracle certificate so it can be a custom JCE security provider -->
                     <exclude>org.bouncycastle:*</exclude>
-                    <!-- These JNI dependencies use their original class names. -->
+                    <!-- Leave snappy/zstd-jni that includes native methods which cannot be relocated. -->
                     <exclude>org.xerial.snappy:*</exclude>
                     <exclude>com.github.luben:zstd-jni</exclude>
                   </excludes>
@@ -118,7 +120,7 @@
      for clazz in `find . \( -name '*Keys.java' -o -name '*KeysPublic.java' \) -a -path '*/src/main/*'`; do
        clazz=${clazz#*src/main/java/}
        clazz="${clazz%.java}"
-       javap -cp "hadoop-client-modules/hadoop-client-api/target/*:hadoop-client-modules/hadoop-client-runtime/target/*:hadoop-client-modules/hadoop-client-minicluster/target/*" \
+       javap -cp hadoop-client-modules/hadoop-client-api/target/hadoop-client-api-3.0.0-alpha2-SNAPSHOT.jar:hadoop-client-modules/hadoop-client-runtime/target/hadoop-client-runtime-3.0.0-alpha2-SNAPSHOT.jar:hadoop-client-modules/hadoop-client-minicluster/target/hadoop-client-minicluster-3.0.0-alpha2-SNAPSHOT.jar \
            -constants "${clazz//\//.}" | grep "org.apache.hadoop.shaded"
      done
 -->
@@ -143,7 +145,10 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-dependency-plugin</artifactId>
         <executions>
-          <!-- Pass the selected direct dependency paths to the JAR contents check. -->
+          <!-- create a maven pom property that has all of our dependencies.
+             below in the integration-test phase we'll pass this list
+             of paths to our jar checker script.
+          -->
           <execution>
             <id>put-client-artifacts-in-a-property</id>
             <phase>pre-integration-test</phase>
@@ -158,7 +163,13 @@
           </execution>
         </executions>
       </plugin>
-      <!-- Check the packaged classes and resources against the allowlist. -->
+      <!--
+        Check that we actually relocated everything we included.
+        It's critical that we don't ship third party dependencies that haven't
+        been relocated under our pacakge space, since this will lead to
+        difficult to debug classpath errors for downstream. Unfortunately, that
+        means inspecting all the jars.
+        -->
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
