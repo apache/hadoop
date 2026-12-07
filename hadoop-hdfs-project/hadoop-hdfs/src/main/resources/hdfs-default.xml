@@ -42,6 +42,16 @@
 </property>
 
 <property>
+  <name>dfs.namenode.datacenter</name>
+  <value></value>
+  <description>
+    The datacenter label used for Observer locality. Set this property as
+    dfs.namenode.datacenter.&lt;nameservice&gt;.&lt;namenode&gt;.
+    A NameNode without a label is not preferred as a local Observer.
+  </description>
+</property>
+
+<property>
   <name>dfs.namenode.rpc-bind-host</name>
   <value></value>
   <description>
@@ -4568,6 +4578,27 @@
     Failover proxy provider for the host. For normal HA mode, please consult
     the "Configuration Details" section of the HDFS High Availability documentation.
     For observer reading mode, please choose a custom class--ObserverReadProxyProvider.
+  </description>
+</property>
+
+<property>
+  <name>dfs.client.failover.observer.locality.enabled</name>
+  <value>false</value>
+  <description>
+    Prefer Observer NameNodes in the client's datacenter when using
+    ObserverReadProxyProvider. Append the nameservice ID to override this
+    setting for a specific nameservice. DNS address expansion is unsupported
+    when this setting is enabled.
+  </description>
+</property>
+
+<property>
+  <name>dfs.client.failover.observer.locality.datacenter</name>
+  <value></value>
+  <description>
+    The client's datacenter label for Observer locality. Set this property as
+    dfs.client.failover.observer.locality.datacenter.&lt;nameservice&gt;
+    for every nameservice with Observer locality enabled.
   </description>
 </property>
 
