@@ -175,6 +175,7 @@ import org.apache.hadoop.hdfs.util.DataTransferThrottler;
 import org.apache.hadoop.ipc.Server;
 import org.apache.hadoop.util.*;
 import org.apache.hadoop.hdfs.client.BlockReportOptions;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.client.HdfsClientConfigKeys;
 import org.apache.hadoop.hdfs.net.DomainPeerServer;
 import org.apache.hadoop.hdfs.net.TcpPeerServer;
@@ -1641,7 +1642,7 @@ public class DataNode extends ReconfigurableBase
 
   @Override
   public byte[] inspectDatacenterAsyncWriter(byte[] encoded) throws IOException {
-    if (!getConf().getBoolean("dfs.datanode.datacenter.async.writer.freeze.enabled", false)) {
+    if (!getConf().getBoolean(DatacenterConfigKeys.DATANODE_ASYNC_WRITER_FREEZE_ENABLED, false)) {
       throw new IOException("Native async writer inspection is disabled");
     }
     var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection
@@ -1766,7 +1767,8 @@ public class DataNode extends ReconfigurableBase
 
   @Override
   public byte[] prepareDatacenterAsyncWriterTransition(byte[] encoded) throws IOException {
-    if (!getConf().getBoolean("dfs.datanode.datacenter.async.writer.transition.enabled", false)) {
+    if (!getConf().getBoolean(
+        DatacenterConfigKeys.DATANODE_ASYNC_WRITER_TRANSITION_ENABLED, false)) {
       throw new IOException("Native async writer transition prepare is disabled");
     }
     var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterTransitionCommand
@@ -1782,7 +1784,7 @@ public class DataNode extends ReconfigurableBase
   }
   @Override
   public byte[] freezeDatacenterAsyncWriter(byte[] encoded) throws IOException {
-    if (!getConf().getBoolean("dfs.datanode.datacenter.async.writer.freeze.enabled", false)) {
+    if (!getConf().getBoolean(DatacenterConfigKeys.DATANODE_ASYNC_WRITER_FREEZE_ENABLED, false)) {
       throw new IOException("Native async writer freeze is disabled");
     }
     var request = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterFreeze
@@ -1798,7 +1800,7 @@ public class DataNode extends ReconfigurableBase
 
   @Override
   public byte[] purgeDatacenterAsyncBlockRelease(byte[] encoded) throws IOException {
-    if (!getConf().getBoolean("dfs.datanode.datacenter.async.block.release.enabled", false)) {
+    if (!getConf().getBoolean(DatacenterConfigKeys.DATANODE_ASYNC_BLOCK_RELEASE_ENABLED, false)) {
       throw new IOException("Protected block release is disabled");
     }
     var claims = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
@@ -1814,7 +1816,7 @@ public class DataNode extends ReconfigurableBase
 
   @Override
   public byte[] reclaimDatacenterAsyncRetirement(byte[] encoded) throws IOException {
-    if (!getConf().getBoolean("dfs.datanode.datacenter.async.retirement.reclamation.enabled",
+    if (!getConf().getBoolean(DatacenterConfigKeys.DATANODE_ASYNC_RETIREMENT_RECLAMATION_ENABLED,
         false)) {
       throw new IOException("Native retirement reclamation is disabled");
     }

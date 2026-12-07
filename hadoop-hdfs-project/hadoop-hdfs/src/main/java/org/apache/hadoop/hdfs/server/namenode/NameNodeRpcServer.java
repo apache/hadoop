@@ -2053,12 +2053,6 @@ public class NameNodeRpcServer implements NamenodeProtocols {
         xceiverCount, xmitsInProgress, failedVolumes, volumeFailureSummary);
   }
 
-  /** 
-   * Verifies the given registration.
-   * 
-   * @param nodeReg node registration
-   * @throws UnregisteredNodeException if the registration is invalid
-   */
   @Override
   public boolean checkDatacenterBlockMovement(DatanodeRegistration target, ExtendedBlock block,
       String sourceUuid, StorageType type) throws IOException {

@@ -50,8 +50,9 @@ import org.apache.hadoop.util.Time;
 @InterfaceAudience.Private
 public final class AutonomousReadSessionClient implements Closeable {
   public static final String PREFIX = "dfs.client.autonomous.reads.";
-  public static final String ENABLED_KEY = PREFIX + "enabled";
-  public static final String STALE_AUTHORIZATION_KEY = PREFIX + "allow.stale.authorization";
+  public static final String ENABLED_KEY = DatacenterConfigKeys.CLIENT_AUTONOMOUS_READS_ENABLED;
+  public static final String STALE_AUTHORIZATION_KEY =
+      DatacenterConfigKeys.CLIENT_AUTONOMOUS_READS_ALLOW_STALE_AUTHORIZATION;
   private final Configuration conf;
   private final Configuration securityConfiguration;
   private AutonomousReadRpcProtection rpcProtection;
@@ -116,8 +117,9 @@ public final class AutonomousReadSessionClient implements Closeable {
     securityConfiguration = new Configuration(original);
     this.user = user;
     this.rpcTimeoutMs = rpcTimeoutMs;
-    maxProofAgeMs = conf.getLong(PREFIX + "max.proof.age.ms", 30000);
-    lifetimeMs = conf.getLong(PREFIX + "lifetime.ms", 30000);
+    maxProofAgeMs = conf.getLong(
+        DatacenterConfigKeys.CLIENT_AUTONOMOUS_READS_MAX_PROOF_AGE_MS, 30000);
+    lifetimeMs = conf.getLong(DatacenterConfigKeys.CLIENT_AUTONOMOUS_READS_LIFETIME_MS, 30000);
     if (maxProofAgeMs <= 0 || lifetimeMs <= 0 || rpcTimeoutMs <= 0) {
       throw new IllegalArgumentException("Positive autonomous client bounds required");
     }

@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.hadoop.fs.StorageType;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.thirdparty.com.google.common.util.concurrent.RateLimiter;
 import org.apache.hadoop.ha.HAServiceProtocol;
@@ -255,12 +256,12 @@ public class NameNodeConnector implements Closeable {
   }
 
   public static final String PROFILE_MOVEMENT_ENABLED_KEY =
-      "dfs.balancer.datacenter.profile.movement.enabled";
+      DatacenterConfigKeys.BALANCER_PROFILE_MOVEMENT_ENABLED;
 
   public static final String MOVER_PROFILE_MOVEMENT_ENABLED_KEY =
-      "dfs.mover.datacenter.profile.movement.enabled";
+      DatacenterConfigKeys.MOVER_PROFILE_MOVEMENT_ENABLED;
   public static final String SPS_PROFILE_MOVEMENT_ENABLED_KEY =
-      "dfs.storage.policy.satisfier.datacenter.profile.movement.enabled";
+      DatacenterConfigKeys.STORAGE_POLICY_SATISFIER_PROFILE_MOVEMENT_ENABLED;
 
   public org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint getMovementConstraint(
       org.apache.hadoop.hdfs.protocol.LocatedBlock snapshot, DatanodeInfo source) throws IOException {

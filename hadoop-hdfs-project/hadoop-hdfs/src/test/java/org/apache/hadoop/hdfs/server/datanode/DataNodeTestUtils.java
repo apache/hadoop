@@ -155,7 +155,7 @@ public class DataNodeTestUtils {
   }
 
   /**
-   * Fetch a copy of ReplicaInfo from a datanode by block id
+   * Fetch a copy of ReplicaInfo from a datanode by block ID.
    * @param dn datanode to retrieve a replicainfo object from
    * @param bpid Block pool Id
    * @param blkId id of the replica's block

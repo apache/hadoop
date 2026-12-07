@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.UUID;
 import org.apache.hadoop.fs.StorageType;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.protocol.DatacenterAsyncWriterRefreshException;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
 import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
@@ -46,7 +47,7 @@ import org.apache.hadoop.util.DataChecksum;
 
 /** Bound pipeline lifecycle shared by the ordinary output stream and streamer. */
 final class DatacenterAsyncWriteSession {
-  static final String CLIENT_ENABLED = "dfs.client.datacenter.async.enabled";
+  static final String CLIENT_ENABLED = DatacenterConfigKeys.CLIENT_ASYNC_ENABLED;
   private final DFSClient client;
   private final String src;
   private final long fileId;

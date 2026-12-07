@@ -27,15 +27,19 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof;
 import org.apache.hadoop.util.Time;
 
 /** Shared per-DN retirement read admission/rate. This context never grants storage authority. */
 public final class DatacenterAsyncRetirementResources {
   static final String PREFIX = "dfs.datanode.datacenter.async.retirement.";
-  static final String CONCURRENT_KEY = PREFIX + "max.concurrent.rpcs";
-  static final String RATE_KEY = PREFIX + "read.bytes.per.second";
-  static final String BUDGET_KEY = PREFIX + "max.read.bytes.per.rpc";
+  static final String CONCURRENT_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_RETIREMENT_MAX_CONCURRENT_RPCS;
+  static final String RATE_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_RETIREMENT_READ_BYTES_PER_SECOND;
+  static final String BUDGET_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_RETIREMENT_MAX_READ_BYTES_PER_RPC;
   private static final ThreadLocal<Scope> CURRENT = new ThreadLocal<>();
   private final Semaphore permits;
   private final int maximum;

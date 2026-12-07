@@ -45,6 +45,7 @@ import org.apache.kerby.kerberos.kerb.type.ticket.Ticket;
  */
 @InterfaceAudience.Private
 public final class KerberosTicketExpiry {
+  /** Maximum size of the initial SASL token, in bytes. */
   public static final int MAX_TOKEN_BYTES = 65536;
   private static final byte[] KRB5_OID = {
       6, 9, 42, (byte) 134, 72, (byte) 134, (byte) 247, 18, 1, 2, 2};
@@ -53,6 +54,10 @@ public final class KerberosTicketExpiry {
   }
 
   /**
+   * @param initialToken initial token of the completed SASL exchange
+   * @param authenticatedPrincipal full principal authenticated by SASL
+   * @param servicePrincipal expected Kerberos service principal
+   * @param serviceSubject trusted subject holding the service credentials
    * @return absolute ticket end time; never a renewable or connection-age bound
    * @throws IOException if a finite authenticated bound cannot be established
    */

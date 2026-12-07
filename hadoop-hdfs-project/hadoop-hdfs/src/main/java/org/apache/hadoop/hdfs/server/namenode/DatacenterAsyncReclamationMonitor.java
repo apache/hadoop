@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncContract;
 import org.apache.hadoop.hdfs.util.RwLockMode;
 import org.apache.hadoop.util.Time;
@@ -28,22 +29,22 @@ import org.apache.hadoop.util.Time;
 /** Serial active-owned cleanup worker; committed FINISH/completion records own progress. */
 final class DatacenterAsyncReclamationMonitor implements Runnable {
   static final String DISPATCH_KEY =
-      "dfs.namenode.datacenter.async.retirement.reclamation.enabled";
+      DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_RECLAMATION_ENABLED;
   static final String ENABLED_KEY =
-      "dfs.namenode.datacenter.async.retirement.reclamation.automatic.enabled";
-  static final String BLOCK_RELEASE_KEY = "dfs.namenode.datacenter.async.block.release.enabled";
+      DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_RECLAMATION_AUTOMATIC_ENABLED;
+  static final String BLOCK_RELEASE_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_BLOCK_RELEASE_ENABLED;
   static final String INTERVAL_KEY =
-      "dfs.namenode.datacenter.async.retirement.reclamation.interval.ms";
+      DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_RECLAMATION_INTERVAL_MS;
   static final String SCAN_KEY =
-      "dfs.namenode.datacenter.async.retirement.reclamation.scan.limit";
+      DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_RECLAMATION_SCAN_LIMIT;
   static final String RETRY_KEY =
-      "dfs.namenode.datacenter.async.retirement.reclamation.retry.ms";
+      DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_RECLAMATION_RETRY_MS;
   static final String MAX_RETRY_KEY =
-      "dfs.namenode.datacenter.async.retirement.reclamation.retry.max.ms";
+      DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_RECLAMATION_RETRY_MAX_MS;
   static final String ENTRIES_KEY =
-      "dfs.namenode.datacenter.async.retirement.reclamation.retry.entries";
+      DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_RECLAMATION_RETRY_ENTRIES;
   static final String BLOCK_BYTES_KEY =
-      "dfs.namenode.datacenter.async.retirement.reclamation.max.block.bytes";
+      DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_RECLAMATION_MAX_BLOCK_BYTES;
   private final FSNamesystem ns;
   private final Configuration conf;
   private final boolean retirementEnabled;

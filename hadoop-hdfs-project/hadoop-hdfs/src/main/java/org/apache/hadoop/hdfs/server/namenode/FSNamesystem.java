@@ -107,6 +107,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.text.CaseUtils;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.protocol.ECTopologyVerifierResult;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
 import org.apache.hadoop.hdfs.protocol.HdfsLocatedFileStatus;
@@ -519,7 +520,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
   private final boolean standbyReadsEnabled;
   private final boolean autonomousReadsEnabled;
   private static final String DFS_NAMENODE_ASYNC_PREFIX_READ_ROUTING =
-      "dfs.namenode.datacenter.async.prefix.read.routing.enabled";
+      DatacenterConfigKeys.NAMENODE_ASYNC_PREFIX_READ_ROUTING_ENABLED;
   private final boolean asyncPrefixReadRouting;
   private final DatacenterAsyncNamespace datacenterAsyncNamespace;
   private final String asyncActivationPool;

@@ -19,6 +19,7 @@ package org.apache.hadoop.hdfs.server.datanode;
 
 import org.apache.hadoop.classification.VisibleForTesting;
 import org.apache.hadoop.hdfs.DFSUtil;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.thirdparty.protobuf.ByteString;
 import javax.crypto.SecretKey;
@@ -597,7 +598,8 @@ class DataXceiver extends Receiver implements Runnable {
   @Override
   public void readBlockAtCut(ExtendedBlock block, Token<BlockTokenIdentifier> token,
       String clientName, long offset, long length, CachingStrategy caching) throws IOException {
-    if (!datanode.getConf().getBoolean("dfs.datanode.autonomous.reads.enabled", false)
+    if (!datanode.getConf().getBoolean(
+        DatacenterConfigKeys.DATANODE_AUTONOMOUS_READS_ENABLED, false)
         || !datanode.isBlockTokenEnabled) {
       sendResponse(ERROR, "Autonomous block reads require explicit enablement and block tokens");
       throw new IOException("Autonomous block reads are disabled or lack block-token security");

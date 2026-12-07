@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.apache.hadoop.classification.InterfaceAudience;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.server.namenode.FsImageProto.DatacenterFilePolicyProto;
 import org.apache.hadoop.net.NodeBase;
 
@@ -36,12 +37,13 @@ import org.apache.hadoop.net.NodeBase;
 @InterfaceAudience.Private
 public final class DatacenterAsyncContract {
   public static final int FORMAT_VERSION = 2;
-  public static final String ENABLED_KEY = "dfs.namenode.datacenter.async.enabled";
+  public static final String ENABLED_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_ENABLED;
   public static final String LOCAL_RACK_MINIMUM_KEY =
       "dfs.namenode.datacenter.async.local-rack-minimum";
-  public static final String HFLUSH_SYNC_KEY = "dfs.namenode.datacenter.async.hflush.sync";
-  public static final String BACKLOG_BYTES_KEY = "dfs.namenode.datacenter.async.backlog.bytes";
-  public static final String BACKLOG_BLOCKS_KEY = "dfs.namenode.datacenter.async.backlog.blocks";
+  public static final String HFLUSH_SYNC_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_HFLUSH_SYNC;
+  public static final String BACKLOG_BYTES_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_BACKLOG_BYTES;
+  public static final String BACKLOG_BLOCKS_KEY =
+      DatacenterConfigKeys.NAMENODE_ASYNC_BACKLOG_BLOCKS;
 
   public enum Strategy {
     CONFIRMED_PREFIX, ROLLOVER, SEAL_ON_FLUSH

@@ -25,15 +25,18 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryRequest;
 import org.apache.hadoop.util.Time;
 
 /** Per-DN outbound delivery admission and framed-stream pacing, never storage authority. */
 final class DatacenterAsyncDeliveryResources {
-  static final String PREFIX = "dfs.datanode.datacenter.async.delivery.";
-  static final String CONCURRENT_KEY = PREFIX + "max.concurrent.transfers";
-  static final String RATE_KEY = PREFIX + "bandwidth.bytes.per.second";
-  static final String PAYLOAD_KEY = PREFIX + "max.payload.bytes.per.transfer";
+  static final String CONCURRENT_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_MAX_CONCURRENT_TRANSFERS;
+  static final String RATE_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_BANDWIDTH_BYTES_PER_SECOND;
+  static final String PAYLOAD_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_MAX_PAYLOAD_BYTES_PER_TRANSFER;
   private final int maximum;
   private final String direction;
   private final long rate;
@@ -72,18 +75,24 @@ final class DatacenterAsyncDeliveryResources {
     this(conf, SYSTEM);
   }
   DatacenterAsyncDeliveryResources(Configuration conf, Clock clock) {
-    this(conf, clock, PREFIX, 2, "Outbound");
+    this(conf, clock, false);
   }
-  DatacenterAsyncDeliveryResources(Configuration conf, String prefix, int defaultMaximum,
-      String direction) {
-    this(conf, SYSTEM, prefix, defaultMaximum, direction);
+
+  static DatacenterAsyncDeliveryResources forIncoming(Configuration conf) {
+    return new DatacenterAsyncDeliveryResources(conf, SYSTEM, true);
   }
-  private DatacenterAsyncDeliveryResources(Configuration conf, Clock clock, String prefix,
-      int defaultMaximum, String direction) {
-    this.direction = direction;
-    maximum = conf.getInt(prefix + "max.concurrent.transfers", defaultMaximum);
-    rate = conf.getLong(prefix + "bandwidth.bytes.per.second", 0);
-    maximumPayload = conf.getLong(prefix + "max.payload.bytes.per.transfer", 0);
+
+  private DatacenterAsyncDeliveryResources(Configuration conf, Clock clock, boolean incoming) {
+    direction = incoming ? "Incoming" : "Outbound";
+    maximum = conf.getInt(incoming
+        ? DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_RECEIVER_MAX_CONCURRENT_TRANSFERS
+        : CONCURRENT_KEY, incoming ? 64 : 2);
+    rate = conf.getLong(incoming
+        ? DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_RECEIVER_BANDWIDTH_BYTES_PER_SECOND
+        : RATE_KEY, 0);
+    maximumPayload = conf.getLong(incoming
+        ? DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_RECEIVER_MAX_PAYLOAD_BYTES_PER_TRANSFER
+        : PAYLOAD_KEY, 0);
     if (maximum < 1 || maximum > 64 || rate < 0 || maximumPayload < 0) {
       throw new IllegalArgumentException(
           "Invalid outbound delivery concurrency/rate/payload limit");

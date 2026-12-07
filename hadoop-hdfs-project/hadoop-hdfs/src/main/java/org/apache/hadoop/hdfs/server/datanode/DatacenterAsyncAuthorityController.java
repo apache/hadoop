@@ -20,6 +20,7 @@ package org.apache.hadoop.hdfs.server.datanode;
 import java.io.IOException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.protocolPB.DatanodeProtocolClientSideTranslatorPB;
 import org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncAuthority;
 import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof;
@@ -566,7 +567,7 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
     long block = request.getIntent().getCapacity().getBlockId();
     boolean resume = request.isResume();
     if (resume && !service.getDataNode().getConf().getBoolean(
-        "dfs.datanode.datacenter.async.writer.transition.enabled", false)) {
+        DatacenterConfigKeys.DATANODE_ASYNC_WRITER_TRANSITION_ENABLED, false)) {
       throw new IOException("Recovered writer admission is disabled");
     }
     if (!resume) {
@@ -762,7 +763,8 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
     var scope = command.getScope();
     var dn = service.getDataNode();
     String pool = scope.getIntent().getCapacity().getBlockPoolId();
-    if (!dn.getConf().getBoolean("dfs.datanode.datacenter.async.writer.transition.enabled", false)
+    if (!dn.getConf().getBoolean(
+        DatacenterConfigKeys.DATANODE_ASYNC_WRITER_TRANSITION_ENABLED, false)
         || stopping || !worker.isAlive() || installedEpoch == 0
         || !pool.equals(service.getBlockPoolId())
         || !scope.getReceiver().getDatanodeUuid().equals(dn.getDatanodeUuid())
@@ -807,7 +809,8 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
     var scope = command.getScope();
     var dn = service.getDataNode();
     String pool = scope.getIntent().getCapacity().getBlockPoolId();
-    if (!dn.getConf().getBoolean("dfs.datanode.datacenter.async.writer.transition.enabled", false)
+    if (!dn.getConf().getBoolean(
+        DatacenterConfigKeys.DATANODE_ASYNC_WRITER_TRANSITION_ENABLED, false)
         || stopping || !worker.isAlive() || installedEpoch == 0
         || !pool.equals(service.getBlockPoolId())
         || !scope.getReceiver().getDatanodeUuid().equals(dn.getDatanodeUuid())
@@ -844,7 +847,8 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
     var scope = command.getScope();
     var dn = service.getDataNode();
     String pool = scope.getIntent().getCapacity().getBlockPoolId();
-    if (!dn.getConf().getBoolean("dfs.datanode.datacenter.async.writer.transition.enabled", false)
+    if (!dn.getConf().getBoolean(
+        DatacenterConfigKeys.DATANODE_ASYNC_WRITER_TRANSITION_ENABLED, false)
         || stopping || !worker.isAlive() || installedEpoch == 0
         || !pool.equals(service.getBlockPoolId())
         || !scope.getReceiver().getDatanodeUuid().equals(dn.getDatanodeUuid())) {
@@ -898,7 +902,8 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
     var scope = command.getScope();
     var dn = service.getDataNode();
     String pool = scope.getIntent().getCapacity().getBlockPoolId();
-    if (!dn.getConf().getBoolean("dfs.datanode.datacenter.async.writer.transition.enabled", false)
+    if (!dn.getConf().getBoolean(
+        DatacenterConfigKeys.DATANODE_ASYNC_WRITER_TRANSITION_ENABLED, false)
         || stopping || !worker.isAlive() || installedEpoch == 0
         || !pool.equals(service.getBlockPoolId())
         || !scope.getReceiver().getDatanodeUuid().equals(dn.getDatanodeUuid())
@@ -1080,9 +1085,9 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
     guard.requireOwner(service.getBlockPoolId(), service.getDataNode().getDatanodeUuid());
     var configuration = service.getDataNode().getConf();
     int concurrency = configuration.getInt(
-        "dfs.datanode.datacenter.async.writer.freeze.max.concurrent", 2);
+        DatacenterConfigKeys.DATANODE_ASYNC_WRITER_FREEZE_MAX_CONCURRENT, 2);
     maximumFrozenWriters = configuration.getInt(
-        "dfs.datanode.datacenter.async.writer.freeze.max.frozen.blocks", 1024);
+        DatacenterConfigKeys.DATANODE_ASYNC_WRITER_FREEZE_MAX_FROZEN_BLOCKS, 1024);
     if (concurrency < 1 || concurrency > 64 || maximumFrozenWriters < 1
         || maximumFrozenWriters > 1000000) {
       throw new IOException("Invalid writer freeze concurrency or retained-head bound");

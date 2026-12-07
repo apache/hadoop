@@ -19,14 +19,15 @@ package org.apache.hadoop.hdfs.server.namenode;
 
 import java.io.IOException;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncContract;
 import org.apache.hadoop.hdfs.util.RwLockMode;
 
 /** Independent active-owned worker; one job per tick, durable native records own all progress. */
 final class DatacenterAsyncRetirementMonitor implements Runnable {
-  static final String ENABLED_KEY = "dfs.namenode.datacenter.async.retirement.enabled";
-  static final String INTERVAL_KEY = "dfs.namenode.datacenter.async.retirement.interval.ms";
-  static final String SCAN_LIMIT_KEY = "dfs.namenode.datacenter.async.retirement.scan.limit";
+  static final String ENABLED_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_ENABLED;
+  static final String INTERVAL_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_INTERVAL_MS;
+  static final String SCAN_LIMIT_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_RETIREMENT_SCAN_LIMIT;
   private final FSNamesystem ns;
   private final Configuration conf;
   private final boolean enabled;

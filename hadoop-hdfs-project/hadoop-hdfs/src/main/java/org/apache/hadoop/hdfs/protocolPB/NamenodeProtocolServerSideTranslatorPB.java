@@ -19,7 +19,6 @@ package org.apache.hadoop.hdfs.protocolPB;
 
 import java.io.IOException;
 
-import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlockMovementInfoRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.NamenodeProtocolProtos.GetBlockMovementInfoResponseProto;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;

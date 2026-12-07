@@ -22,12 +22,12 @@ import java.io.IOException;
 import java.util.Collection;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.util.RwLockMode;
 
 /** Node-owned exact-cut preparation. No client boundary or authorization enters here. */
 @InterfaceAudience.Private
 public final class AutonomousReadTailPlan implements Closeable {
-  private static final String PREFIX = "dfs.namenode.autonomous.reads.tailer.";
   private final FSNamesystem namesystem;
   private final AutonomousReadView view;
   private final AutonomousReadProofReceiver.Pin target;
@@ -44,10 +44,14 @@ public final class AutonomousReadTailPlan implements Closeable {
     this.view = view;
     this.target = target;
     this.base = base;
-    maxTransactions = conf.getInt(PREFIX + "maximum.transactions", 10000);
-    maxBytes = conf.getInt(PREFIX + "maximum.bytes", 16 * 1024 * 1024);
-    maxOpBytes = conf.getInt(PREFIX + "maximum.operation.bytes", 1024 * 1024);
-    budgetMs = conf.getLong(PREFIX + "preparation.budget.ms", 5000);
+    maxTransactions = conf.getInt(
+        DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_TAILER_MAXIMUM_TRANSACTIONS, 10000);
+    maxBytes = conf.getInt(
+        DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_TAILER_MAXIMUM_BYTES, 16 * 1024 * 1024);
+    maxOpBytes = conf.getInt(
+        DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_TAILER_MAXIMUM_OPERATION_BYTES, 1024 * 1024);
+    budgetMs = conf.getLong(
+        DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_TAILER_PREPARATION_BUDGET_MS, 5000);
     if (maxTransactions <= 0 || maxBytes <= 0 || maxOpBytes <= 0
         || maxOpBytes > maxBytes || budgetMs <= 0) {
       throw new IllegalArgumentException("Invalid autonomous tail preparation limits");

@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsVolumeSpi;
 import org.apache.hadoop.util.Time;
@@ -40,11 +41,16 @@ import org.apache.hadoop.util.Time;
 /** Online activated staging quota, counted server lifetime, and receive-append pacing. */
 final class DatacenterAsyncIncomingResources {
   static final String PREFIX = "dfs.datanode.datacenter.async.delivery.receiver.";
-  static final String ACTIVE_KEY = PREFIX + "max.active.reserved.bytes";
-  static final String STAGING_KEY = PREFIX + "max.staging.bytes";
-  static final String SCAN_KEY = PREFIX + "scan.max.entries";
-  static final String CLEANUP_KEY = PREFIX + "cleanup.inactive.staging";
-  static final String FREE_KEY = PREFIX + "min.available.bytes";
+  static final String ACTIVE_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_RECEIVER_MAX_ACTIVE_RESERVED_BYTES;
+  static final String STAGING_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_RECEIVER_MAX_STAGING_BYTES;
+  static final String SCAN_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_RECEIVER_SCAN_MAX_ENTRIES;
+  static final String CLEANUP_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_RECEIVER_CLEANUP_INACTIVE_STAGING;
+  static final String FREE_KEY =
+      DatacenterConfigKeys.DATANODE_ASYNC_DELIVERY_RECEIVER_MIN_AVAILABLE_BYTES;
   private final DatacenterAsyncDeliveryResources frames;
   private final long maximumActive;
   private final long maximumStaging;
@@ -75,7 +81,7 @@ final class DatacenterAsyncIncomingResources {
     Collection<Path> get() throws IOException;
   }
   DatacenterAsyncIncomingResources(Configuration conf) {
-    frames = new DatacenterAsyncDeliveryResources(conf, PREFIX, 64, "Incoming");
+    frames = DatacenterAsyncDeliveryResources.forIncoming(conf);
     maximumActive = conf.getLong(ACTIVE_KEY, 0);
     maximumStaging = conf.getLong(STAGING_KEY, 0);
     minimumFree = conf.getLong(FREE_KEY, 0);

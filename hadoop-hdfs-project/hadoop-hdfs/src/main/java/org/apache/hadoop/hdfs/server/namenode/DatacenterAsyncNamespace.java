@@ -30,6 +30,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterRecovery;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterSuccessor;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncWriterTarget;
@@ -107,7 +108,7 @@ final class DatacenterAsyncNamespace {
       new TreeMap<>();
   private static final int MAX_PREPARED_DELIVERIES = 1024;
   static final String PREPARED_ADMISSION_KEY =
-      "dfs.namenode.datacenter.async.delivery.max.prepared.attempts";
+      DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_MAX_PREPARED_ATTEMPTS;
   private final int preparedAdmission;
   // Historical prefix facts remain persisted, but only growing sources occupy live capacity.
   private int openPrefixCredits;

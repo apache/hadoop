@@ -36,7 +36,6 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.XAttr;
 import org.apache.hadoop.fs.XAttrSetFlag;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
-import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof;
 import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent;
 import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand;
 import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementStatus;
@@ -1294,9 +1293,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
   private void assertAsyncRemovalGuards(String path, byte[] data) throws Exception {
     var async = new org.apache.hadoop.fs.Path(path);
     var ordinary = new org.apache.hadoop.fs.Path("/ordinary-empty-removal-control");
-    try (var out = fs.create(ordinary, true, 4096, (short) 3, 4096)) {
-      // Empty legacy file needs no write into the protected async DataNode pools.
-    }
+    // An empty legacy file needs no write into the protected async DataNode pools.
+    fs.create(ordinary, true, 4096, (short) 3, 4096).close();
     var ns = cluster.getNamesystem(0);
     long before = ns.getEditLog().getLastWrittenTxId();
     assertThrows(IOException.class, () -> fs.delete(async.getParent(), true));

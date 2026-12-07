@@ -34,6 +34,7 @@ import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.DFSUtil;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.qjournal.client.ReadOnlyJournalProbes;
 import org.apache.hadoop.security.UserGroupInformation;
 
@@ -41,7 +42,7 @@ import org.apache.hadoop.security.UserGroupInformation;
 @InterfaceAudience.Private
 final class AutonomousReadNodeService {
   static final String PREFIX = "dfs.namenode.autonomous.reads.monitor.";
-  static final String ENABLED_KEY = PREFIX + "enabled";
+  static final String ENABLED_KEY = DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_ENABLED;
 
   static final class Options {
     private final long intervalMs;
@@ -52,20 +53,29 @@ final class AutonomousReadNodeService {
     private final AutonomousReadIsolationController.Settings isolation;
 
     private Options(Configuration conf) {
-      intervalMs = conf.getLong(PREFIX + "interval.ms", 1000);
-      rpcTimeoutMs = conf.getInt(PREFIX + "rpc-timeout.ms", 1000);
-      journalBudgetMs = conf.getInt(PREFIX + "journal-budget.ms", 1500);
-      recoveryBudgetMs = conf.getLong(PREFIX + "recovery-budget.ms", 5000);
-      proofMaxAgeMs = conf.getLong(PREFIX + "proof-max-age.ms", 30000);
+      intervalMs = conf.getLong(
+          DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_INTERVAL_MS, 1000);
+      rpcTimeoutMs = conf.getInt(
+          DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_RPC_TIMEOUT_MS, 1000);
+      journalBudgetMs = conf.getInt(
+          DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_JOURNAL_BUDGET_MS, 1500);
+      recoveryBudgetMs = conf.getLong(
+          DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_RECOVERY_BUDGET_MS, 5000);
+      proofMaxAgeMs = conf.getLong(
+          DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_PROOF_MAX_AGE_MS, 30000);
       if (intervalMs <= 0 || rpcTimeoutMs <= 0 || journalBudgetMs <= 0
           || recoveryBudgetMs <= 0 || proofMaxAgeMs <= 0) {
         throw new IllegalArgumentException("Node monitor intervals/budgets must be positive");
       }
       isolation = new AutonomousReadIsolationController.Settings(
-          conf.getBoolean(PREFIX + "allow-isolated", false),
-          conf.getInt(PREFIX + "minimum-failed-rounds", 2),
-          conf.getLong(PREFIX + "minimum-isolation.ms", 2000),
-          conf.getLong(PREFIX + "health-max-age.ms", 5000));
+          conf.getBoolean(
+              DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_ALLOW_ISOLATED, false),
+          conf.getInt(
+              DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_MINIMUM_FAILED_ROUNDS, 2),
+          conf.getLong(
+              DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_MINIMUM_ISOLATION_MS, 2000),
+          conf.getLong(
+              DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_HEALTH_MAX_AGE_MS, 5000));
     }
   }
 

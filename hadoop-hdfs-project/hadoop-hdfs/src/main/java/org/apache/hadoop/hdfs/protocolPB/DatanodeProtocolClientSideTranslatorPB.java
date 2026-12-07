@@ -26,7 +26,6 @@ import java.net.InetSocketAddress;
 import java.util.List;
 
 import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.CheckDatacenterBlockMovementRequestProto;
-import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.CheckDatacenterBlockMovementResponseProto;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.classification.InterfaceStability;
 import org.apache.hadoop.conf.Configuration;

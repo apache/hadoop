@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.server.blockmanagement;
 
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeStorage;
 
 import java.io.IOException;
@@ -53,15 +54,15 @@ import org.apache.hadoop.net.NodeBase;
  */
 @InterfaceAudience.Private
 public class BlockPlacementPolicyDatacenter extends BlockPlacementPolicyDefault {
-  public static final String ENABLED_KEY = "dfs.block.placement.datacenter.enabled";
-  public static final String RACK_MAP_KEY = "dfs.block.placement.datacenter.rack-map";
+  public static final String ENABLED_KEY = DatacenterConfigKeys.BLOCK_PLACEMENT_ENABLED;
+  public static final String RACK_MAP_KEY = DatacenterConfigKeys.BLOCK_PLACEMENT_RACK_MAP;
   public static final String REMOTE_SITES_KEY =
-      "dfs.block.placement.datacenter.remote.datacenters";
+      DatacenterConfigKeys.BLOCK_PLACEMENT_REMOTE_DATACENTERS;
   public static final String LOCAL_MINIMUM_KEY =
-      "dfs.block.placement.datacenter.local.minimum";
+      DatacenterConfigKeys.BLOCK_PLACEMENT_LOCAL_MINIMUM;
 
   public static final String RECORD_FILE_PROFILE_KEY =
-      "dfs.block.placement.datacenter.record.file.profile.enabled";
+      DatacenterConfigKeys.BLOCK_PLACEMENT_RECORD_FILE_PROFILE_ENABLED;
 
   private static final int MAX_BOUND_PROFILES = 128;
   private final Map<DatacenterFilePolicy, BlockPlacementPolicyDatacenter> boundProfiles =

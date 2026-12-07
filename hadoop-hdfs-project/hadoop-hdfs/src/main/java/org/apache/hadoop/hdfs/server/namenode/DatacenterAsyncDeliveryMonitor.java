@@ -20,23 +20,25 @@ package org.apache.hadoop.hdfs.server.namenode;
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.util.Time;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncContract;
 
 /** Active-owned single bounded dispatcher; committed graph remains the durable queue. */
 final class DatacenterAsyncDeliveryMonitor implements Runnable {
-  static final String ENABLED_KEY = "dfs.namenode.datacenter.async.delivery.enabled";
-  static final String PREFIX_ENABLED_KEY = "dfs.namenode.datacenter.async.delivery.prefix.enabled";
-  static final String INTERVAL_KEY = "dfs.namenode.datacenter.async.delivery.interval.ms";
-  static final String RPC_TIMEOUT_KEY = "dfs.namenode.datacenter.async.delivery.rpc.timeout.ms";
-  static final String SCAN_KEY = "dfs.namenode.datacenter.async.delivery.scan.limit";
-  static final String RETRY_KEY = "dfs.namenode.datacenter.async.delivery.retry.ms";
-  static final String MAX_RETRY_KEY = "dfs.namenode.datacenter.async.delivery.retry.max.ms";
-  static final String ENTRIES_KEY = "dfs.namenode.datacenter.async.delivery.retry.entries";
-  static final String BLOCK_KEY = "dfs.namenode.datacenter.async.delivery.max.block.bytes";
+  static final String ENABLED_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_ENABLED;
+  static final String PREFIX_ENABLED_KEY =
+      DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_PREFIX_ENABLED;
+  static final String INTERVAL_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_INTERVAL_MS;
+  static final String RPC_TIMEOUT_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_RPC_TIMEOUT_MS;
+  static final String SCAN_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_SCAN_LIMIT;
+  static final String RETRY_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_RETRY_MS;
+  static final String MAX_RETRY_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_RETRY_MAX_MS;
+  static final String ENTRIES_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_RETRY_ENTRIES;
+  static final String BLOCK_KEY = DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_MAX_BLOCK_BYTES;
   static final String RATE_KEY =
-      "dfs.namenode.datacenter.async.delivery.admission.bytes.per.second";
+      DatacenterConfigKeys.NAMENODE_ASYNC_DELIVERY_ADMISSION_BYTES_PER_SECOND;
   private final int scanLimit;
   private final long maxBlock;
   private final long rate;

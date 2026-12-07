@@ -23,6 +23,7 @@ import java.util.UUID;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.protocol.AutonomousReadSession;
 import org.apache.hadoop.hdfs.protocol.AutonomousReadBlock;
 import org.apache.hadoop.hdfs.server.namenode.AutonomousReadSessionRegistry.Caller;
@@ -34,8 +35,7 @@ import org.apache.hadoop.util.Time;
 /** Ephemeral per-NameNode session owner. No data RPC, journal write or persistent lease. */
 @InterfaceAudience.Private
 final class AutonomousReadSessions implements Closeable {
-  static final String PREFIX = "dfs.namenode.autonomous.reads.sessions.";
-  static final String ENABLED_KEY = PREFIX + "enabled";
+  static final String ENABLED_KEY = DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_SESSIONS_ENABLED;
 
   /** Complete owner/request binding for the native same-call retry cache. */
   static final class OpenRequest {
@@ -84,7 +84,8 @@ final class AutonomousReadSessions implements Closeable {
         || !conf.getBoolean(DFSConfigKeys.DFS_NAMENODE_AUTONOMOUS_STATIC_SECURITY_ENABLED_KEY,
             false)
         || !conf.getBoolean(AutonomousReadNodeService.ENABLED_KEY, false)
-        || !conf.getBoolean(AutonomousReadNodeService.PREFIX + "allow-isolated", false)
+        || !conf.getBoolean(
+            DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_MONITOR_ALLOW_ISOLATED, false)
         || !UserGroupInformation.isSecurityEnabled() || !namesystem.isPermissionEnabled()
         || conf.getBoolean("hadoop.security.authorization", false)
         || !conf.getTrimmed(DFSConfigKeys.DFS_NAMENODE_INODE_ATTRIBUTES_PROVIDER_KEY,
@@ -98,17 +99,20 @@ final class AutonomousReadSessions implements Closeable {
 
   private AutonomousReadSessions(FSNamesystem namesystem, Configuration conf) {
     this.namesystem = namesystem;
-    long maxAge = conf.getLong(PREFIX + "max.proof.age.ms", 30000);
+    long maxAge = conf.getLong(
+        DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_SESSIONS_MAX_PROOF_AGE_MS, 30000);
     AutonomousReadSessionRegistry.Options options = new AutonomousReadSessionRegistry.Options(true,
-        conf.getInt(PREFIX + "maximum", 1024), conf.getInt(PREFIX + "per.principal", 64),
-        conf.getLong(PREFIX + "lifetime.ms", 30000), maxAge,
-        conf.getLong(PREFIX + "clock.skew.ms", 5000));
+        conf.getInt(DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_SESSIONS_MAXIMUM, 1024),
+        conf.getInt(DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_SESSIONS_PER_PRINCIPAL, 64),
+        conf.getLong(
+            DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_SESSIONS_LIFETIME_MS, 30000), maxAge,
+        conf.getLong(DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_SESSIONS_CLOCK_SKEW_MS, 5000));
     registry = new AutonomousReadSessionRegistry(options,
         namesystem.getAutonomousReadNodeService()::exportNodeEvidence,
         Time::monotonicNow, Time::now);
     authorization = new AutonomousReadNativeAuthorization(namesystem, maxAge);
     blocks = new AutonomousReadBlockGrants(namesystem, registry, bootId, conf,
-        conf.getLong(PREFIX + "clock.skew.ms", 5000));
+        conf.getLong(DatacenterConfigKeys.NAMENODE_AUTONOMOUS_READS_SESSIONS_CLOCK_SKEW_MS, 5000));
   }
 
   OpenRequest prepare(boolean optedIn, boolean allowStaleAuthorization, long minimum,

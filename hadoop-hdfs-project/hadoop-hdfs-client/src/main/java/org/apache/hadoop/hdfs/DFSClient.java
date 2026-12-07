@@ -101,6 +101,7 @@ import org.apache.hadoop.ha.HAServiceProtocol;
 import org.apache.hadoop.hdfs.NameNodeProxiesClient.ProxyAndInfo;
 import org.apache.hadoop.hdfs.client.AutonomousReadRouter;
 import org.apache.hadoop.hdfs.client.AutonomousReadSessionClient;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.client.HdfsClientConfigKeys;
 import org.apache.hadoop.hdfs.client.HdfsDataInputStream;
 import org.apache.hadoop.hdfs.client.HdfsDataOutputStream;
@@ -970,7 +971,7 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
       throws IOException {
     try (TraceScope ignored = newPathTraceScope("getBlockLocations", src)) {
       return callGetBlockLocations(namenode, src, start, length, getConfiguration().getBoolean(
-          "dfs.client.datacenter.async.prefix.read.routing.enabled", false));
+          DatacenterConfigKeys.CLIENT_ASYNC_PREFIX_READ_ROUTING_ENABLED, false));
     }
   }
 
