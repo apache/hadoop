@@ -1015,13 +1015,6 @@
                     </relocation>
                     <!-- JSRs that haven't made it to inclusion in J2SE -->
                     <relocation>
-                      <pattern>javax/activation/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.javax.activation.</shadedPattern>
-                      <excludes>
-                        <exclude>**/pom.xml</exclude>
-                      </excludes>
-                    </relocation>
-                    <relocation>
                       <pattern>javax/annotation/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.annotation.</shadedPattern>
                       <!-- Relocate the Common Annotations API and preserve external JSR-305 names. -->
@@ -1084,13 +1077,6 @@
                     <relocation>
                       <pattern>javax/ws/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.ws.</shadedPattern>
-                      <excludes>
-                        <exclude>**/pom.xml</exclude>
-                      </excludes>
-                    </relocation>
-                    <relocation>
-                      <pattern>javax/xml/bind/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.javax.xml.bind.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
