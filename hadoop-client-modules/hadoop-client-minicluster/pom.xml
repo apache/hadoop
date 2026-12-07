@@ -724,6 +724,8 @@
                       <!-- hadoop-client-runtime supplies the JAXB and Activation APIs. -->
                       <exclude>jakarta.xml.bind:jakarta.xml.bind-api</exclude>
                       <exclude>jakarta.activation:jakarta.activation-api</exclude>
+                      <!-- Hadoop needs only the Activation API. -->
+                      <exclude>com.sun.activation:jakarta.activation</exclude>
                     </excludes>
                   </artifactSet>
                   <filters>
@@ -732,13 +734,6 @@
                       <artifact>com.github.ben-manes.caffeine:caffeine</artifact>
                       <excludes>
                         <exclude>META-INF/jandex.idx</exclude>
-                      </excludes>
-                    </filter>
-                    <!-- The Activation implementation also bundles the API classes. -->
-                    <filter>
-                      <artifact>com.sun.activation:jakarta.activation</artifact>
-                      <excludes>
-                        <exclude>javax/activation/**</exclude>
                       </excludes>
                     </filter>
                     <!-- jakarta.json-api supplies the JSON-P API classes. -->
