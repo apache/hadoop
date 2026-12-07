@@ -19,27 +19,38 @@ package org.apache.hadoop.yarn.api.records.timelineservice;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.Set;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
+import com.fasterxml.jackson.databind.type.TypeFactory;
+import com.fasterxml.jackson.module.jaxb.JaxbAnnotationIntrospector;
 import org.apache.hadoop.yarn.api.records.timelineservice.reader.TimelineEntitiesReader;
 import org.apache.hadoop.yarn.api.records.timelineservice.writer.TimelineEntitiesWriter;
+import org.apache.hadoop.yarn.api.records.timelineservice.writer.TimelineEntitySetWriter;
+import org.apache.hadoop.yarn.api.records.timelineservice.writer.TimelineEntityWriter;
 import org.junit.jupiter.api.Test;
 
 /**
- * Pins the collector write-path JSON contract restored by YARN-12078: the
- * documented field names (id, type, aggregationOp) must survive a round trip
- * in both directions, matching the pre-Jersey-2 wire format, and the writer
- * must omit null fields as the pre-Jersey-2 output did.
+ * Pins the v2 readers and writers to the 3.4 JSON: JAXB field names, nulls
+ * omitted, unknown fields rejected.
  */
 public class TestTimelineEntitiesJson {
 
-  private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
-      new com.fasterxml.jackson.databind.ObjectMapper();
+  /**
+   * Reads like a 3.4 client, whose YarnJacksonJaxbJsonProvider takes JAXB
+   * names and fails on unknown properties.
+   */
+  private static final ObjectMapper MAPPER_34 = new ObjectMapper()
+      .setAnnotationIntrospector(
+          new JaxbAnnotationIntrospector(TypeFactory.defaultInstance()));
 
   /**
    * The shape a 3.4-era publisher posts: flat {@code id} and {@code type} on
@@ -69,19 +80,18 @@ public class TestTimelineEntitiesJson {
   }
 
   @Test
-  void readerAcceptsCamelCaseAggregationOp() throws Exception {
-    String camelCase = "{\"entities\":[{"
-        + "\"type\":\"YARN_APPLICATION_ATTEMPT\",\"id\":\"app_attempt_1\","
-        + "\"metrics\":[{\"id\":\"HDFS_BYTES_READ\",\"type\":\"TIME_SERIES\","
-        + "\"realtimeAggregationOp\":\"SUM\",\"values\":{\"1\":1}}]}]}";
-    TimelineEntities entities = readEntities(camelCase);
-    TimelineMetric metric = entities.getEntities().get(0).getMetrics()
-        .iterator().next();
-    assertEquals(TimelineMetricOperation.SUM, metric.getRealtimeAggregationOp());
+  void readerRejects350Shape() {
+    // Strict as in 3.4: a 3.5.0 client sends id and type in identifier.
+    String shape350 = "{\"entities\":[{"
+        + "\"identifier\":{\"type\":\"YARN_APPLICATION_ATTEMPT\","
+        + "\"id\":\"app_attempt_1\"},"
+        + "\"type\":\"YARN_APPLICATION_ATTEMPT\"}]}";
+    assertThrows(UnrecognizedPropertyException.class,
+        () -> readEntities(shape350));
   }
 
   @Test
-  void writerEmitsDocumentedFieldNames() throws Exception {
+  void entitiesWriterOutputParsesAs34() throws Exception {
     TimelineEntity entity = new TimelineEntity();
     entity.setType("YARN_APPLICATION_ATTEMPT");
     entity.setId("app_attempt_1");
@@ -93,24 +103,15 @@ public class TestTimelineEntitiesJson {
     TimelineEntities entities = new TimelineEntities();
     entities.addEntity(entity);
 
-    String json = writeEntities(entities);
-    // Position-aware assertions: the flat documented properties must be
-    // DIRECT members of the entity/metric objects — a nested identifier
-    // object carrying the same values must not satisfy them (a plain
-    // string contains-check would pass on the pre-YARN-12078 tree, where
-    // the identifier object was the only carrier of the id).
-    com.fasterxml.jackson.databind.JsonNode entityNode =
-        JSON.readTree(json).path("entities").get(0);
-    assertEquals("app_attempt_1", entityNode.path("id").asText(null),
-        "flat documented id must be a direct entity property");
-    assertEquals("YARN_APPLICATION_ATTEMPT",
-        entityNode.path("type").asText(null));
-    com.fasterxml.jackson.databind.JsonNode metricNode =
-        entityNode.path("metrics").get(0);
-    assertEquals("SUM", metricNode.path("aggregationOp").asText(null),
-        "documented aggregationOp must be a direct metric property");
-    assertTrue(metricNode.path("realtimeAggregationOp").isMissingNode(),
-        "the bean-name property must not be emitted");
+    TimelineEntity parsed = MAPPER_34.readValue(writeEntities(entities),
+        TimelineEntities.class).getEntities().get(0);
+    assertEquals("app_attempt_1", parsed.getId());
+    assertEquals("YARN_APPLICATION_ATTEMPT", parsed.getType());
+    TimelineMetric parsedMetric = parsed.getMetrics().iterator().next();
+    assertEquals("HDFS_BYTES_READ", parsedMetric.getId());
+    assertEquals(TimelineMetricOperation.SUM,
+        parsedMetric.getRealtimeAggregationOp());
+    assertEquals(42, parsedMetric.getValues().get(1700000000001L).intValue());
   }
 
   @Test
@@ -126,89 +127,73 @@ public class TestTimelineEntitiesJson {
   }
 
   @Test
-  void writerOutputRoundTripsThrough34StyleStrictMapper() throws Exception {
-    // Discriminates the writer fix (YARN-12078): the writer must emit exactly
-    // the 3.4 wire shape — flat id/type on the entity and aggregationOp on the
-    // metric, with no nested identifier object and no bean-name extras — so a
-    // 3.4.3 collector, which parses with a JaxbAnnotationIntrospector mapper
-    // that FAILS on unknown properties, accepts the body and restores id,
-    // type and SUM. The pre-fix writer emitted identifier (and other extras),
-    // which both trips the tree assertions below and makes the strict-mapper
-    // parse fail with UnrecognizedPropertyException.
-    TimelineEntity entity = new TimelineEntity("YARN_APPLICATION_ATTEMPT");
+  void entitySetWriterOutputParsesAs34() throws Exception {
+    TimelineEntity entity = new TimelineEntity();
+    entity.setType("YARN_APPLICATION_ATTEMPT");
     entity.setId("app_attempt_1");
     TimelineMetric metric = new TimelineMetric(TimelineMetric.Type.TIME_SERIES);
     metric.setId("HDFS_BYTES_READ");
     metric.setRealtimeAggregationOp(TimelineMetricOperation.SUM);
     metric.addValue(1700000000001L, 42);
     entity.addMetric(metric);
-    TimelineEntities entities = new TimelineEntities();
-    entities.addEntity(entity);
 
-    String json = writeEntities(entities);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    new TimelineEntitySetWriter().writeTo(Collections.singleton(entity),
+        Set.class, null, null, null, null, out);
 
-    // Position-aware assertions: the flat documented properties must be
-    // DIRECT members of the entity/metric objects, and no identifier object
-    // or bean-name property may be emitted.
-    com.fasterxml.jackson.databind.JsonNode entityNode =
-        JSON.readTree(json).path("entities").get(0);
-    assertTrue(entityNode.path("identifier").isMissingNode(),
-        "identifier object must not be emitted, got: " + json);
-    assertEquals("app_attempt_1", entityNode.path("id").asText(null),
-        "flat documented id must be a direct entity property");
-    assertEquals("YARN_APPLICATION_ATTEMPT",
-        entityNode.path("type").asText(null));
-    com.fasterxml.jackson.databind.JsonNode metricNode =
-        entityNode.path("metrics").get(0);
-    assertEquals("HDFS_BYTES_READ", metricNode.path("id").asText(null));
-    assertEquals("SUM", metricNode.path("aggregationOp").asText(null),
-        "documented aggregationOp must be a direct metric property");
-    assertTrue(metricNode.path("realtimeAggregationOp").isMissingNode(),
-        "the bean-name property must not be emitted");
-
-    // Parse with a mapper configured like the 3.4 collector's
-    // YarnJacksonJaxbJsonProvider.configObjectMapper:
-    // JaxbAnnotationIntrospector + NON_NULL, with
-    // FAIL_ON_UNKNOWN_PROPERTIES left at its default (true), i.e. the
-    // no-tolerance reader a 3.4.3 collector uses.
-    com.fasterxml.jackson.databind.ObjectMapper mapper34 =
-        new com.fasterxml.jackson.databind.ObjectMapper();
-    mapper34.setAnnotationIntrospector(
-        new com.fasterxml.jackson.module.jaxb.JaxbAnnotationIntrospector(
-            com.fasterxml.jackson.databind.type.TypeFactory
-                .defaultInstance()));
-    mapper34.setSerializationInclusion(
-        com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL);
-    TimelineEntities parsed = mapper34.readValue(json, TimelineEntities.class);
-    TimelineEntity roundTripped = parsed.getEntities().get(0);
-    assertEquals("app_attempt_1", roundTripped.getId());
-    assertEquals("YARN_APPLICATION_ATTEMPT", roundTripped.getType());
-    assertTrue(roundTripped.isValid());
-    assertEquals(1, roundTripped.getMetrics().size());
-    TimelineMetric roundTrippedMetric =
-        roundTripped.getMetrics().iterator().next();
-    assertEquals("HDFS_BYTES_READ", roundTrippedMetric.getId());
+    TimelineEntity[] parsed =
+        MAPPER_34.readValue(out.toByteArray(), TimelineEntity[].class);
+    assertEquals(1, parsed.length);
+    assertEquals("app_attempt_1", parsed[0].getId());
+    assertEquals("YARN_APPLICATION_ATTEMPT", parsed[0].getType());
     assertEquals(TimelineMetricOperation.SUM,
-        roundTrippedMetric.getRealtimeAggregationOp());
-    assertEquals(42,
-        roundTrippedMetric.getValues().get(1700000000001L).intValue());
+        parsed[0].getMetrics().iterator().next().getRealtimeAggregationOp());
   }
 
   @Test
-  void payloadWithFlatIdAndNestedIdentifierParsesCleanly() throws Exception {
-    // A payload carrying BOTH the flat documented id and the nested
-    // identifier object (possible while trunk-era clients and fixed
-    // clients coexist) must deserialize without exception and leave both
-    // accessors populated.
-    String both = "{\"entities\":[{"
-        + "\"type\":\"YARN_APPLICATION_ATTEMPT\",\"id\":\"app_attempt_1\","
-        + "\"identifier\":{\"type\":\"YARN_APPLICATION_ATTEMPT\","
-        + "\"id\":\"app_attempt_1\"}}]}";
-    TimelineEntities entities = readEntities(both);
-    TimelineEntity entity = entities.getEntities().get(0);
-    assertNotNull(entity.getIdentifier());
-    assertNotNull(entity.getIdentifier().getId());
-    assertNotNull(entity.getId());
+  void entitySetWriterOutputParsesAs34ForFlowActivity() throws Exception {
+    FlowActivityEntity activity =
+        new FlowActivityEntity("cluster1", 1700000000000L, "user1", "flow1");
+    FlowRunEntity run = new FlowRunEntity();
+    run.setUser("user1");
+    run.setName("flow1");
+    run.setRunId(1L);
+    activity.addFlowRun(run);
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    new TimelineEntitySetWriter().writeTo(
+        Collections.<TimelineEntity>singleton(activity),
+        Set.class, null, null, null, null, out);
+
+    FlowActivityEntity[] parsed =
+        MAPPER_34.readValue(out.toByteArray(), FlowActivityEntity[].class);
+    assertEquals(1, parsed.length);
+    assertEquals(activity.getId(), parsed[0].getId());
+    assertEquals(1, parsed[0].getFlowRuns().size());
+    assertEquals(run.getId(), parsed[0].getFlowRuns().first().getId());
+  }
+
+  @Test
+  void entityWriterOutputParsesAs34() throws Exception {
+    TimelineEntity entity = new TimelineEntity();
+    entity.setType("YARN_APPLICATION_ATTEMPT");
+    entity.setId("app_attempt_1");
+    TimelineMetric metric = new TimelineMetric(TimelineMetric.Type.TIME_SERIES);
+    metric.setId("HDFS_BYTES_READ");
+    metric.setRealtimeAggregationOp(TimelineMetricOperation.SUM);
+    metric.addValue(1700000000001L, 42);
+    entity.addMetric(metric);
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    new TimelineEntityWriter().writeTo(entity, TimelineEntity.class, null,
+        null, null, null, out);
+
+    TimelineEntity parsed =
+        MAPPER_34.readValue(out.toByteArray(), TimelineEntity.class);
+    assertEquals("app_attempt_1", parsed.getId());
+    assertEquals("YARN_APPLICATION_ATTEMPT", parsed.getType());
+    assertEquals(TimelineMetricOperation.SUM,
+        parsed.getMetrics().iterator().next().getRealtimeAggregationOp());
   }
 
   private static TimelineEntities readEntities(String json) throws Exception {

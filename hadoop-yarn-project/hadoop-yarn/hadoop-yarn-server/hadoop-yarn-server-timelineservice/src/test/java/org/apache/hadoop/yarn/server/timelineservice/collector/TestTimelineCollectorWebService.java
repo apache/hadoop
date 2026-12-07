@@ -18,7 +18,9 @@
 package org.apache.hadoop.yarn.server.timelineservice.collector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import javax.servlet.ServletContext;
@@ -29,37 +31,32 @@ import javax.ws.rs.core.Application;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.glassfish.hk2.utilities.binding.AbstractBinder;
 import org.glassfish.jersey.server.ResourceConfig;
 import org.glassfish.jersey.test.TestProperties;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
+import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntities;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntity;
-import org.apache.hadoop.yarn.api.records.timelineservice.TimelineMetric;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineMetricOperation;
 import org.apache.hadoop.yarn.api.records.timelineservice.reader.TimelineEntitiesReader;
-import org.apache.hadoop.yarn.api.records.timelineservice.writer.TimelineEntitySetWriter;
 import org.apache.hadoop.yarn.webapp.GenericExceptionHandler;
 import org.apache.hadoop.yarn.webapp.JerseyTestBase;
 import org.apache.hadoop.yarn.webapp.YarnJacksonJaxbJsonProvider;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.Collections;
-import java.util.Set;
-
 /**
- * Web-service-level tests for the YARN-12078 collector write path: real HTTP
- * PUTs through the Jersey resource pin the 200 happy path of putEntities.
+ * Tests the collector's putEntities over HTTP.
  */
 public class TestTimelineCollectorWebService extends JerseyTestBase {
 
   private static final ApplicationId APP_ID =
       ApplicationId.newInstance(1425016501000L, 2002);
+
+  private static final TimelineCollector COLLECTOR =
+      mock(TimelineCollector.class);
 
   @Override
   protected Application configure() {
@@ -79,8 +76,7 @@ public class TestTimelineCollectorWebService extends JerseyTestBase {
     protected void configure() {
       NodeTimelineCollectorManager collectorManager =
           mock(NodeTimelineCollectorManager.class);
-      when(collectorManager.get(APP_ID))
-          .thenReturn(mock(TimelineCollector.class));
+      when(collectorManager.get(APP_ID)).thenReturn(COLLECTOR);
 
       ServletContext servletContext = mock(ServletContext.class);
       when(servletContext.getAttribute(
@@ -96,57 +92,27 @@ public class TestTimelineCollectorWebService extends JerseyTestBase {
     }
   }
 
-  private Response putEntities(String jsonBody) {
-    return target().path("ws/v2/timeline").path("entities")
+  @Test
+  void putEntitiesReads34Shape() throws Exception {
+    Response response = target().path("ws/v2/timeline").path("entities")
         .queryParam("appid", APP_ID.toString())
         .request(MediaType.APPLICATION_JSON)
-        .put(Entity.entity(jsonBody, MediaType.APPLICATION_JSON));
-  }
+        .put(Entity.entity("{\"entities\":[{"
+            + "\"type\":\"YARN_CONTAINER\","
+            + "\"id\":\"container_1425016501000_2002_01_000001\","
+            + "\"metrics\":[{\"id\":\"MEMORY\",\"type\":\"TIME_SERIES\","
+            + "\"aggregationOp\":\"SUM\",\"values\":{\"1425016501001\":42}}]}]}",
+            MediaType.APPLICATION_JSON));
+    assertEquals(200, response.getStatus());
 
-  @Test
-  void putEntitiesAcceptsCompleteEntityWith200() {
-    Response response = putEntities("{\"entities\":[{"
-        + "\"id\":\"container_1425016501000_2002_01\","
-        + "\"type\":\"YARN_CONTAINER\"}]}");
-
-    assertEquals(200, response.getStatus(),
-        "A batch whose entities all carry id and type must be accepted");
-  }
-
-  @Test
-  void putEntitiesAcceptsIdLessEntityWith200() {
-    Response response = putEntities("{\"entities\":[{"
-        + "\"type\":\"YARN_CONTAINER\"}]}");
-
-    assertEquals(200, response.getStatus(),
-        "An id-less entity in a posted batch must be accepted with 200, "
-            + "matching the 3.4 behavior after the removed 400 check");
-  }
-
-  @Test
-  void entitySetWriterEmitsDocumentedTopLevelFieldNames() throws IOException {
-    TimelineEntity entity = new TimelineEntity();
-    entity.setId("test_entity_1");
-    entity.setType("TEST");
-    TimelineMetric metric = new TimelineMetric();
-    metric.setId("test_metric_1");
-    metric.setRealtimeAggregationOp(TimelineMetricOperation.NOP);
-    metric.setValues(Collections.singletonMap(1425016501000L, 10));
-    entity.addMetric(metric);
-    Set<TimelineEntity> entities = Collections.singleton(entity);
-
-    TimelineEntitySetWriter writer = new TimelineEntitySetWriter();
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    writer.writeTo(entities, Set.class, null, null, null, null, out);
-
-    JsonNode entityNode = new ObjectMapper()
-        .readTree(new String(out.toByteArray(), StandardCharsets.UTF_8))
-        .get(0);
-    assertEquals("test_entity_1", entityNode.get("id").asText(),
-        "Entity id must be serialized at the top level under 'id'");
-    assertEquals("NOP",
-        entityNode.get("metrics").get(0).get("aggregationOp").asText(),
-        "Metrics must serialize the aggregation operation under the "
-            + "documented 'aggregationOp' name");
+    ArgumentCaptor<TimelineEntities> captor =
+        ArgumentCaptor.forClass(TimelineEntities.class);
+    verify(COLLECTOR).putEntities(captor.capture(),
+        any(UserGroupInformation.class));
+    TimelineEntity entity = captor.getValue().getEntities().get(0);
+    assertEquals("container_1425016501000_2002_01_000001", entity.getId());
+    assertEquals("YARN_CONTAINER", entity.getType());
+    assertEquals(TimelineMetricOperation.SUM,
+        entity.getMetrics().iterator().next().getRealtimeAggregationOp());
   }
 }

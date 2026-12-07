@@ -19,6 +19,7 @@ package org.apache.hadoop.yarn.server.timelineservice.reader;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.hadoop.yarn.api.records.timelineservice.FlowRunEntity;
+import org.apache.hadoop.yarn.webapp.YarnJacksonJaxbJsonProvider;
 
 import javax.ws.rs.Consumes;
 import javax.ws.rs.WebApplicationException;
@@ -40,7 +41,12 @@ import java.lang.reflect.Type;
 @Consumes(MediaType.APPLICATION_JSON)
 public class FlowRunEntityReader implements MessageBodyReader<FlowRunEntity> {
 
-  private ObjectMapper objectMapper = new ObjectMapper();
+  private final ObjectMapper objectMapper = new ObjectMapper();
+
+  public FlowRunEntityReader() {
+    // Read as YARN clients do: JAXB names, unknown properties fail.
+    YarnJacksonJaxbJsonProvider.configObjectMapper(objectMapper);
+  }
 
   @Override
   public boolean isReadable(Class<?> type, Type genericType,
@@ -52,11 +58,6 @@ public class FlowRunEntityReader implements MessageBodyReader<FlowRunEntity> {
   public FlowRunEntity readFrom(Class<FlowRunEntity> type, Type genericType,
       Annotation[] annotations, MediaType mediaType, MultivaluedMap<String, String> httpHeaders,
       InputStream entityStream) throws IOException, WebApplicationException {
-    try {
-      FlowRunEntity timelineEntity = objectMapper.readValue(entityStream, FlowRunEntity.class);
-      return timelineEntity;
-    } catch (Exception e) {
-      return new FlowRunEntity();
-    }
+    return objectMapper.readValue(entityStream, FlowRunEntity.class);
   }
 }

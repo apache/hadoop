@@ -44,19 +44,10 @@ import java.nio.charset.StandardCharsets;
 @Consumes(MediaType.APPLICATION_JSON)
 public class TimelineEntitiesWriter implements MessageBodyWriter<TimelineEntities> {
 
-  private static final ObjectMapper OBJECT_MAPPER = newObjectMapper();
-
-  private static ObjectMapper newObjectMapper() {
-    // Mirror YarnJacksonJaxbJsonProvider.configObjectMapper (the 3.4 shape):
-    // JAXB-annotation-driven serialization with NON_NULL inclusion, so the
-    // emitted JSON is identical to what a 3.4.x client sends and is accepted
-    // by both a 3.4.3 collector and this reader.
-    ObjectMapper mapper = new ObjectMapper();
-    mapper.setAnnotationIntrospector(
-        new JaxbAnnotationIntrospector(TypeFactory.defaultInstance()));
-    mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
-    return mapper;
-  }
+  private final ObjectMapper objectMapper = new ObjectMapper()
+      .setAnnotationIntrospector(
+        new JaxbAnnotationIntrospector(TypeFactory.defaultInstance()))
+      .setSerializationInclusion(JsonInclude.Include.NON_NULL);
 
   @Override
   public boolean isWriteable(Class<?> type, Type genericType,
@@ -68,7 +59,7 @@ public class TimelineEntitiesWriter implements MessageBodyWriter<TimelineEntitie
   public void writeTo(TimelineEntities timelineEntities, Class<?> type, Type genericType,
       Annotation[] annotations, MediaType mediaType, MultivaluedMap<String, Object> httpHeaders,
       OutputStream entityStream) throws IOException, WebApplicationException {
-    String entity = OBJECT_MAPPER.writeValueAsString(timelineEntities);
+    String entity = objectMapper.writeValueAsString(timelineEntities);
     entityStream.write(entity.getBytes(StandardCharsets.UTF_8));
   }
 

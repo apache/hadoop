@@ -17,11 +17,10 @@
  */
 package org.apache.hadoop.yarn.server.timelineservice.reader;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntity;
-import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntity.Identifier;
-import org.apache.hadoop.yarn.api.records.timelineservice.TimelineMetric;
+import org.apache.hadoop.yarn.webapp.YarnJacksonJaxbJsonProvider;
 
 import javax.ws.rs.Consumes;
 import javax.ws.rs.WebApplicationException;
@@ -33,7 +32,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Type;
-import java.util.*;
+import java.util.List;
 
 /**
  * We have defined a dedicated Reader for `Set<TimelineEntity>`,
@@ -44,9 +43,14 @@ import java.util.*;
 @Consumes(MediaType.APPLICATION_JSON)
 public class TimelineEntityListReader implements MessageBodyReader<List<TimelineEntity>> {
 
-  private ObjectMapper objectMapper = new ObjectMapper();
+  private final ObjectMapper objectMapper = new ObjectMapper();
   private String timelineEntityType =
       "java.util.List<org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntity>";
+
+  public TimelineEntityListReader() {
+    // Read as YARN clients do: JAXB names, unknown properties fail.
+    YarnJacksonJaxbJsonProvider.configObjectMapper(objectMapper);
+  }
 
   @Override
   public boolean isReadable(Class<?> type, Type genericType,
@@ -59,64 +63,7 @@ public class TimelineEntityListReader implements MessageBodyReader<List<Timeline
       Type genericType, Annotation[] annotations, MediaType mediaType,
       MultivaluedMap<String, String> httpHeaders,
       InputStream entityStream) throws IOException, WebApplicationException {
-    List<TimelineEntity> timelineEntityList = new ArrayList<>();
-
-    JsonNode jsonNode = objectMapper.readTree(entityStream);
-    if (jsonNode.isArray()) {
-      for (JsonNode jNode : jsonNode) {
-        TimelineEntity entity = new TimelineEntity();
-
-        // Get Identifier
-        JsonNode jnIdentifier = jNode.get("identifier");
-        JsonNode jnType = jnIdentifier.get("type");
-        JsonNode jnId = jnIdentifier.get("id");
-        Identifier identifier = new Identifier(jnType.asText(), jnId.asText());
-        entity.setIdentifier(identifier);
-
-        // Get Type
-        JsonNode jnAppType = jNode.get("type");
-        entity.setType(jnAppType.asText());
-
-        // Get Createdtime
-        JsonNode jnCreatedTime = jNode.get("createdtime");
-        entity.setCreatedTime(jnCreatedTime.asLong());
-
-        JsonNode jnMetrics = jNode.get("metrics");
-        Set<TimelineMetric> metricSet = new HashSet<>();
-
-        if (jnMetrics.isArray()) {
-          for (JsonNode metric : jnMetrics) {
-            TimelineMetric timelineMetric = objectMapper.treeToValue(metric, TimelineMetric.class);
-            metricSet.add(timelineMetric);
-            System.out.println(metric);
-          }
-        }
-        entity.setMetrics(metricSet);
-
-        // Get configs
-        JsonNode jnConfigs = jNode.get("configs");
-        if (jnConfigs != null) {
-          Map<String, String> configInfos =
-              objectMapper.treeToValue(jnConfigs, Map.class);
-          entity.setConfigs(configInfos);
-        }
-
-        // Get info
-        JsonNode jnInfos = jNode.get("info");
-        if (jnInfos != null) {
-          Map<String, Object> entityInfos =
-              objectMapper.treeToValue(jnInfos, Map.class);
-          entity.setInfo(entityInfos);
-        }
-
-        // Get idprefix
-        JsonNode jnIdprefix = jNode.get("idprefix");
-        entity.setIdPrefix(jnIdprefix.asLong());
-
-        timelineEntityList.add(entity);
-      }
-    }
-
-    return timelineEntityList;
+    return objectMapper.readValue(entityStream,
+        new TypeReference<List<TimelineEntity>>() { });
   }
 }
