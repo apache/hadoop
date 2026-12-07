@@ -18,7 +18,6 @@
 package org.apache.hadoop.hdfs.tools.offlineImageViewer;
 
 import org.apache.hadoop.conf.Configuration;
-import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.permission.PermissionStatus;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
@@ -48,16 +47,17 @@ import java.text.SimpleDateFormat;
  */
 public class PBImageDelimitedTextWriter extends PBImageTextWriter {
   private static final String DATE_FORMAT = "yyyy-MM-dd HH:mm";
+
+  private static final ThreadLocal<SimpleDateFormat> DATE_FORMATTER =
+      ThreadLocal.withInitial(() -> new SimpleDateFormat(DATE_FORMAT));
+
   private boolean printStoragePolicy;
   private boolean printECPolicy;
   private ErasureCodingPolicyManager ecManager;
 
   static class OutputEntryBuilder {
-    private final SimpleDateFormat dateFormatter =
-        new SimpleDateFormat(DATE_FORMAT);
-
     private PBImageDelimitedTextWriter writer;
-    private Path path;
+    private String path;
     private int replication = 0;
     private long modificationTime;
     private long accessTime = 0;
@@ -127,7 +127,7 @@ public class PBImageDelimitedTextWriter extends PBImageTextWriter {
       }
     }
 
-    void setPath(Path path) {
+    void setPath(String path) {
       this.path = path;
     }
 
@@ -137,7 +137,8 @@ public class PBImageDelimitedTextWriter extends PBImageTextWriter {
       assert permissionStatus.getGroupName() != null : "Group name is null!";
 
       StringBuffer buffer = new StringBuffer();
-      writer.append(buffer, path.toString());
+      SimpleDateFormat dateFormatter = DATE_FORMATTER.get();
+      writer.append(buffer, path);
       writer.append(buffer, replication);
       writer.append(buffer, dateFormatter.format(modificationTime));
       writer.append(buffer, dateFormatter.format(accessTime));
@@ -190,10 +191,7 @@ public class PBImageDelimitedTextWriter extends PBImageTextWriter {
     OutputEntryBuilder entryBuilder =
         new OutputEntryBuilder(this, inode);
 
-    String inodeName = inode.getName().toStringUtf8();
-    Path path = new Path(parent.isEmpty() ? "/" : parent,
-      inodeName.isEmpty() ? "/" : inodeName);
-    entryBuilder.setPath(path);
+    entryBuilder.setPath(joinPath(parent, inode.getName().toStringUtf8()));
 
     return entryBuilder.build();
   }
