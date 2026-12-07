@@ -70,25 +70,45 @@ public final class RpcCallDeadline {
     }
 
     @Override
-    public int getMaxWorkers() { return WORKERS.getMaximumPoolSize(); }
+    public int getMaxWorkers() {
+      return WORKERS.getMaximumPoolSize();
+    }
     @Override
-    public int getActiveWorkers() { return WORKERS.getActiveCount(); }
+    public int getActiveWorkers() {
+      return WORKERS.getActiveCount();
+    }
     @Override
-    public int getPoolSize() { return WORKERS.getPoolSize(); }
+    public int getPoolSize() {
+      return WORKERS.getPoolSize();
+    }
     @Override
-    public long getOutstandingCalls() { return OUTSTANDING.get(); }
+    public long getOutstandingCalls() {
+      return OUTSTANDING.get();
+    }
     @Override
-    public long getTimeouts() { return TIMEOUTS.get(); }
+    public long getTimeouts() {
+      return TIMEOUTS.get();
+    }
     @Override
-    public long getCapacityRejections() { return REJECTIONS.get(); }
+    public long getCapacityRejections() {
+      return REJECTIONS.get();
+    }
     @Override
-    public long getCallerInterruptions() { return INTERRUPTIONS.get(); }
+    public long getCallerInterruptions() {
+      return INTERRUPTIONS.get();
+    }
     @Override
-    public long getCancelledPendingRpcs() { return CANCELLED_RPCS.get(); }
+    public long getCancelledPendingRpcs() {
+      return CANCELLED_RPCS.get();
+    }
     @Override
-    public long getPendingCancellationRegistrations() { return REGISTRATIONS.get(); }
+    public long getPendingCancellationRegistrations() {
+      return REGISTRATIONS.get();
+    }
     @Override
-    public long getCancellationCallbackFailures() { return CALLBACK_FAILURES.get(); }
+    public long getCancellationCallbackFailures() {
+      return CALLBACK_FAILURES.get();
+    }
   }
 
   private static final class MetricsHolder {
