@@ -72,6 +72,7 @@ import static org.apache.hadoop.yarn.webapp.util.WebAppUtils.getRouterWebAppURLW
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -83,10 +84,8 @@ import java.security.PrivilegedExceptionAction;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutorCompletionService;
@@ -106,11 +105,8 @@ import org.apache.hadoop.yarn.api.records.Resource;
 import org.apache.hadoop.yarn.api.records.ResourceOption;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.server.nodemanager.NodeManager;
-import org.apache.hadoop.net.ServerSocketUtil;
 import org.apache.hadoop.yarn.server.resourcemanager.ResourceManager;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.RMWebServiceProtocol;
-import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.ExcludeRootJSONProvider;
-import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.IncludeRootJSONProvider;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ActivitiesInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.AppActivitiesInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.AppAttemptInfo;
@@ -139,6 +135,8 @@ import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ReservationUpdat
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ResourceInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ResourceOptionInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.SchedulerTypeInfo;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.ExcludeRootJSONProvider;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.IncludeRootJSONProvider;
 import org.apache.hadoop.yarn.server.router.Router;
 import org.apache.hadoop.yarn.server.webapp.WebServices;
 import org.apache.hadoop.yarn.server.webapp.dao.AppsInfo;
@@ -194,14 +192,11 @@ public class TestRouterWebServicesREST {
   private static JavaProcess nm;
   private static JavaProcess router;
 
-  // Exposed to subclasses (e.g. TestFederationWebApp), which derive their
-  // page-test configs from it so they resolve the RM address the spawned
-  // daemons actually bound instead of the yarn-site.xml fallback.
-  protected static String rmAddress;
+  private static String rmAddress;
   private static String routerAddress;
   private static String nmAddress;
 
-  protected static Configuration conf;
+  private static Configuration conf;
 
   /**
    * Wait until the webservice is up and running.
@@ -238,42 +233,23 @@ public class TestRouterWebServicesREST {
     baseDir.mkdirs();
     String baseName = TestRouterWebServicesREST.class.getSimpleName();
 
-    // The RM, Router and NodeManager run in child processes that bind their
-    // web UIs to the ports in src/test/resources/yarn-site.xml, which may
-    // already be taken on the host. Pick free ports and hand them to the
-    // children through environment variables that yarn-site.xml substitutes
-    // into the web app addresses. The Router also forwards requests to the
-    // RM's web address, so both sides must resolve the same value.
-    int[] webPorts = ServerSocketUtil.getPorts(3);
-    Map<String, String> env = new HashMap<>();
-    env.put("YARN_TEST_RM_WEBAPP_PORT", String.valueOf(webPorts[0]));
-    env.put("YARN_TEST_ROUTER_WEBAPP_PORT", String.valueOf(webPorts[1]));
-    env.put("YARN_TEST_NM_WEBAPP_PORT", String.valueOf(webPorts[2]));
-
-    conf.set(YarnConfiguration.RM_WEBAPP_ADDRESS,
-        "127.0.0.1:" + webPorts[0]);
-    conf.set(YarnConfiguration.ROUTER_WEBAPP_ADDRESS,
-        "127.0.0.1:" + webPorts[1]);
-    conf.set(YarnConfiguration.NM_WEBAPP_ADDRESS,
-        "127.0.0.1:" + webPorts[2]);
-
     File rmOutput = new File(baseDir, baseName + "-rm.log");
     rmOutput.createNewFile();
     List<String> addClasspath = new LinkedList<>();
     addClasspath.add("../hadoop-yarn-server-timelineservice/target/classes");
-    rm = new JavaProcess(ResourceManager.class, addClasspath, rmOutput, env);
+    rm = new JavaProcess(ResourceManager.class, addClasspath, rmOutput);
     rmAddress = getRMWebAppURLWithScheme(conf);
     waitWebAppRunning(rmAddress, RM_WEB_SERVICE_PATH);
 
     File routerOutput = new File(baseDir, baseName + "-router.log");
     routerOutput.createNewFile();
-    router = new JavaProcess(Router.class, null, routerOutput, env);
+    router = new JavaProcess(Router.class, routerOutput);
     routerAddress = getRouterWebAppURLWithScheme(conf);
     waitWebAppRunning(routerAddress, RM_WEB_SERVICE_PATH);
 
     File nmOutput = new File(baseDir, baseName + "-nm.log");
     nmOutput.createNewFile();
-    nm = new JavaProcess(NodeManager.class, null, nmOutput, env);
+    nm = new JavaProcess(NodeManager.class, nmOutput);
     nmAddress = "http://" + getNMWebAppURLWithoutScheme(conf);
     waitWebAppRunning(nmAddress, "/ws/v1/node");
   }
@@ -900,59 +876,36 @@ public class TestRouterWebServicesREST {
 
   /**
    * This test validates the correctness of
-   * {@link RMWebServiceProtocol#updateAppState} inside Router when the request
-   * body is sent as an unwrapped JSON document. The Router used to answer 400
-   * "descriptor with default root element not found" for such bodies, so this
-   * test discriminates a pre-fix Router from a fixed one.
+   * {@link RMWebServiceProtocol#updateAppState} inside Router with an
+   * unwrapped JSON body, and that Router answers in the RM's JSON shape.
    */
   @Test
-  @Timeout(value = 20000)
+  @Timeout(value = 30)
   public void testUpdateAppStateJSON() throws Exception {
 
     String appId = submitApplication();
     String pathApp =
         RM_WEB_SERVICE_PATH + format(APPS_APPID_STATE, appId);
 
-    Response response = UserGroupInformation.createRemoteUser(userName)
-        .doAs((PrivilegedExceptionAction<Response>) () -> {
-          Client clientToRouter = newClient();
-          clientToRouter.register(new IncludeRootJSONProvider());
-          clientToRouter.register(new ExcludeRootJSONProvider());
-          WebTarget toRouter = clientToRouter
-              .target(routerAddress)
-              .path(pathApp);
-
-          return toRouter.request(APPLICATION_JSON)
-              .put(Entity.entity("{\"state\":\"KILLED\"}", APPLICATION_JSON));
-        });
-
-    // The kill is applied asynchronously, so the RM answers 202 Accepted
-    // with the state at kill-request time; a pre-fix Router rejects the
-    // unwrapped JSON body with 400 Bad Request instead.
-    assertTrue(
-        response.getStatus() == SC_OK || response.getStatus() == SC_ACCEPTED,
-        "Expected 200 or 202 but got " + response.getStatus()
-            + " for the unwrapped JSON body");
-
-    AppState ci = response.readEntity(AppState.class);
-    assertNotNull(ci);
-
-    // The kill is asynchronous and the application may reach a terminal
-    // state (FAILED) before the kill lands in this mini cluster, so do not
-    // wait for KILLED; just verify the state is readable end-to-end as
-    // JSON through the Router.
     Client clientToRouter = newClient();
     clientToRouter.register(new IncludeRootJSONProvider());
     clientToRouter.register(new ExcludeRootJSONProvider());
     try {
-      Response stateResponse = clientToRouter
-          .target(routerAddress)
-          .path(pathApp)
-          .request(APPLICATION_JSON)
-          .get(Response.class);
+      WebTarget toRouter = clientToRouter.target(routerAddress).path(pathApp);
+      Response response = UserGroupInformation.createRemoteUser(userName)
+          .doAs((PrivilegedExceptionAction<Response>) () -> toRouter
+              .request(APPLICATION_JSON)
+              .put(Entity.entity("{\"state\":\"KILLED\"}", APPLICATION_JSON)));
+
+      // 202 while the kill is in progress, 200 once it is complete.
+      assertTrue(
+          response.getStatus() == SC_OK || response.getStatus() == SC_ACCEPTED,
+          "Unexpected status " + response.getStatus());
+      assertNotNull(response.readEntity(AppState.class).getState());
+
+      Response stateResponse = toRouter.request(APPLICATION_JSON).get();
       assertEquals(SC_OK, stateResponse.getStatus());
-      AppState appState = stateResponse.readEntity(AppState.class);
-      assertNotNull(appState.getState());
+      assertNotNull(stateResponse.readEntity(AppState.class).getState());
     } finally {
       clientToRouter.close();
     }

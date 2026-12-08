@@ -21,7 +21,6 @@ package org.apache.hadoop.yarn.server.router.webapp;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Helper class to start a new process.
@@ -37,26 +36,6 @@ public class JavaProcess {
 
   public JavaProcess(Class<?> clazz, List<String> addClassPaths, File output)
       throws IOException {
-    this(clazz, addClassPaths, output, null, null);
-  }
-
-  public JavaProcess(Class<?> clazz, List<String> addClassPaths, File output,
-      String param) throws IOException {
-    this(clazz, addClassPaths, output, param, null);
-  }
-
-  /**
-   * Starts a new process with additional environment variables set. Used to
-   * hand configuration values (e.g. web app ports) to the child JVM, which
-   * src/test/resources/yarn-site.xml substitutes into the configuration.
-   */
-  public JavaProcess(Class<?> clazz, List<String> addClassPaths, File output,
-      Map<String, String> env) throws IOException {
-    this(clazz, addClassPaths, output, null, env);
-  }
-
-  private JavaProcess(Class<?> clazz, List<String> addClassPaths, File output,
-      String param, Map<String, String> env) throws IOException {
     String javaHome = System.getProperty("java.home");
     String javaBin =
         javaHome + File.separator + "bin" + File.separator + "java";
@@ -68,16 +47,28 @@ public class JavaProcess {
       }
     }
     String className = clazz.getCanonicalName();
-    ProcessBuilder builder;
-    if (param != null) {
-      builder = new ProcessBuilder(javaBin, "-cp", classpath, className,
-          param);
-    } else {
-      builder = new ProcessBuilder(javaBin, "-cp", classpath, className);
+    ProcessBuilder builder =
+        new ProcessBuilder(javaBin, "-cp", classpath, className);
+    builder.redirectInput(ProcessBuilder.Redirect.INHERIT);
+    builder.redirectOutput(output);
+    builder.redirectError(output);
+    process = builder.start();
+  }
+
+  public JavaProcess(Class<?> clazz, List<String> addClassPaths, File output, String param)
+      throws IOException {
+    String javaHome = System.getProperty("java.home");
+    String javaBin = javaHome + File.separator + "bin" + File.separator + "java";
+    String classpath = System.getProperty("java.class.path");
+    classpath = classpath + File.pathSeparator + "./src/test/resources";
+    if (addClassPaths != null) {
+      for (String addClasspath : addClassPaths) {
+        classpath = classpath.concat(File.pathSeparatorChar + addClasspath);
+      }
     }
-    if (env != null) {
-      builder.environment().putAll(env);
-    }
+    String className = clazz.getCanonicalName();
+    ProcessBuilder builder =
+        new ProcessBuilder(javaBin, "-cp", classpath, className, param);
     builder.redirectInput(ProcessBuilder.Redirect.INHERIT);
     builder.redirectOutput(output);
     builder.redirectError(output);

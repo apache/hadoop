@@ -38,7 +38,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testFederationWebView - NotEnable Federation.");
     // Test Federation is not Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, false);
     WebAppTests.testPage(FederationPage.class, Router.class, new MockRouter(config));
   }
@@ -48,7 +48,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testFederationWebView - Enable Federation.");
     // Test Federation Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, true);
     WebAppTests.testPage(FederationPage.class, Router.class, new MockRouter(config));
   }
@@ -58,7 +58,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testFederationAboutViewEnable - Enable Federation.");
     // Test Federation Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, true);
     WebAppTests.testPage(AboutPage.class, Router.class, new MockRouter(config));
   }
@@ -68,7 +68,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testFederationAboutViewNotEnable - NotEnable Federation.");
     // Test Federation Not Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, false);
     WebAppTests.testPage(AboutPage.class, Router.class, new MockRouter(config));
   }
@@ -78,7 +78,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testFederationNodeViewEnable - Enable Federation.");
     // Test Federation Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, true);
     WebAppTests.testPage(NodesPage.class, Router.class, new MockRouter(config));
   }
@@ -88,7 +88,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testFederationNodeViewNotEnable - NotEnable Federation.");
     // Test Federation Not Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, false);
     WebAppTests.testPage(NodesPage.class, Router.class, new MockRouter(config));
   }
@@ -98,7 +98,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testFederationAppViewEnable - Enable Federation.");
     // Test Federation Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, true);
     WebAppTests.testPage(AppsPage.class, Router.class, new MockRouter(config));
   }
@@ -108,7 +108,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testFederationAppViewNotEnable - NotEnable Federation.");
     // Test Federation Not Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, false);
     WebAppTests.testPage(AppsPage.class, Router.class, new MockRouter(config));
   }
@@ -118,7 +118,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testNodeLabelAppViewNotEnable - NotEnable Federation.");
     // Test Federation Not Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, false);
     WebAppTests.testPage(NodeLabelsPage.class, Router.class, new MockRouter(config));
   }
@@ -128,7 +128,7 @@ public class TestFederationWebApp extends TestRouterWebServicesREST {
       throws InterruptedException, YarnException, IOException {
     LOG.info("testNodeLabelAppViewEnable - Enable Federation.");
     // Test Federation Not Enabled
-    Configuration config = new YarnConfiguration(conf);
+    Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.FEDERATION_ENABLED, true);
     WebAppTests.testPage(NodeLabelsPage.class, Router.class, new MockRouter(config));
   }
