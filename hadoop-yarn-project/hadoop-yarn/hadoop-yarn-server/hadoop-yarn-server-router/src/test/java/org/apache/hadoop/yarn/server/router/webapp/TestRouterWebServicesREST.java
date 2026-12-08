@@ -72,6 +72,7 @@ import static org.apache.hadoop.yarn.webapp.util.WebAppUtils.getRouterWebAppURLW
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -134,6 +135,8 @@ import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ReservationUpdat
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ResourceInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ResourceOptionInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.SchedulerTypeInfo;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.ExcludeRootJSONProvider;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.IncludeRootJSONProvider;
 import org.apache.hadoop.yarn.server.router.Router;
 import org.apache.hadoop.yarn.server.webapp.WebServices;
 import org.apache.hadoop.yarn.server.webapp.dao.AppsInfo;
@@ -869,6 +872,43 @@ public class TestRouterWebServicesREST {
     assertEquals(SC_ACCEPTED, response.getStatus());
     AppState ci = response.readEntity(AppState.class);
     assertNotNull(ci);
+  }
+
+  /**
+   * This test validates the correctness of
+   * {@link RMWebServiceProtocol#updateAppState} inside Router with an
+   * unwrapped JSON body, and that Router answers in the RM's JSON shape.
+   */
+  @Test
+  @Timeout(value = 30)
+  public void testUpdateAppStateJSON() throws Exception {
+
+    String appId = submitApplication();
+    String pathApp =
+        RM_WEB_SERVICE_PATH + format(APPS_APPID_STATE, appId);
+
+    Client clientToRouter = newClient();
+    clientToRouter.register(new IncludeRootJSONProvider());
+    clientToRouter.register(new ExcludeRootJSONProvider());
+    try {
+      WebTarget toRouter = clientToRouter.target(routerAddress).path(pathApp);
+      Response response = UserGroupInformation.createRemoteUser(userName)
+          .doAs((PrivilegedExceptionAction<Response>) () -> toRouter
+              .request(APPLICATION_JSON)
+              .put(Entity.entity("{\"state\":\"KILLED\"}", APPLICATION_JSON)));
+
+      // 202 while the kill is in progress, 200 once it is complete.
+      assertTrue(
+          response.getStatus() == SC_OK || response.getStatus() == SC_ACCEPTED,
+          "Unexpected status " + response.getStatus());
+      assertNotNull(response.readEntity(AppState.class).getState());
+
+      Response stateResponse = toRouter.request(APPLICATION_JSON).get();
+      assertEquals(SC_OK, stateResponse.getStatus());
+      assertNotNull(stateResponse.readEntity(AppState.class).getState());
+    } finally {
+      clientToRouter.close();
+    }
   }
 
   /**
