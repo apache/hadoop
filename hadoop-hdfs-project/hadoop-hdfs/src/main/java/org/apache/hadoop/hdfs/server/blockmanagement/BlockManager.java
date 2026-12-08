@@ -3134,7 +3134,7 @@ public class BlockManager implements BlockStatsMXBean {
         Map.Entry<String, LightWeightHashSet<Block>> entry = iter.next();
         String datanodeUuid = entry.getKey();
         LightWeightHashSet<Block> blocks = entry.getValue();
-        // Sort blocks by timestamp in descending order.
+        // Sort blocks by timestamp in ascending order (oldest first).
         List<ExcessBlockInfo> sortedBlocks = blocks.stream()
             .filter(block -> block instanceof ExcessBlockInfo)
             .map(block -> (ExcessBlockInfo) block)
