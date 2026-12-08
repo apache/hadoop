@@ -40,6 +40,7 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -120,6 +121,72 @@ public class TestDirectoryScanner {
   @Before
   public void setup() {
     LazyPersistTestCase.initCacheManipulator();
+  }
+
+  /**
+   * HDFS-17995: The scanner should wait the configured interval between the
+   * end of one scan and the start of the next one, so a scan that takes
+   * longer than the interval does not cause scans to run back-to-back.
+   */
+  @Test(timeout = 60000)
+  public void testScanScheduledWithFixedDelay() throws Exception {
+    final long intervalMs = 1000L;
+    final long slowScanMs = 1500L;
+    final int expectedScans = 3;
+    Configuration conf = getConfiguration();
+    // Disable the DataNode's own DirectoryScanner, only the scanner under
+    // test should run.
+    conf.setLong(DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_INTERVAL_KEY, -1);
+    cluster = new MiniDFSCluster.Builder(conf).numDataNodes(1).build();
+    try {
+      cluster.waitActive();
+      fds = DataNodeTestUtils.getFSDataset(cluster.getDataNodes().get(0));
+      GenericTestUtils.LogCapturer logCapturer =
+          GenericTestUtils.LogCapturer.captureLogs(
+              LoggerFactory.getLogger(DirectoryScanner.class));
+
+      // Each element is {scanEnteredMs, scanExitedMs} of one reconcile().
+      final List<long[]> scans = new CopyOnWriteArrayList<>();
+      // Each scan gets the volume references once, make it slow there.
+      FsDatasetSpi<? extends FsVolumeSpi> spyFds = Mockito.spy(fds);
+      Mockito.doAnswer(invocation -> {
+        long entered = Time.monotonicNow();
+        try {
+          // Make the scan take longer than the scan interval.
+          Thread.sleep(slowScanMs);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        scans.add(new long[] {entered, Time.monotonicNow()});
+        return invocation.callRealMethod();
+      }).when(spyFds).getFsVolumeReferences();
+
+      conf.setLong(DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_INTERVAL_KEY,
+          TimeUnit.MILLISECONDS.toSeconds(intervalMs));
+      scanner = new DirectoryScanner(spyFds, conf);
+      scanner.start();
+      GenericTestUtils.waitFor(() -> scans.size() >= expectedScans, 100,
+          30000);
+      scanner.shutdown();
+      scanner = null;
+
+      for (int i = 1; i < expectedScans; i++) {
+        long gap = scans.get(i)[0] - scans.get(i - 1)[1];
+        // With a fixed rate the overdue scan would start right after the
+        // previous one, leaving a gap of only a few milliseconds.
+        assertTrue("Scan " + i + " started " + gap + "ms after the previous "
+                + "scan finished, expected at least " + intervalMs + "ms",
+            gap >= intervalMs - 100);
+      }
+      assertTrue("Scan duration was not logged",
+          logCapturer.getOutput().contains("Directory scan finished in"));
+    } finally {
+      if (scanner != null) {
+        scanner.shutdown();
+        scanner = null;
+      }
+      cluster.shutdown();
+    }
   }
 
   /** create a file with a length of <code>fileLen</code>. */
