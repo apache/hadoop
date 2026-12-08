@@ -227,7 +227,8 @@ public final class DatacenterAsyncBacklog {
           p.getFileId(), new ExtendedBlock(p.getBlockPoolId(), p.getBlockId(), 0,
           p.getGenerationStamp()), p.getMaximumLength(), p.getReplication(),
           p.getAuthorityEpoch(), p.getOperationId(), p.hasPipelineIntent()
-              ? DatacenterAsyncPipelineIntent.fromBytes(p.getPipelineIntent().toByteArray()) : null);
+              ? DatacenterAsyncPipelineIntent.fromBytes(p.getPipelineIntent().toByteArray())
+                  : null);
     }
   }
 

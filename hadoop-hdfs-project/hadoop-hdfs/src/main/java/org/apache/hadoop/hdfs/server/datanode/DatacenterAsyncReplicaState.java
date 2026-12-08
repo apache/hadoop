@@ -159,6 +159,21 @@ public final class DatacenterAsyncReplicaState {
   public DatacenterAsyncReplicaState repairedSealedCopy(VerifiedAsyncProof verified,
       org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent intent)
       throws IOException {
+    DatacenterAsyncReplicaState candidate = sealedCopyCandidate(verified, intent);
+    requireSealedCopySuccessor(candidate);
+    return candidate;
+  }
+
+  /** Validates repair authority without installing the replacement state. */
+  public void requireSealedCopyRepair(VerifiedAsyncProof verified,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent intent)
+      throws IOException {
+    requireSealedCopySuccessor(sealedCopyCandidate(verified, intent));
+  }
+
+  private DatacenterAsyncReplicaState sealedCopyCandidate(VerifiedAsyncProof verified,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent intent)
+      throws IOException {
     if ((!isOriginalSealedWriter() && (!isImportedCopy() || isImportedPrefix() || !finalized))
         || verified == null
         || verified.getClaims().getPurpose()
@@ -169,12 +184,10 @@ public final class DatacenterAsyncReplicaState {
     var c = verified.getClaims();
     verified.requireScope(grant.getClaims().getFileId(), getBlock(), c.getEpoch(), c.getOperation(),
         grant.getClaims().getContractDigest(), target, true);
-    var next = new DatacenterAsyncReplicaState(
+    return new DatacenterAsyncReplicaState(
         DatacenterAsyncProof.fromBytes(verified.getEncodedProof()), new Format(target,
             intent.getChecksum()), revision + 1, new Prefix(visible, c.getContentDigest()),
         new Prefix(visible, c.getContentDigest()), true, c.getOperation());
-    requireSealedCopySuccessor(next);
-    return next;
   }
 
   private void requireSealedCopySuccessor(DatacenterAsyncReplicaState next) throws IOException {
@@ -217,7 +230,7 @@ public final class DatacenterAsyncReplicaState {
       throw new IOException("Copy replacement requires distinct copy-only authority");
     }
     verified.requirePipelineIntent(intent);
-    nextImportedCopy(verified, target, intent.getChecksum());
+    requireImportedSuccessor(importedCopyCandidate(verified, target, intent.getChecksum()));
   }
 
   /** Locally complete immutable files, NOT a seal of the source's growing block. */
@@ -244,6 +257,13 @@ public final class DatacenterAsyncReplicaState {
   /** Metadata checks only: caller must prove the old bytes are an exact prefix of the new copy. */
   DatacenterAsyncReplicaState nextImportedCopy(VerifiedAsyncProof verified, Target owner,
       DataChecksum checksum) throws IOException {
+    DatacenterAsyncReplicaState candidate = importedCopyCandidate(verified, owner, checksum);
+    requireImportedSuccessor(candidate);
+    return candidate;
+  }
+
+  private DatacenterAsyncReplicaState importedCopyCandidate(VerifiedAsyncProof verified,
+      Target owner, DataChecksum checksum) throws IOException {
     if (!isImportedPrefix() || verified == null
         || !isImportedPurpose(verified.getClaims().getPurpose()) || revision == Long.MAX_VALUE) {
       throw new IOException("Only a read-only growing prefix may be replaced");
@@ -251,12 +271,10 @@ public final class DatacenterAsyncReplicaState {
     var c = verified.getClaims();
     verified.requireScope(c.getFileId(), c.getBlock(), c.getEpoch(), c.getOperation(),
         c.getContractDigest(), owner, true);
-    var next = new DatacenterAsyncReplicaState(
+    return new DatacenterAsyncReplicaState(
         DatacenterAsyncProof.fromBytes(verified.getEncodedProof()), new Format(owner, checksum),
         revision + 1, new Prefix(c.getBlock().getNumBytes(), c.getContentDigest()),
         new Prefix(c.getBlock().getNumBytes(), c.getContentDigest()), true, c.getOperation());
-    requireImportedSuccessor(next);
-    return next;
   }
 
   private void requireImportedSuccessor(DatacenterAsyncReplicaState next) throws IOException {

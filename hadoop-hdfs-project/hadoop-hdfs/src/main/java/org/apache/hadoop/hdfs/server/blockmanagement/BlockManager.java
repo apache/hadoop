@@ -1647,6 +1647,8 @@ public class BlockManager implements BlockStatsMXBean {
   }
 
   /** Create a LocatedBlocks. */
+  // Keep the existing protocol or recovery arguments explicit at this boundary.
+  @SuppressWarnings("checkstyle:ParameterNumber")
   public LocatedBlocks createLocatedBlocks(final BlockInfo[] blocks,
       final long fileSizeExcludeBlocksUnderConstruction,
       final boolean isFileUnderConstruction, final long offset,
@@ -1854,12 +1856,14 @@ public class BlockManager implements BlockStatsMXBean {
     }
     if (target.isDecommissionInProgress() || target.isDecommissioned()
         || target.isEnteringMaintenance() || target.isInMaintenance()
-        || Arrays.stream(target.getStorageInfos()).noneMatch(storage -> storage.getStorageType() == type)) {
+        || Arrays.stream(target.getStorageInfos()).noneMatch(storage ->
+        storage.getStorageType() == type)) {
       return false;
     }
     BlockPlacementPolicy selected = policyForBlock(block, profile);
     if (!(selected instanceof BlockPlacementPolicyDatacenter)
-        || !((BlockPlacementPolicyDatacenter) selected).getMovementConstraint(source).allows(source, target)) {
+        || !((BlockPlacementPolicyDatacenter) selected).getMovementConstraint(source).allows(source,
+        target)) {
       return false;
     }
     if (source.equals(target)) {
@@ -1907,7 +1911,8 @@ public class BlockManager implements BlockStatsMXBean {
 
   public BlocksWithLocations getBlocksWithLocations(final DatanodeID datanode,
       final long size, final long minBlockSize, final long timeInterval,
-      final StorageType storageType, boolean profileMovementAware) throws UnregisteredNodeException {
+      final StorageType storageType,
+      boolean profileMovementAware) throws UnregisteredNodeException {
     final DatanodeDescriptor node = getDatanodeManager().getDatanode(datanode);
     if (node == null) {
       blockLog.warn("BLOCK* getBlocks: Asking for blocks from an" +
@@ -2123,7 +2128,8 @@ public class BlockManager implements BlockStatsMXBean {
       Map<DatanodeDescriptor, Block> replicas = datacenterRecoveryReplicas.computeIfAbsent(
           new Block(b.getStored()), ignored -> new HashMap<>());
       Block previous = replicas.get(node);
-      if (previous != null && previous.getGenerationStamp() > b.getCorrupted().getGenerationStamp()) {
+      if (previous != null && previous.getGenerationStamp() > b.getCorrupted()
+          .getGenerationStamp()) {
         // A delayed older report/legacy recovery pass cannot downgrade known evidence.
         b = new BlockToMarkCorrupt(new Block(previous), b.getStored(),
             b.getReason(), b.getReasonCode());
@@ -2722,6 +2728,8 @@ public class BlockManager implements BlockStatsMXBean {
         favoredNodes, storagePolicyID, blockType, ecPolicy, flags, null);
   }
 
+  // Keep the existing protocol or recovery arguments explicit at this boundary.
+  @SuppressWarnings("checkstyle:ParameterNumber")
   public DatanodeStorageInfo[] chooseTarget4NewBlock(String src, int numOfReplicas, Node client,
       Set<Node> excludedNodes, long blocksize, List<String> favoredNodes, byte storagePolicyID,
       BlockType blockType, ErasureCodingPolicy ecPolicy, EnumSet<AddBlockFlag> flags,
@@ -5525,7 +5533,8 @@ public class BlockManager implements BlockStatsMXBean {
       if (storage.getStorageType() == StorageType.PROVIDED
           && storage.getState() == State.NORMAL) {
         if (profile != null) {
-          return unsupportedProfileStatus("Recorded datacenter profiles do not support PROVIDED storage");
+          return unsupportedProfileStatus("Recorded datacenter profiles do not support PROVIDED "
+              + "storage");
         }
         // assume the policy is satisfied for blocks on PROVIDED storage
         // as long as the storage is in normal state.
@@ -5629,7 +5638,8 @@ public class BlockManager implements BlockStatsMXBean {
       }
       if (!selected) {
         markBlockAsCorrupt(new BlockToMarkCorrupt(new Block(replica), block,
-            "old replica omitted from accepted datacenter lease recovery", Reason.GENSTAMP_MISMATCH),
+            "old replica omitted from accepted datacenter lease recovery",
+            Reason.GENSTAMP_MISMATCH),
             storage, storage.getDatanodeDescriptor());
       }
     }

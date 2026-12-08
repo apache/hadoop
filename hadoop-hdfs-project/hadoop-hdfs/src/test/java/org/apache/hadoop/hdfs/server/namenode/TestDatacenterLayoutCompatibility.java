@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.server.namenode;
 
+import org.apache.hadoop.hdfs.server.common.HdfsServerConstants;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -58,7 +59,7 @@ public class TestDatacenterLayoutCompatibility {
   private DistributedFileSystem fs;
   private Configuration conf;
   @TempDir
-  java.nio.file.Path temporary;
+  private java.nio.file.Path temporary;
 
   private void start(boolean record) throws Exception {
     conf = new HdfsConfiguration();
@@ -97,8 +98,10 @@ public class TestDatacenterLayoutCompatibility {
   @Test
   public void testFeatureLayoutAndOrdinaryAttributes() throws Exception {
     assertEquals(-71, NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION);
-    assertTrue(NameNodeLayoutVersion.supports(NameNodeLayoutVersion.Feature.DATACENTER_FILE_POLICY, -68));
-    assertFalse(NameNodeLayoutVersion.supports(NameNodeLayoutVersion.Feature.DATACENTER_FILE_POLICY, -67));
+    assertTrue(NameNodeLayoutVersion.supports(NameNodeLayoutVersion.Feature.DATACENTER_FILE_POLICY,
+        -68));
+    assertFalse(NameNodeLayoutVersion.supports(NameNodeLayoutVersion.Feature.DATACENTER_FILE_POLICY,
+        -67));
     XAttr profile = XAttrHelper.buildXAttr(DatacenterFilePolicy.XATTR_NAME,
         DatacenterFilePolicy.synchronous("dc1", 1, Collections.singletonList("dc2")).toBytes());
     assertThrows(IOException.class, () -> DatacenterProfileLayout.requireSupported(
@@ -161,7 +164,8 @@ public class TestDatacenterLayoutCompatibility {
     }
     assertTrue(changed > 0);
     Exception rejected = assertThrows(Exception.class, () -> cluster.restartNameNode());
-    assertTrue(messages(rejected).contains("Datacenter metadata requires NameNode layout"), messages(rejected));
+    assertTrue(messages(rejected).contains("Datacenter metadata requires NameNode layout"),
+        messages(rejected));
   }
 
   private void oldImageHeader(File image) throws Exception {
@@ -220,7 +224,8 @@ public class TestDatacenterLayoutCompatibility {
 
   private java.nio.file.Path baseline() {
     String property = System.getProperty("hdfs.multidc.compat.baseline.dir");
-    assumeTrue(property != null, "Supply a separately built pre-feature baseline for real old-binary probes");
+    assumeTrue(property != null,
+        "Supply a separately built pre-feature baseline for real old-binary probes");
     java.nio.file.Path base = Paths.get(property).toAbsolutePath();
     assertTrue(Files.isDirectory(base.resolve("hadoop-hdfs-project/hadoop-hdfs/target/classes")));
     return base;
@@ -242,7 +247,8 @@ public class TestDatacenterLayoutCompatibility {
   @Test
   public void testActualOldNameNodeRejectsNewNamespace() throws Exception {
     baseline();
-    assertTrue(probe("positive", temporary.resolve("old-name").toFile()).contains("OLD_NN_ACCEPTED_OWN_LAYOUT"));
+    assertTrue(probe("positive",
+        temporary.resolve("old-name").toFile()).contains("OLD_NN_ACCEPTED_OWN_LAYOUT"));
     start(true); create("/profiled");
     fs.setSafeMode(SafeModeAction.SAFEMODE_ENTER); fs.saveNamespace();
     File directory = currentDirs().get(0).getParentFile();
@@ -277,7 +283,7 @@ public class TestDatacenterLayoutCompatibility {
     conf.set("dfs.namenode.rpc-address", "127.0.0.1:0");
     conf.set("dfs.namenode.http-address", "127.0.0.1:0");
     cluster = new MiniDFSCluster.Builder(conf).numDataNodes(0).manageNameDfsDirs(false)
-        .format(false).startupOption(org.apache.hadoop.hdfs.server.common.HdfsServerConstants.StartupOption.UPGRADE)
+        .format(false).startupOption(HdfsServerConstants.StartupOption.UPGRADE)
         .build();
     cluster.waitActive();
     fs = cluster.getFileSystem();

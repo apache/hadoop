@@ -271,8 +271,10 @@ public final class FSImageFormatProtobuf {
         fsn.getDatacenterAsyncNamespace().validateLoadedImage(
             ctx.asyncSectionSeen, ctx.asyncMetadataSeen);
         DatacenterMovementBarrier.initialize(fsn);
-        if (ctx.datacenterProfilesSeen && !fsn.getBlockManager().isDatacenterMovementGuardActive()) {
-          throw new IOException("Unsealed datacenter prototype profiles require controlled migration");
+        if (ctx.datacenterProfilesSeen
+            && !fsn.getBlockManager().isDatacenterMovementGuardActive()) {
+          throw new IOException("Unsealed datacenter prototype profiles require controlled "
+              + "migration");
         }
         try {
           dt.join();

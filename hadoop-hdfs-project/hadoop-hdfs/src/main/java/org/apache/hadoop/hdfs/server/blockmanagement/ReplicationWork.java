@@ -33,6 +33,8 @@ class ReplicationWork extends BlockReconstructionWork {
         priority, null);
   }
 
+  // Keep the existing protocol or recovery arguments explicit at this boundary.
+  @SuppressWarnings("checkstyle:ParameterNumber")
   ReplicationWork(BlockInfo block, BlockCollection bc, DatanodeDescriptor[] srcNodes,
       List<DatanodeDescriptor> containingNodes, List<DatanodeStorageInfo> liveReplicaStorages,
       int additionalReplRequired, int priority, BlockPlacementPolicy capturedPolicy) {

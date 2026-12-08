@@ -220,6 +220,8 @@ public class FSEditLogLoader {
         Long.MAX_VALUE, startOpt, recovery);
   }
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   long loadEditRecords(EditLogInputStream in, boolean closeOnExit,
       long expectedStartingTxId, long maxTxnsToRead, StartupOption startOpt,
       MetaRecoveryContext recovery) throws IOException {
@@ -402,7 +404,8 @@ public class FSEditLogLoader {
     return inodeId;
   }
 
-  @SuppressWarnings("deprecation")
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings({"checkstyle:MethodLength", "deprecation"})
   private long applyEditLogOp(FSEditLogOp op, FSDirectory fsDir,
       StartupOption startOpt, int logVersion, long lastInodeId) throws IOException {
     long inodeId = HdfsConstants.GRANDFATHER_INODE_ID;

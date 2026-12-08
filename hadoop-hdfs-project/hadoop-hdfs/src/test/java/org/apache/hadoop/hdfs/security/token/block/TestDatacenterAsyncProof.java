@@ -455,7 +455,8 @@ public class TestDatacenterAsyncProof {
         target.getDatanodeUuid(), target.getStorageId(), boot));
     var repaired = DatacenterAsyncProof.prefixReceiptForGrant(repair.getClaims(), block(513),
         content, observation, true);
-    var repairReceipt = master.verifyDatacenterAsyncProof(worker.generateDatacenterAsyncPrefixReceipt(
+    var repairReceipt = master.verifyDatacenterAsyncProof(worker
+        .generateDatacenterAsyncPrefixReceipt(
         repaired, repair, clock.now() + 1000), Purpose.BOUND_PREFIX_RECEIPT);
     repairReceipt.requirePipelineIntent(intent);
     repairReceipt.requireScope(41, block(513), 4, OP, contract, target, true);

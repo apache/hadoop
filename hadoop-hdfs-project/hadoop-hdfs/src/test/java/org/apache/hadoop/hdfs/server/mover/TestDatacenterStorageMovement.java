@@ -17,6 +17,12 @@
  */
 package org.apache.hadoop.hdfs.server.mover;
 
+import java.util.concurrent.Future;
+import org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos;
+import org.apache.hadoop.hdfs.protocolPB.PBHelperClient;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil;
+import org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil;
+import org.apache.hadoop.ipc.RpcCallDeadline;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Set;
@@ -87,7 +93,8 @@ public class TestDatacenterStorageMovement {
     StaticMapping.resetMap();
     conf = secureConfig == null ? new HdfsConfiguration() : secureConfig;
     conf.setBoolean(DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_ENABLED_KEY, true);
-    conf.setLong(DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_TIMEOUT_MS_KEY, guardTimeoutMs);
+    conf.setLong(DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_TIMEOUT_MS_KEY,
+        guardTimeoutMs);
     conf.setClass(DFSConfigKeys.DFS_BLOCK_REPLICATOR_CLASSNAME_KEY,
         BlockPlacementPolicyDatacenter.class, BlockPlacementPolicy.class);
     conf.setBoolean(BlockPlacementPolicyDatacenter.ENABLED_KEY, true);
@@ -146,7 +153,8 @@ public class TestDatacenterStorageMovement {
   }
 
   private Set<String> uuids() throws IOException {
-    return Arrays.stream(block().getLocations()).map(DatanodeInfo::getDatanodeUuid).collect(Collectors.toSet());
+    return Arrays.stream(block().getLocations()).map(DatanodeInfo::getDatanodeUuid)
+        .collect(Collectors.toSet());
   }
 
   private void assertBytesAndGeography() throws Exception {
@@ -316,15 +324,16 @@ public class TestDatacenterStorageMovement {
       DatanodeInfo target, org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status status)
       throws Exception {
     if (!legacy) {
-      assertTrue(DFSTestUtil.replaceBlock(block, source, source, target, StorageType.ARCHIVE, status));
+      assertTrue(DFSTestUtil.replaceBlock(block, source, source, target, StorageType.ARCHIVE,
+          status));
       return;
     }
     java.util.Base64.Encoder encoder = java.util.Base64.getEncoder();
     String output = org.apache.hadoop.hdfs.LegacyDatacenterProcess.run(
         LegacyDatacenterMovementProbe.class, temporary, Arrays.asList("wire", status.name(),
-            encoder.encodeToString(org.apache.hadoop.hdfs.protocolPB.PBHelperClient.convert(block).toByteArray()),
-            encoder.encodeToString(org.apache.hadoop.hdfs.protocolPB.PBHelperClient.convert(source).toByteArray()),
-            encoder.encodeToString(org.apache.hadoop.hdfs.protocolPB.PBHelperClient.convert(target).toByteArray())), 45);
+            encoder.encodeToString(PBHelperClient.convert(block).toByteArray()),
+            encoder.encodeToString(PBHelperClient.convert(source).toByteArray()),
+            encoder.encodeToString(PBHelperClient.convert(target).toByteArray())), 45);
     assertTrue(output.contains("LEGACY_LAYOUT=-67"), output);
     assertTrue(output.contains("OLD_REPLACE_STATUS=" + status), output);
   }
@@ -350,7 +359,8 @@ public class TestDatacenterStorageMovement {
   }
 
   @Test
-  public void testActualOldSenderFailsClosedWithoutActiveThenRetriesAfterFailover() throws Exception {
+  public void testActualOldSenderFailsClosedWithoutActiveThenRetriesAfterFailover()
+      throws Exception {
     org.apache.hadoop.hdfs.LegacyDatacenterProcess.baseline();
     start(false, false, true);
     fs.setStoragePolicy(file, "COLD");
@@ -399,12 +409,14 @@ public class TestDatacenterStorageMovement {
     DatanodeInfo target = sameDn ? source : new DatanodeInfo.DatanodeInfoBuilder()
         .setNodeID(cluster.getDataNodes().get(3).getDatanodeId()).build();
     org.apache.hadoop.hdfs.server.datanode.DataNode targetDn = cluster.getDataNodes().stream()
-        .filter(node -> node.getDatanodeUuid().equals(target.getDatanodeUuid())).findFirst().orElseThrow();
+        .filter(node -> node.getDatanodeUuid().equals(target.getDatanodeUuid())).findFirst()
+        .orElseThrow();
     Set<String> before = uuids();
     CountDownLatch entered = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     CountDownLatch returned = new CountDownLatch(1);
-    java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+    java.util.concurrent.atomic.AtomicBoolean once =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
     org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerFaultInjector previous =
         org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerFaultInjector.instance;
     org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerFaultInjector.instance =
@@ -436,7 +448,7 @@ public class TestDatacenterStorageMovement {
       assertTrue(elapsed < 4000, "Guard wait took " + elapsed + " ms");
       assertTrue(entered.await(1, TimeUnit.SECONDS));
       assertEquals(1, returned.getCount(), "NN handler should still be delayed");
-      assertTrue(org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getCancelledPendingRpcs() > cancelled);
+      assertTrue(RpcCallDeadline.getMetrics().getCancelledPendingRpcs() > cancelled);
       // Peer traffic must succeed while the cancelled request's handler is still blocked.
       cluster.triggerHeartbeats();
       cluster.triggerBlockReports();
@@ -447,7 +459,8 @@ public class TestDatacenterStorageMovement {
       }
       release.countDown();
       assertTrue(returned.await(3, TimeUnit.SECONDS));
-      GenericTestUtils.waitFor(() -> org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getActiveWorkers() == 0,
+      GenericTestUtils.waitFor(() ->
+          org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getActiveWorkers() == 0,
           10, 3000);
       cluster.triggerHeartbeats();
       cluster.triggerBlockReports();
@@ -456,7 +469,7 @@ public class TestDatacenterStorageMovement {
       if (!sameDn) {
         assertFalse(targetDn.getFSDataset().contains(original.getBlock()));
       }
-      assertEquals(0, org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getPendingCancellationRegistrations());
+      assertEquals(0, RpcCallDeadline.getMetrics().getPendingCancellationRegistrations());
       assertBytesAndGeography();
       System.out.println("GUARD_DEADLINE_REJECTED sameDN=" + sameDn + " elapsedMs=" + elapsed);
     } finally {
@@ -573,6 +586,8 @@ public class TestDatacenterStorageMovement {
     assertOldGrantAcrossFailover(sameDn, truncate, delayedReply, expiredReply, false);
   }
 
+  // Keep the ordered setup, fault injection, verification and teardown together.
+  @SuppressWarnings("checkstyle:MethodLength")
   private void assertOldGrantAcrossFailover(boolean sameDn, boolean truncate,
       boolean delayedReply, boolean expiredReply, boolean senderConstructed) throws Exception {
     if (delayedReply) {
@@ -587,14 +602,17 @@ public class TestDatacenterStorageMovement {
     DatanodeInfo target = sameDn ? source : new DatanodeInfo.DatanodeInfoBuilder()
         .setNodeID(cluster.getDataNodes().get(3).getDatanodeId()).build();
     org.apache.hadoop.hdfs.server.datanode.DataNode targetDn = cluster.getDataNodes().stream()
-        .filter(node -> node.getDatanodeUuid().equals(target.getDatanodeUuid())).findFirst().orElseThrow();
+        .filter(node -> node.getDatanodeUuid().equals(target.getDatanodeUuid())).findFirst()
+        .orElseThrow();
     org.apache.hadoop.hdfs.server.datanode.DataNode sourceDn = cluster.getDataNodes().stream()
-        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst().orElseThrow();
+        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst()
+        .orElseThrow();
     Set<String> before = uuids();
     CountDownLatch admitted = new CountDownLatch(1);
     CountDownLatch received = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
-    java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+    java.util.concurrent.atomic.AtomicBoolean once =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector previous =
         org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.get();
     org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerFaultInjector previousNn =
@@ -615,7 +633,8 @@ public class TestDatacenterStorageMovement {
             awaitMovementRelease(release);
           }
         };
-    java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    java.util.concurrent.ExecutorService worker =
+        java.util.concurrent.Executors.newSingleThreadExecutor();
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.set(
         new org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector() {
           @Override
@@ -658,7 +677,8 @@ public class TestDatacenterStorageMovement {
         assertTrue(org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getActiveWorkers() > 0);
       }
       if (expiredReply) {
-        pending.get(10, TimeUnit.SECONDS); // Actual ERROR response while the positive handler is held.
+        pending.get(10, TimeUnit.SECONDS);
+            // Actual ERROR response while the positive handler is held.
         assertEquals(1, received.getCount());
       }
       assertEquals(before, uuids());
@@ -684,7 +704,8 @@ public class TestDatacenterStorageMovement {
           }
         }, 50, 15000);
         assertEquals(original.getBlock().getBlockId(), block().getBlock().getBlockId());
-        assertNotEquals(original.getBlock().getGenerationStamp(), block().getBlock().getGenerationStamp());
+        assertNotEquals(original.getBlock().getGenerationStamp(),
+            block().getBlock().getGenerationStamp());
       }
       assertEquals(org.apache.hadoop.ha.HAServiceProtocol.HAServiceState.STANDBY,
           cluster.getNameNodeRpc(0).getHAServiceState());
@@ -707,7 +728,8 @@ public class TestDatacenterStorageMovement {
         assertEquals(before, uuids());
         assertTrue(Arrays.stream(block().getStorageTypes()).allMatch(t -> t == StorageType.DISK));
         assertTrue(sourceDn.getFSDataset().isValidBlock(block().getBlock()));
-        try (java.io.InputStream input = sourceDn.getFSDataset().getBlockInputStream(block().getBlock(), 0)) {
+        try (java.io.InputStream input =
+            sourceDn.getFSDataset().getBlockInputStream(block().getBlock(), 0)) {
           byte[] expectedSource = DFSTestUtil.calculateFileContentsFromSeed(151, 1024);
           assertArrayEquals(truncate ? Arrays.copyOf(expectedSource, 512) : expectedSource,
               input.readAllBytes());
@@ -771,6 +793,8 @@ public class TestDatacenterStorageMovement {
     assertDeleteRecreateAfterGrant(false);
   }
 
+  // Keep the ordered setup, fault injection, verification and teardown together.
+  @SuppressWarnings("checkstyle:MethodLength")
   private void assertDeleteRecreateAfterGrant(boolean sameDn) throws Exception {
     start(sameDn, false, true);
     fs.setStoragePolicy(file, "COLD");
@@ -782,9 +806,11 @@ public class TestDatacenterStorageMovement {
     DatanodeInfo target = sameDn ? source : new DatanodeInfo.DatanodeInfoBuilder()
         .setNodeID(cluster.getDataNodes().get(3).getDatanodeId()).build();
     org.apache.hadoop.hdfs.server.datanode.DataNode targetDn = cluster.getDataNodes().stream()
-        .filter(node -> node.getDatanodeUuid().equals(target.getDatanodeUuid())).findFirst().orElseThrow();
+        .filter(node -> node.getDatanodeUuid().equals(target.getDatanodeUuid())).findFirst()
+        .orElseThrow();
     org.apache.hadoop.hdfs.server.datanode.DataNode sourceDn = cluster.getDataNodes().stream()
-        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst().orElseThrow();
+        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst()
+        .orElseThrow();
     java.util.List<java.nio.file.Path> oldFiles = new java.util.ArrayList<>();
     for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
       if (dn.getFSDataset().contains(original.getBlock())) {
@@ -795,10 +821,12 @@ public class TestDatacenterStorageMovement {
     CountDownLatch admitted = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     CountDownLatch allowDeletion = new CountDownLatch(1);
-    java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+    java.util.concurrent.atomic.AtomicBoolean once =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector previous =
         org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.get();
-    java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    java.util.concurrent.ExecutorService worker =
+        java.util.concurrent.Executors.newSingleThreadExecutor();
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.set(
         new org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector() {
           @Override
@@ -857,8 +885,10 @@ public class TestDatacenterStorageMovement {
       assertTrue(targetDn.getFSDataset().isValidBlock(original.getBlock()));
       oldFiles.add(java.nio.file.Paths.get(
           targetDn.getFSDataset().getBlockLocalPathInfo(original.getBlock()).getBlockPath()));
-      try (java.io.InputStream input = targetDn.getFSDataset().getBlockInputStream(original.getBlock(), 0)) {
-        assertArrayEquals(DFSTestUtil.calculateFileContentsFromSeed(151, 1024), input.readAllBytes());
+      try (java.io.InputStream input =
+          targetDn.getFSDataset().getBlockInputStream(original.getBlock(), 0)) {
+        assertArrayEquals(DFSTestUtil.calculateFileContentsFromSeed(151, 1024),
+            input.readAllBytes());
       }
       assertEquals(newInode, fs.getClient().getFileInfo(file.toString()).getFileId());
       assertEquals(recreated.getBlock(), block().getBlock());
@@ -878,7 +908,8 @@ public class TestDatacenterStorageMovement {
           throw new RuntimeException(failure);
         }
       }, 100, 30000);
-      assertNull(cluster.getNamesystem(1).getBlockManager().getStoredBlock(original.getBlock().getLocalBlock()));
+      assertNull(cluster.getNamesystem(1).getBlockManager().getStoredBlock(original.getBlock()
+          .getLocalBlock()));
       assertEquals(newLocations, uuids());
       assertArrayEquals(expected, DFSTestUtil.readFileBuffer(fs, file));
       fs.setStoragePolicy(file, "COLD");
@@ -945,21 +976,26 @@ public class TestDatacenterStorageMovement {
         .filter(node -> node.getNetworkLocation().equals("/rack1")).findFirst().orElseThrow();
     org.apache.hadoop.hdfs.server.datanode.DataNode targetDn = cluster.getDataNodes().get(3);
     org.apache.hadoop.hdfs.server.datanode.DataNode sourceDn = cluster.getDataNodes().stream()
-        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst().orElseThrow();
+        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst()
+        .orElseThrow();
     DatanodeInfo target = new DatanodeInfo.DatanodeInfoBuilder()
         .setNodeID(targetDn.getDatanodeId()).build();
     Set<String> before = uuids();
     CountDownLatch sent = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
-    java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
-    java.util.concurrent.atomic.AtomicLong sentOffset = new java.util.concurrent.atomic.AtomicLong();
+    java.util.concurrent.atomic.AtomicBoolean once =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
+    java.util.concurrent.atomic.AtomicLong sentOffset =
+        new java.util.concurrent.atomic.AtomicLong();
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector previous =
         org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.get();
-    java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    java.util.concurrent.ExecutorService worker =
+        java.util.concurrent.Executors.newSingleThreadExecutor();
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.set(
         new org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector() {
           @Override
-          public void afterGuardedCopyPacketSent(ExtendedBlock requested, long offset) throws IOException {
+          public void afterGuardedCopyPacketSent(ExtendedBlock requested,
+              long offset) throws IOException {
             // Several packets avoid assuming that one buffered write already reached the receiver.
             if (requested.getBlockId() != original.getBlock().getBlockId() || offset < 65536
                 || !once.compareAndSet(true, false)) {
@@ -983,13 +1019,16 @@ public class TestDatacenterStorageMovement {
       assertTrue(sent.await(10, TimeUnit.SECONDS));
       GenericTestUtils.waitFor(() -> {
         org.apache.hadoop.hdfs.server.datanode.ReplicaInfo replica =
-            org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.fetchReplicaInfo(
-                targetDn.getFSDataset(), original.getBlock().getBlockPoolId(), original.getBlock().getBlockId());
-        return replica != null && replica.getBytesOnDisk() > 0 && replica.getBytesOnDisk() < fileBytes;
+            FsDatasetTestUtil.fetchReplicaInfo(
+                targetDn.getFSDataset(), original.getBlock().getBlockPoolId(),
+                original.getBlock().getBlockId());
+        return replica != null && replica.getBytesOnDisk() > 0
+            && replica.getBytesOnDisk() < fileBytes;
       }, 10, 5000);
       org.apache.hadoop.hdfs.server.datanode.ReplicaInfo partial =
           org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.fetchReplicaInfo(
-              targetDn.getFSDataset(), original.getBlock().getBlockPoolId(), original.getBlock().getBlockId());
+              targetDn.getFSDataset(), original.getBlock().getBlockPoolId(),
+              original.getBlock().getBlockId());
       assertEquals(org.apache.hadoop.hdfs.server.common.HdfsServerConstants.ReplicaState.TEMPORARY,
           partial.getState());
       long partialBytes = partial.getBytesOnDisk();
@@ -1017,7 +1056,8 @@ public class TestDatacenterStorageMovement {
           }
         }, 50, 15000);
         assertEquals(original.getBlock().getBlockId(), block().getBlock().getBlockId());
-        assertNotEquals(original.getBlock().getGenerationStamp(), block().getBlock().getGenerationStamp());
+        assertNotEquals(original.getBlock().getGenerationStamp(),
+            block().getBlock().getGenerationStamp());
       }
       release.countDown();
       pending.get(20, TimeUnit.SECONDS);
@@ -1026,12 +1066,14 @@ public class TestDatacenterStorageMovement {
         expected = Arrays.copyOf(expected, fileBytes / 2);
         GenericTestUtils.waitFor(() ->
             !targetDn.getFSDataset().contains(original.getBlock())
-                && !java.nio.file.Files.exists(partialFile) && !java.nio.file.Files.exists(partialMeta),
+                && !java.nio.file.Files.exists(partialFile)
+                && !java.nio.file.Files.exists(partialMeta),
             50, 15000);
         cluster.triggerBlockReports();
         assertEquals(before, uuids());
         assertTrue(sourceDn.getFSDataset().isValidBlock(block().getBlock()));
-        try (java.io.InputStream input = sourceDn.getFSDataset().getBlockInputStream(block().getBlock(), 0)) {
+        try (java.io.InputStream input =
+            sourceDn.getFSDataset().getBlockInputStream(block().getBlock(), 0)) {
           assertArrayEquals(expected, input.readAllBytes());
         }
         assertArrayEquals(expected, DFSTestUtil.readFileBuffer(fs, file));
@@ -1052,7 +1094,8 @@ public class TestDatacenterStorageMovement {
           .filter(node -> node.getNetworkLocation().matches("/rack[12]")).count());
       assertArrayEquals(expected, DFSTestUtil.readFileBuffer(fs, file));
       assertTrue(targetDn.getFSDataset().isValidBlock(block().getBlock()));
-      System.out.println("PARTIAL_RECEIVER_FAILOVER truncate=" + truncate + " sentOffset=" + sentOffset.get()
+      System.out.println("PARTIAL_RECEIVER_FAILOVER truncate=" + truncate + " sentOffset="
+          + sentOffset.get()
           + " targetPartialBytes=" + partialBytes + " targetPartialDisk=true"
           + " temporaryCleanup=" + truncate + " bytesVerified=true replicas=3 primaryReplicas=2");
     } finally {
@@ -1088,7 +1131,8 @@ public class TestDatacenterStorageMovement {
     assertTrue(block(path).isProfileMovementRequired());
   }
 
-  private void captureReplicaFiles(ExtendedBlock requested, java.util.List<java.nio.file.Path> paths) {
+  private void captureReplicaFiles(ExtendedBlock requested,
+      java.util.List<java.nio.file.Path> paths) {
     for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
       org.apache.hadoop.hdfs.server.datanode.ReplicaInfo replica =
           org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.fetchReplicaInfo(
@@ -1100,6 +1144,8 @@ public class TestDatacenterStorageMovement {
     }
   }
 
+  // Keep the ordered setup, fault injection, verification and teardown together.
+  @SuppressWarnings("checkstyle:MethodLength")
   private void assertSnapshotOwnedTransfer(boolean recreate) throws Exception {
     int fileBytes = 1024 * 1024;
     start(false, false, true, fileBytes);
@@ -1117,21 +1163,25 @@ public class TestDatacenterStorageMovement {
         .filter(node -> node.getNetworkLocation().equals("/rack1")).findFirst().orElseThrow();
     org.apache.hadoop.hdfs.server.datanode.DataNode targetDn = cluster.getDataNodes().get(3);
     org.apache.hadoop.hdfs.server.datanode.DataNode sourceDn = cluster.getDataNodes().stream()
-        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst().orElseThrow();
+        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst()
+        .orElseThrow();
     DatanodeInfo target = new DatanodeInfo.DatanodeInfoBuilder()
         .setNodeID(targetDn.getDatanodeId()).build();
     java.util.List<java.nio.file.Path> oldFiles = new java.util.ArrayList<>();
     captureReplicaFiles(original.getBlock(), oldFiles);
     CountDownLatch sent = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
-    java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+    java.util.concurrent.atomic.AtomicBoolean once =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector previous =
         org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.get();
-    java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    java.util.concurrent.ExecutorService worker =
+        java.util.concurrent.Executors.newSingleThreadExecutor();
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.set(
         new org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector() {
           @Override
-          public void afterGuardedCopyPacketSent(ExtendedBlock requested, long offset) throws IOException {
+          public void afterGuardedCopyPacketSent(ExtendedBlock requested,
+              long offset) throws IOException {
             if (requested.getBlockId() != original.getBlock().getBlockId() || offset < 65536
                 || !once.compareAndSet(true, false)) {
               return;
@@ -1152,9 +1202,11 @@ public class TestDatacenterStorageMovement {
       assertTrue(sent.await(10, TimeUnit.SECONDS));
       GenericTestUtils.waitFor(() -> {
         org.apache.hadoop.hdfs.server.datanode.ReplicaInfo partial =
-            org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.fetchReplicaInfo(
-                targetDn.getFSDataset(), original.getBlock().getBlockPoolId(), original.getBlock().getBlockId());
-        return partial != null && partial.getBytesOnDisk() > 0 && partial.getBytesOnDisk() < fileBytes;
+            FsDatasetTestUtil.fetchReplicaInfo(
+                targetDn.getFSDataset(), original.getBlock().getBlockPoolId(),
+                original.getBlock().getBlockId());
+        return partial != null && partial.getBytesOnDisk() > 0
+            && partial.getBytesOnDisk() < fileBytes;
       }, 10, 5000);
       assertFalse(pending.isDone());
       org.apache.hadoop.hdfs.server.namenode.ha.HATestUtil.waitForStandbyToCatchUp(
@@ -1195,7 +1247,8 @@ public class TestDatacenterStorageMovement {
           cluster.triggerHeartbeats();
           cluster.triggerBlockReports();
           LocatedBlock snapshot = block(last);
-          Set<String> ids = Arrays.stream(snapshot.getLocations()).map(DatanodeInfo::getDatanodeUuid)
+          Set<String> ids = Arrays.stream(snapshot.getLocations())
+              .map(DatanodeInfo::getDatanodeUuid)
               .collect(Collectors.toSet());
           return ids.size() == 3 && ids.contains(target.getDatanodeUuid())
               && !ids.contains(source.getDatanodeUuid());
@@ -1212,14 +1265,16 @@ public class TestDatacenterStorageMovement {
       DatanodeInfo snapshotSource = Arrays.stream(block(last).getLocations())
           .filter(node -> node.getNetworkLocation().matches("/rack[12]")).findFirst().orElseThrow();
       org.apache.hadoop.hdfs.server.datanode.DataNode remoteDn = cluster.getDataNodes().get(5);
-      DatanodeInfo remote = new DatanodeInfo.DatanodeInfoBuilder().setNodeID(remoteDn.getDatanodeId()).build();
+      DatanodeInfo remote = new DatanodeInfo.DatanodeInfoBuilder().setNodeID(remoteDn
+          .getDatanodeId()).build();
       replaceUnaware(false, block(last).getBlock(), snapshotSource, remote,
           org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR);
       assertFalse(remoteDn.getFSDataset().contains(original.getBlock()));
       fs.deleteSnapshot(root, "first");
       assertFalse(fs.exists(first));
       awaitProfiledReplicas(last);
-      assertNotNull(cluster.getNamesystem(1).getBlockManager().getStoredBlock(original.getBlock().getLocalBlock()));
+      assertNotNull(cluster.getNamesystem(1).getBlockManager().getStoredBlock(original.getBlock()
+          .getLocalBlock()));
       assertTrue(targetDn.getFSDataset().isValidBlock(original.getBlock()));
       assertArrayEquals(originalBytes, DFSTestUtil.readFileBuffer(fs, last));
       assertEquals(currentBlock, block().getBlock());
@@ -1232,17 +1287,20 @@ public class TestDatacenterStorageMovement {
               cluster.getNamesystem(1).getBlockManager());
           cluster.triggerHeartbeats();
           cluster.triggerDeletionReports();
-          return cluster.getDataNodes().stream().noneMatch(dn -> dn.getFSDataset().contains(original.getBlock()))
+          return cluster.getDataNodes().stream().noneMatch(dn ->
+              dn.getFSDataset().contains(original.getBlock()))
               && oldFiles.stream().noneMatch(java.nio.file.Files::exists);
         } catch (IOException failure) {
           throw new RuntimeException(failure);
         }
       }, 100, 30000);
-      assertNull(cluster.getNamesystem(1).getBlockManager().getStoredBlock(original.getBlock().getLocalBlock()));
+      assertNull(cluster.getNamesystem(1).getBlockManager().getStoredBlock(original.getBlock()
+          .getLocalBlock()));
       assertEquals(currentBlock, block().getBlock());
       assertEquals(currentLocations, uuids());
       assertTrue(sourceDn.getFSDataset().isValidBlock(currentBlock));
-      try (java.io.InputStream input = sourceDn.getFSDataset().getBlockInputStream(currentBlock, 0)) {
+      try (java.io.InputStream input = sourceDn.getFSDataset().getBlockInputStream(currentBlock,
+          0)) {
         assertArrayEquals(currentBytes, input.readAllBytes());
       }
       assertArrayEquals(currentBytes, DFSTestUtil.readFileBuffer(fs, file));
@@ -1264,9 +1322,11 @@ public class TestDatacenterStorageMovement {
       awaitProfiledReplicas(file);
       assertArrayEquals(currentBytes, DFSTestUtil.readFileBuffer(fs, file));
       System.out.println("SNAPSHOT_OWNED_FAILOVER recreate=" + recreate
-          + " oldBlock=" + original.getBlock().getBlockId() + " currentBlock=" + currentBlock.getBlockId()
+          + " oldBlock=" + original.getBlock().getBlockId() + " currentBlock="
+              + currentBlock.getBlockId()
           + " partialTarget=true snapshotBytes=true currentBytes=true crossDcDenied=true"
-          + " firstDeleteRetains=true lastDeleteDiskCleanup=true replicas=3 primaryReplicas=2 freshTransfer=true");
+          + " firstDeleteRetains=true lastDeleteDiskCleanup=true replicas=3 primaryReplicas=2 "
+          + "freshTransfer=true");
     } finally {
       release.countDown();
       org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.set(previous);
@@ -1292,7 +1352,8 @@ public class TestDatacenterStorageMovement {
       socket.setSoTimeout(45000);
       java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream());
       new org.apache.hadoop.hdfs.protocol.datatransfer.Sender(out).replaceBlock(requested,
-          StorageType.ARCHIVE, org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.DUMMY_TOKEN,
+          StorageType.ARCHIVE,
+          org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.DUMMY_TOKEN,
           source.getDatanodeUuid(), source, null);
       out.flush();
       java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream());
@@ -1357,7 +1418,10 @@ public class TestDatacenterStorageMovement {
     assertConcurrentGrantsAcrossFailover(sameTarget, false);
   }
 
-  private void assertConcurrentGrantsAcrossFailover(boolean sameTarget, boolean truncate) throws Exception {
+  // Keep the ordered setup, fault injection, verification and teardown together.
+  @SuppressWarnings("checkstyle:MethodLength")
+  private void assertConcurrentGrantsAcrossFailover(boolean sameTarget,
+      boolean truncate) throws Exception {
     // Same-target case retains two primary copies on distinct hosts in rack1;
     // both source -> target permissions must preserve native rack diversity.
     start(false, false, true, 1024, sameTarget
@@ -1381,10 +1445,12 @@ public class TestDatacenterStorageMovement {
     Set<String> before = uuids();
     CountDownLatch admitted = new CountDownLatch(2);
     CountDownLatch release = new CountDownLatch(1);
-    java.util.concurrent.atomic.AtomicInteger admissionCount = new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicInteger admissionCount =
+        new java.util.concurrent.atomic.AtomicInteger();
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector previous =
         org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.get();
-    java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+    java.util.concurrent.ExecutorService workers =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
     org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.set(
         new org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector() {
           @Override
@@ -1398,11 +1464,12 @@ public class TestDatacenterStorageMovement {
           }
         });
     try {
-      java.util.concurrent.Future<org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status> first =
+      Future<DataTransferProtos.Status> first =
           workers.submit(() -> replaceStatus(original.getBlock(), sources.get(0), firstTarget));
-      java.util.concurrent.Future<org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status> second =
+      Future<DataTransferProtos.Status> second =
           workers.submit(() -> replaceStatus(original.getBlock(), sources.get(1), secondTarget));
-      assertTrue(admitted.await(10, TimeUnit.SECONDS), "Both actual positive permissions must precede failover");
+      assertTrue(admitted.await(10, TimeUnit.SECONDS),
+          "Both actual positive permissions must precede failover");
       assertFalse(first.isDone());
       assertFalse(second.isDone());
       assertEquals(before, uuids());
@@ -1426,7 +1493,8 @@ public class TestDatacenterStorageMovement {
           }
         }, 50, 15000);
         assertEquals(original.getBlock().getBlockId(), block().getBlock().getBlockId());
-        assertNotEquals(original.getBlock().getGenerationStamp(), block().getBlock().getGenerationStamp());
+        assertNotEquals(original.getBlock().getGenerationStamp(),
+            block().getBlock().getGenerationStamp());
         assertEquals(before, uuids());
       }
       release.countDown();
@@ -1435,15 +1503,18 @@ public class TestDatacenterStorageMovement {
       org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status secondStatus =
           second.get(30, TimeUnit.SECONDS);
       if (truncate) {
-        assertEquals(org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR, firstStatus);
-        assertEquals(org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR, secondStatus);
+        assertEquals(org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR,
+            firstStatus);
+        assertEquals(org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR,
+            secondStatus);
         byte[] expected = Arrays.copyOf(DFSTestUtil.calculateFileContentsFromSeed(151, 1024), 512);
         cluster.triggerBlockReports();
         assertEquals(before, uuids());
         for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
           if (before.contains(dn.getDatanodeUuid())) {
             assertTrue(dn.getFSDataset().isValidBlock(block().getBlock()));
-            try (java.io.InputStream in = dn.getFSDataset().getBlockInputStream(block().getBlock(), 0)) {
+            try (java.io.InputStream in = dn.getFSDataset().getBlockInputStream(block().getBlock(),
+                0)) {
               assertArrayEquals(expected, in.readAllBytes());
             }
           }
@@ -1457,7 +1528,7 @@ public class TestDatacenterStorageMovement {
         GenericTestUtils.waitFor(() -> {
           try {
             cluster.triggerBlockReports();
-            org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil.computeInvalidationWork(
+            BlockManagerTestUtil.computeInvalidationWork(
                 cluster.getNamesystem(1).getBlockManager());
             cluster.triggerHeartbeats();
             cluster.triggerDeletionReports();
@@ -1480,27 +1551,29 @@ public class TestDatacenterStorageMovement {
         return;
       }
       long successes = java.util.stream.Stream.of(firstStatus, secondStatus)
-          .filter(status -> status == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS)
+          .filter(status -> status
+          == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS)
           .count();
       if (sameTarget) {
         assertTrue(successes <= 1);
         for (org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status status
             : Arrays.asList(firstStatus, secondStatus)) {
-          assertTrue(status == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS
+          assertTrue(status == DataTransferProtos.Status.SUCCESS
               || status == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR);
         }
       } else {
         assertEquals(2, successes);
       }
       if (sameTarget) {
-        assertTrue(firstStatus == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR
-            || secondStatus == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR);
+        assertTrue(firstStatus
+            == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR
+            || secondStatus == DataTransferProtos.Status.ERROR);
       }
       GenericTestUtils.waitFor(() -> {
         try {
           cluster.triggerHeartbeats();
           cluster.triggerBlockReports();
-          org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil.computeInvalidationWork(
+          BlockManagerTestUtil.computeInvalidationWork(
               cluster.getNamesystem(1).getBlockManager());
           cluster.triggerDeletionReports();
           Set<String> current = uuids();
@@ -1508,19 +1581,23 @@ public class TestDatacenterStorageMovement {
             return false;
           }
           boolean targetAccepted = current.contains(firstTarget.getDatanodeUuid());
-          if (!sameTarget && (!targetAccepted || !current.contains(secondTarget.getDatanodeUuid()))) {
+          if (!sameTarget && (!targetAccepted
+              || !current.contains(secondTarget.getDatanodeUuid()))) {
             return false;
           }
           if (sameTarget && successes > 0 && !targetAccepted) {
             return false;
           }
-          if (targetAccepted != cluster.getDataNodes().get(3).getFSDataset().isValidBlock(original.getBlock())) {
+          if (targetAccepted
+              != cluster.getDataNodes().get(3).getFSDataset().isValidBlock(original.getBlock())) {
             return false;
           }
           long expectedSources = sameTarget ? (targetAccepted ? 1 : 2) : 0;
-          long oldPrimary = sources.stream().filter(source -> current.contains(source.getDatanodeUuid())).count();
+          long oldPrimary = sources.stream().filter(source ->
+              current.contains(source.getDatanodeUuid())).count();
           long physical = cluster.getDataNodes().stream()
-              .filter(dn -> sources.stream().anyMatch(source -> source.getDatanodeUuid().equals(dn.getDatanodeUuid())))
+              .filter(dn -> sources.stream().anyMatch(source ->
+              source.getDatanodeUuid().equals(dn.getDatanodeUuid())))
               .filter(dn -> dn.getFSDataset().isValidBlock(original.getBlock())).count();
           return oldPrimary == expectedSources && physical == expectedSources;
         } catch (IOException failure) {
@@ -1546,7 +1623,7 @@ public class TestDatacenterStorageMovement {
         GenericTestUtils.waitFor(() -> {
           try {
             cluster.triggerBlockReports();
-            org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil.computeInvalidationWork(
+            BlockManagerTestUtil.computeInvalidationWork(
                 cluster.getNamesystem(1).getBlockManager());
             cluster.triggerHeartbeats();
             return uuids().size() == 3 && uuids().contains(firstTarget.getDatanodeUuid())
@@ -1564,7 +1641,8 @@ public class TestDatacenterStorageMovement {
       }
       if (sameTarget) {
         DatanodeInfo remaining = Arrays.stream(block().getLocations())
-            .filter(node -> sources.stream().anyMatch(source -> source.getDatanodeUuid().equals(node.getDatanodeUuid())))
+            .filter(node -> sources.stream().anyMatch(source ->
+            source.getDatanodeUuid().equals(node.getDatanodeUuid())))
             .findFirst().orElseThrow();
         DatanodeInfo vacant = new DatanodeInfo.DatanodeInfoBuilder()
             .setNodeID(cluster.getDataNodes().get(4).getDatanodeId()).build();
@@ -1574,7 +1652,7 @@ public class TestDatacenterStorageMovement {
           try {
             cluster.triggerHeartbeats();
             cluster.triggerBlockReports();
-            org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil.computeInvalidationWork(
+            BlockManagerTestUtil.computeInvalidationWork(
                 cluster.getNamesystem(1).getBlockManager());
             return uuids().size() == 3 && uuids().contains(vacant.getDatanodeUuid())
                 && !uuids().contains(remaining.getDatanodeUuid());
@@ -1588,7 +1666,8 @@ public class TestDatacenterStorageMovement {
       assertEquals(original.getBlock(), block().getBlock());
       System.out.println("CONCURRENT_GRANTS_FAILOVER sameTarget=" + sameTarget
           + " first=" + firstStatus + " second=" + secondStatus + " successes=" + successes
-          + " positivePermissions=2 reconstructionDisabled=true retainedOldSources=" + retainedOldSources
+          + " positivePermissions=2 reconstructionDisabled=true retainedOldSources="
+              + retainedOldSources
           + " targetInitiallyAccepted=" + targetInitiallyAccepted
           + " collisionRetry=" + !targetInitiallyAccepted
           + " safeSourceDeletion=true targetBytes=true replicas=3 primaryReplicas=2"
@@ -1613,7 +1692,8 @@ public class TestDatacenterStorageMovement {
         .setNodeID(cluster.getDataNodes().get(3).getDatanodeId()).build();
     org.apache.hadoop.hdfs.server.datanode.DataNode targetDn = cluster.getDataNodes().get(3);
     org.apache.hadoop.hdfs.server.datanode.DataNode sourceDn = cluster.getDataNodes().stream()
-        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst().orElseThrow();
+        .filter(node -> node.getDatanodeUuid().equals(source.getDatanodeUuid())).findFirst()
+        .orElseThrow();
     Set<String> before = uuids();
     fs.close();
     fs = null;
@@ -1626,10 +1706,13 @@ public class TestDatacenterStorageMovement {
       assertTrue(elapsed < 4000, "Unavailable NN guard wait took " + elapsed + " ms");
       assertFalse(targetDn.getFSDataset().contains(original.getBlock()));
       assertTrue(sourceDn.getFSDataset().isValidBlock(original.getBlock()));
-      try (java.io.InputStream input = sourceDn.getFSDataset().getBlockInputStream(original.getBlock(), 0)) {
-        assertArrayEquals(DFSTestUtil.calculateFileContentsFromSeed(151, 1024), input.readAllBytes());
+      try (java.io.InputStream input =
+          sourceDn.getFSDataset().getBlockInputStream(original.getBlock(), 0)) {
+        assertArrayEquals(DFSTestUtil.calculateFileContentsFromSeed(151, 1024),
+            input.readAllBytes());
       }
-      System.out.println("GUARD_UNAVAILABLE_NN_REJECTED attempt=" + attempt + " elapsedMs=" + elapsed);
+      System.out.println("GUARD_UNAVAILABLE_NN_REJECTED attempt=" + attempt + " elapsedMs="
+          + elapsed);
     }
     cluster.restartNameNode(0);
     cluster.waitActive();
@@ -1638,15 +1721,17 @@ public class TestDatacenterStorageMovement {
     fs = cluster.getFileSystem(0);
     assertEquals(before, uuids());
     assertBytesAndGeography();
-    GenericTestUtils.waitFor(() -> org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getActiveWorkers() == 0,
+    GenericTestUtils.waitFor(() ->
+        org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getActiveWorkers() == 0,
         10, 15000);
-    assertEquals(0, org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getPendingCancellationRegistrations());
+    assertEquals(0, RpcCallDeadline.getMetrics().getPendingCancellationRegistrations());
     replaceUnaware(false, original.getBlock(), source, target,
         org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS);
     awaitReplaced(source, target);
   }
 
-  private java.util.List<MiniDFSCluster.DataNodeProperties> stopPrimaryArchiveTargets() throws Exception {
+  private java.util.List<MiniDFSCluster.DataNodeProperties> stopPrimaryArchiveTargets()
+      throws Exception {
     java.util.List<MiniDFSCluster.DataNodeProperties> stopped = new java.util.ArrayList<>();
     for (int i = 4; i >= 3; i--) {
       String uuid = cluster.getDataNodes().get(i).getDatanodeUuid();
@@ -1758,7 +1843,8 @@ public class TestDatacenterStorageMovement {
         .getLocatedBlocks().get(1).getBlock().getBlockId();
     fs.setStoragePolicy(file, "COLD");
     ExternalSPSContext context = startSps(true);
-    java.util.concurrent.atomic.AtomicBoolean inject = new java.util.concurrent.atomic.AtomicBoolean(true);
+    java.util.concurrent.atomic.AtomicBoolean inject =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
     doAnswer(call -> {
       LocatedBlock requested = call.getArgument(0);
       if (requested.getBlock().getBlockId() == secondBlock && inject.getAndSet(false)) {
@@ -1784,7 +1870,8 @@ public class TestDatacenterStorageMovement {
       assertEquals(2, Arrays.stream(b.getLocations())
           .filter(dn -> dn.getNetworkLocation().matches("/rack[12]")).count());
     }
-    assertArrayEquals(DFSTestUtil.calculateFileContentsFromSeed(151, 2048), DFSTestUtil.readFileBuffer(fs, file));
+    assertArrayEquals(DFSTestUtil.calculateFileContentsFromSeed(151, 2048),
+        DFSTestUtil.readFileBuffer(fs, file));
     awaitSpsHintRemoved();
   }
 
@@ -1803,7 +1890,8 @@ public class TestDatacenterStorageMovement {
       GenericTestUtils.waitFor(() -> capture.getOutput()
           .contains("exhausted retries without storage progress"), 100, 20000);
       awaitSpsHintRemoved();
-      assertTrue(Arrays.stream(block().getStorageTypes()).allMatch(type -> type == StorageType.DISK));
+      assertTrue(Arrays.stream(block().getStorageTypes()).allMatch(type ->
+          type == StorageType.DISK));
       assertBytesAndGeography();
     } finally {
       capture.stopCapturing();
@@ -1814,7 +1902,8 @@ public class TestDatacenterStorageMovement {
   public void testLookupChecksBlockIdentitySourceAndPermissions() throws Exception {
     start(true, false);
     LocatedBlock b = block();
-    NamenodeProtocol proxy = NameNodeProxies.createProxy(conf, fs.getUri(), NamenodeProtocol.class).getProxy();
+    NamenodeProtocol proxy = NameNodeProxies.createProxy(conf, fs.getUri(),
+        NamenodeProtocol.class).getProxy();
     DatanodeInfo source = b.getLocations()[0];
     assertNotNull(proxy.getBlockMovementInfo(b.getBlock(), source).getMovementConstraint());
     ExtendedBlock wrong = new ExtendedBlock(b.getBlock());
@@ -1823,13 +1912,15 @@ public class TestDatacenterStorageMovement {
     ExtendedBlock pool = new ExtendedBlock("wrong-pool", b.getBlock().getLocalBlock());
     assertThrows(IOException.class, () -> proxy.getBlockMovementInfo(pool, source));
     DatanodeInfo absent = Arrays.stream(fs.getDataNodeStats()).filter(dn ->
-        Arrays.stream(b.getLocations()).noneMatch(loc -> loc.getDatanodeUuid().equals(dn.getDatanodeUuid())))
+        Arrays.stream(b.getLocations()).noneMatch(loc ->
+        loc.getDatanodeUuid().equals(dn.getDatanodeUuid())))
         .findFirst().orElseThrow();
     assertThrows(IOException.class, () -> proxy.getBlockMovementInfo(b.getBlock(), absent));
     UserGroupInformation user = UserGroupInformation.createUserForTesting("movement-unprivileged",
         new String[]{"users"});
     user.doAs((java.security.PrivilegedExceptionAction<Void>) () -> {
-      NamenodeProtocol denied = NameNodeProxies.createProxy(conf, fs.getUri(), NamenodeProtocol.class).getProxy();
+      NamenodeProtocol denied = NameNodeProxies.createProxy(conf, fs.getUri(),
+          NamenodeProtocol.class).getProxy();
       IOException failure = assertThrows(IOException.class,
           () -> denied.getBlockMovementInfo(b.getBlock(), source));
       if (failure instanceof org.apache.hadoop.ipc.RemoteException) {

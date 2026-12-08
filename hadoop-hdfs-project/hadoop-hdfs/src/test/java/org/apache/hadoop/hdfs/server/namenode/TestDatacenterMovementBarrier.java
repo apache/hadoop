@@ -64,14 +64,16 @@ public class TestDatacenterMovementBarrier {
           () -> fs.create(new Path("/keep"), true, 4096, (short) 3, 1048576).close());
       assertTrue(failure.getMessage().contains("movement guard"), failure.toString());
       assertEquals(original, fs.getClient().getFileInfo("/keep").getFileId());
-      assertThrows(IOException.class, () -> fs.create(new Path("/absent/child"), true, 4096, (short) 3, 1048576).close());
+      assertThrows(IOException.class, () -> fs.create(new Path("/absent/child"), true, 4096,
+          (short) 3, 1048576).close());
       assertFalse(fs.exists(new Path("/absent")));
       assertFalse(cluster.getNamesystem().getBlockManager().isDatacenterMovementGuardActive());
     }
   }
 
   @Test
-  public void testSealSurvivesCheckpointAndDisabledRecordingRejectsOldRegistration() throws Exception {
+  public void testSealSurvivesCheckpointAndDisabledRecordingRejectsOldRegistration()
+      throws Exception {
     Configuration conf = configuration(true);
     conf.setBoolean(BlockPlacementPolicyDatacenter.RECORD_FILE_PROFILE_KEY, true);
     try (MiniDFSCluster cluster = new MiniDFSCluster.Builder(conf).numDataNodes(1).build()) {
@@ -155,9 +157,11 @@ public class TestDatacenterMovementBarrier {
       // Construct an invalid prototype image deliberately, bypassing the protected API.
       ns.writeLock(org.apache.hadoop.hdfs.util.RwLockMode.FS);
       ns.getFSDirectory().writeLock();
-      try { XAttrStorage.updateINodeXAttrs(ns.getFSDirectory().rootDir, java.util.Collections.emptyList(),
-          org.apache.hadoop.hdfs.server.namenode.snapshot.Snapshot.CURRENT_STATE_ID); }
-      finally {
+      try {
+        XAttrStorage.updateINodeXAttrs(ns.getFSDirectory().rootDir,
+            java.util.Collections.emptyList(),
+            org.apache.hadoop.hdfs.server.namenode.snapshot.Snapshot.CURRENT_STATE_ID);
+      } finally {
         ns.getFSDirectory().writeUnlock();
         ns.writeUnlock(org.apache.hadoop.hdfs.util.RwLockMode.FS, "testPrototypeRootMutation");
       }
@@ -170,7 +174,8 @@ public class TestDatacenterMovementBarrier {
               org.slf4j.LoggerFactory.getLogger(FSImage.class));
       try {
         assertThrows(Exception.class, () -> cluster.restartNameNode(0));
-        assertTrue(capture.getOutput().contains("Unsealed datacenter prototype"), capture.getOutput());
+        assertTrue(capture.getOutput().contains("Unsealed datacenter prototype"),
+            capture.getOutput());
       } finally {
         capture.stopCapturing();
       }

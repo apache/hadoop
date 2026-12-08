@@ -17,6 +17,11 @@
  */
 package org.apache.hadoop.hdfs.server.namenode;
 
+import java.io.DataOutputStream;
+import org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryCommand;
+import org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos;
+import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog;
+import org.apache.hadoop.thirdparty.protobuf.ByteString;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.util.Collections;
@@ -461,7 +466,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         assertThrows(IOException.class, () -> ns.startDatacenterAsyncFile(existing.toString(),
             permissions, fs.getClient().getClientName(), "127.0.0.1", flags, true, (short) 3,
             4096, org.apache.hadoop.crypto.CryptoProtocolVersion.supported(), null, null, false));
-        assertArrayEquals(original, org.apache.hadoop.hdfs.DFSTestUtil.readFileBuffer(fs, existing));
+        assertArrayEquals(original, org.apache.hadoop.hdfs.DFSTestUtil.readFileBuffer(fs,
+            existing));
         assertFalse(ns.getDatacenterAsyncNamespace().hasImageSection());
         if (!enabled) {
           continue;
@@ -472,7 +478,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         assertThrows(IOException.class, () -> ns.startDatacenterAsyncFile(existing.toString(),
             permissions, fs.getClient().getClientName(), "127.0.0.1", unsupported, true, (short) 3,
             4096, org.apache.hadoop.crypto.CryptoProtocolVersion.supported(), null, null, false));
-        assertArrayEquals(original, org.apache.hadoop.hdfs.DFSTestUtil.readFileBuffer(fs, existing));
+        assertArrayEquals(original, org.apache.hadoop.hdfs.DFSTestUtil.readFileBuffer(fs,
+            existing));
         var status = ns.startDatacenterAsyncFile("/born-async", permissions,
             fs.getClient().getClientName(), "127.0.0.1", flags, true, (short) 3, 4096,
             org.apache.hadoop.crypto.CryptoProtocolVersion.supported(), null, null, false);
@@ -510,6 +517,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
     }
   }
 
+  // Keep the ordered setup, fault injection, verification and teardown together.
+  @SuppressWarnings("checkstyle:MethodLength")
   @Test
   public void testFreshNativeAsyncPipelineWaitsEveryLocalWriteAndFencesBlockedReceiver()
       throws Exception {
@@ -531,7 +540,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         completeBytes[i] = (byte) (19 * i + 7);
       }
       byte[] bytes = java.util.Arrays.copyOf(completeBytes, 513);
-      org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation completedSource = null;
+      DatacenterAsyncBacklog.Reservation completedSource = null;
       ExtendedBlock completedVersion = null;
       var completedReceipts = new java.util.ArrayList<byte[]>();
       for (boolean fence : new boolean[]{false, true}) {
@@ -563,14 +572,15 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           assertThrows(org.apache.hadoop.hdfs.protocol.DSQuotaExceededException.class,
               () -> ns.allocateDatacenterAsyncBlock("/quota-primary/reject", limited.getFileId(),
                   fs.getClient().getClientName(), checksum));
-          assertEquals(0, ns.getFSDirectory().getInode(limited.getFileId()).asFile().getBlocks().length);
+          assertEquals(0, ns.getFSDirectory().getInode(limited.getFileId()).asFile()
+              .getBlocks().length);
           assertTrue(ns.getDatacenterAsyncNamespace().allocations().isEmpty(),
               "Failed full-RF quota admission must not create an async obligation");
         }
         var allocated = ns.allocateDatacenterAsyncBlock(path.toString(), file,
             fs.getClient().getClientName(), checksum);
-        var located = allocated.located;
-        var reservation = allocated.reserved;
+        var located = allocated.located();
+        var reservation = allocated.reserved();
         var intent = reservation.getPipelineIntent();
         var members = intent.getMembers();
         var capacity = intent.getCapacity();
@@ -588,10 +598,11 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         long beforeRetry = ns.getEditLog().getLastWrittenTxId();
         var retried = ns.allocateDatacenterAsyncBlock(path.toString(), file,
             fs.getClient().getClientName(), checksum);
-        assertArrayEquals(intent.toBytes(), retried.reserved.getPipelineIntent().toBytes());
+        assertArrayEquals(intent.toBytes(),
+            retried.reserved().getPipelineIntent().toBytes());
         assertEquals(beforeRetry, ns.getEditLog().getLastWrittenTxId());
-        retried.located.getBlock().setNumBytes(7);
-        retried.located.getBlock().setGenerationStamp(Long.MAX_VALUE);
+        retried.located().getBlock().setNumBytes(7);
+        retried.located().getBlock().setGenerationStamp(Long.MAX_VALUE);
         assertEquals(0, ns.getBlockManager().getStoredBlock(located.getBlock().getLocalBlock())
             .getNumBytes(), "Reply block must not alias the namespace BlockInfo");
         assertEquals(intent.getCapacity().getGenerationStamp(), ns.getBlockManager()
@@ -602,8 +613,10 @@ public class TestDatacenterAsyncAuthorityBootstrap {
                   org.apache.hadoop.fs.CreateFlag.CREATE), true, (short) 3, 4096,
               org.apache.hadoop.crypto.CryptoProtocolVersion.supported(), null, null, false);
           assertThrows(IOException.class, () -> ns.allocateDatacenterAsyncBlock(
-              "/backpressure-refused", denied.getFileId(), fs.getClient().getClientName(), checksum));
-          assertEquals(0, ns.getFSDirectory().getInode(denied.getFileId()).asFile().getBlocks().length);
+              "/backpressure-refused", denied.getFileId(), fs.getClient().getClientName(),
+              checksum));
+          assertEquals(0, ns.getFSDirectory().getInode(denied.getFileId()).asFile()
+              .getBlocks().length);
           assertEquals(2, ns.getDatacenterAsyncNamespace().allocations().size());
         }
         long beforeLegacy = ns.getEditLog().getLastWrittenTxId();
@@ -617,7 +630,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           ns.readUnlock(RwLockMode.GLOBAL, "qualificationLegacyTokenRefusal");
         }
         assertEquals(beforeLegacy, ns.getEditLog().getLastWrittenTxId());
-        byte[] grant = allocated.grant;
+        byte[] grant = allocated.grant();
         var token = located.getBlockToken();
         var request = DatacenterAsyncAuthorityTestPeer.packetRequest(intent, token, grant,
             fs.getClient().getClientName(), localTargets);
@@ -626,7 +639,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
         var threads = java.util.concurrent.Executors.newSingleThreadExecutor();
-        try (var fault = DatacenterAsyncAuthorityTestPeer.packetWriteHook((uuid, offset, length) -> {
+        try (var fault = DatacenterAsyncAuthorityTestPeer.packetWriteHook((uuid, offset,
+            length) -> {
           if (uuid.equals(request.getReceiverUuid())) {
             entered.countDown();
             boolean done = false;
@@ -649,13 +663,14 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           var input = new java.io.DataInputStream(socket.getInputStream());
           new org.apache.hadoop.hdfs.protocol.datatransfer.Sender(output)
               .writeDatacenterAsyncBlock(request);
-          var connection = org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.BlockOpResponseProto
+          var connection = DataTransferProtos.BlockOpResponseProto
               .parseFrom(org.apache.hadoop.hdfs.protocolPB.PBHelperClient.vintPrefixed(input));
           assertEquals(org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS,
               connection.getStatus());
           byte[] crc = new byte[8];
           intent.getChecksum().calculateChunkedSums(bytes, 0, bytes.length, crc, 0);
-          new org.apache.hadoop.hdfs.protocol.datatransfer.PacketHeader(4 + crc.length + bytes.length,
+          new org.apache.hadoop.hdfs.protocol.datatransfer.PacketHeader(4 + crc.length
+              + bytes.length,
               0, 0, false, bytes.length, false).write(output);
           output.write(crc);
           output.write(bytes);
@@ -720,11 +735,14 @@ public class TestDatacenterAsyncAuthorityBootstrap {
                 DatacenterAsyncProof.Purpose.BOUND_SOURCE_INSPECTION_GRANT);
             readonly.requirePipelineIntent(sealedSource.getPipelineIntent());
             assertThrows(IOException.class, () -> readonly.requirePacketWriter(
-                sealedSource.getPipelineIntent(), sealedSource.getPipelineIntent().getMembers().get(0)
+                sealedSource.getPipelineIntent(),
+                sealedSource.getPipelineIntent().getMembers().get(0)
                     .getDatanodeUuid(), sealedSource.getPipelineIntent().getMembers().get(0)
-                    .getStorageId(), sealedSource.getPipelineIntent().getMembers().get(0).getBootId()));
+                    .getStorageId(),
+                    sealedSource.getPipelineIntent().getMembers().get(0).getBootId()));
             assertThrows(IOException.class, () -> recovered.commitPrefix(sealedSource,
-                java.util.UUID.randomUUID().toString(), completeBytes.length, true, completedReceipts),
+                java.util.UUID.randomUUID().toString(), completeBytes.length, true,
+                completedReceipts),
                 "Previous epoch physical receipts cannot confirm a new authority boundary");
             var currentReceipts = new java.util.ArrayList<byte[]>();
             for (var member : sealedSource.getPipelineIntent().getMembers()) {
@@ -742,7 +760,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
                   observation.getClaims().getContentDigest());
             }
             var afterFailover = recovered.commitPrefix(sealedSource,
-                java.util.UUID.randomUUID().toString(), completeBytes.length, true, currentReceipts);
+                java.util.UUID.randomUUID().toString(), completeBytes.length, true,
+                currentReceipts);
             assertEquals(first.managedEpoch(), afterFailover.toProto().getAuthorityEpoch());
             assertEquals(1025, afterFailover.toProto().getDurableLength());
           } else {
@@ -798,7 +817,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
                 invalidTransport, visibleGrant, firstMember.getStorageId(), false, firstBoundary));
             byte[] invalidGrant = visibleGrant.clone();
             invalidGrant[invalidGrant.length - 1] ^= 1;
-            assertThrows(IOException.class, () -> checkpointOverWire(firstNode, prefix, checkpointTransport,
+            assertThrows(IOException.class, () -> checkpointOverWire(firstNode, prefix,
+                checkpointTransport,
                 invalidGrant, firstMember.getStorageId(), false, firstBoundary));
             assertEquals(beforeRejectedCheckpoint, firstOwner.localState(capacity).getRevision());
             assertEquals(0, firstOwner.localState(capacity).getVisiblePrefix());
@@ -806,7 +826,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
               var owner = peers.get(member.getDatanodeUuid());
               var node = java.util.Arrays.stream(localTargets).filter(candidate ->
                   candidate.getDatanodeUuid().equals(member.getDatanodeUuid())).findFirst().get();
-              visibleReceipts.add(checkpointOverWire(node, prefix, checkpointTransport, visibleGrant,
+              visibleReceipts.add(checkpointOverWire(node, prefix, checkpointTransport,
+                  visibleGrant,
                   member.getStorageId(), false, firstBoundary));
               var local = owner.localState(capacity);
               assertFalse(local.isFinalized());
@@ -829,7 +850,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
                     visibleReceipts, () -> {
                       if (admissionChecks.incrementAndGet() == 2) {
                         assertTrue(ns.hasWriteLock(RwLockMode.GLOBAL));
-                        throw new LeaseExpiredException("Qualification:lease revoked after prepare");
+                        throw new LeaseExpiredException(
+                            "Qualification:lease revoked after prepare");
                       }
                       assertTrue(ns.hasReadLock(RwLockMode.GLOBAL));
                       assertFalse(ns.hasWriteLock(RwLockMode.GLOBAL));
@@ -866,15 +888,18 @@ public class TestDatacenterAsyncAuthorityBootstrap {
               var owner = peers.get(member.getDatanodeUuid());
               var node = java.util.Arrays.stream(localTargets).filter(candidate ->
                   candidate.getDatanodeUuid().equals(member.getDatanodeUuid())).findFirst().get();
-              durableReceipts.add(checkpointOverWire(node, prefix, syncAuthority.getTransport(), syncGrant,
+              durableReceipts.add(checkpointOverWire(node, prefix, syncAuthority.getTransport(),
+                  syncGrant,
                   member.getStorageId(), true, durableBoundary));
               assertFalse(owner.localState(capacity).isFinalized());
               assertEquals(1025, owner.localState(capacity).getDurablePrefix());
             }
             fs.getClient().getNamenode().commitDatacenterAsyncPrefix(path.toString(), file, holder,
                 prefix, durableBoundary, true, durableReceipts);
-            assertEquals(1025, namespaceState.prefixState(file, prefix).toProto().getDurableLength());
-            new org.apache.hadoop.hdfs.protocol.datatransfer.PacketHeader(4, completeBytes.length, 2,
+            assertEquals(1025, namespaceState.prefixState(file,
+                prefix).toProto().getDurableLength());
+            new org.apache.hadoop.hdfs.protocol.datatransfer.PacketHeader(4, completeBytes.length,
+                2,
                 true, 0, true).write(output);
             output.flush();
             var complete = new org.apache.hadoop.hdfs.protocol.datatransfer.PipelineAck();
@@ -886,7 +911,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
             completedVersion.setNumBytes(completeBytes.length);
             for (var member : intent.getMembers()) {
               var owner = peers.get(member.getDatanodeUuid());
-              assertArrayEquals(completeBytes, java.nio.file.Files.readAllBytes(owner.localBlockFile(capacity)));
+              assertArrayEquals(completeBytes,
+                  java.nio.file.Files.readAllBytes(owner.localBlockFile(capacity)));
               var state = owner.localState(capacity);
               assertTrue(state.isFinalized());
               assertEquals(1025, state.getVisiblePrefix());
@@ -906,7 +932,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
                 java.util.UUID.randomUUID().toString(), completeBytes.length, true,
                 java.util.Arrays.asList(corrupt, completedReceipts.get(1))));
             assertThrows(IOException.class, () -> namespaceState.commitPrefix(reservation,
-                java.util.UUID.randomUUID().toString(), completeBytes.length - 1, true, completedReceipts));
+                java.util.UUID.randomUUID().toString(), completeBytes.length - 1, true,
+                completedReceipts));
             assertEquals(beforeBarrier, ns.getEditLog().getLastWrittenTxId());
             String boundary = java.util.UUID.randomUUID().toString();
             var committed = namespaceState.commitPrefix(reservation, boundary, completeBytes.length,
@@ -953,11 +980,11 @@ public class TestDatacenterAsyncAuthorityBootstrap {
       var checksum = org.apache.hadoop.util.DataChecksum.newDataChecksum(
           org.apache.hadoop.util.DataChecksum.Type.CRC32C, 512);
       var allocation = ns.allocateDatacenterAsyncBlock(path, file, holder, checksum);
-      var intent = allocation.reserved.getPipelineIntent();
-      var targets = java.util.Arrays.copyOf(allocation.located.getLocations(), 2,
+      var intent = allocation.reserved().getPipelineIntent();
+      var targets = java.util.Arrays.copyOf(allocation.located().getLocations(), 2,
           org.apache.hadoop.hdfs.protocol.DatanodeInfo[].class);
       var request = DatacenterAsyncAuthorityTestPeer.packetRequest(intent,
-          allocation.located.getBlockToken(), allocation.grant, holder, targets);
+          allocation.located().getBlockToken(), allocation.grant(), holder, targets);
       byte[] data = new byte[1025];
       for (int i = 0; i < data.length; i++) {
         data[i] = (byte) (23 * i + 11);
@@ -1074,7 +1101,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
       cluster.transitionToActive(0);
       var loaded = cluster.getNamesystem(0).getDatacenterAsyncNamespace().records().get(0);
       assertEquals(513, loaded.getDurablePrefix());
-      assertArrayEquals(allocation.reserved.toBytes(), loaded.getReservation().toBytes());
+      assertArrayEquals(allocation.reserved().toBytes(), loaded.getReservation().toBytes());
       assertFalse(loaded.isLocalBarrierSynced());
       assertFalse(cluster.getNamesystem(0).getFSDirectory().getInode(file).asFile()
           .isUnderConstruction());
@@ -1241,7 +1268,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           (short) 3, 4096, checksum)) {
         empty.hflush();
         empty.hsync();
-        assertEquals(0, cluster.getNamesystem(0).getDatacenterAsyncNamespace().allocations().size());
+        assertEquals(0, cluster.getNamesystem(0).getDatacenterAsyncNamespace().allocations()
+            .size());
       }
       var ns = cluster.getNamesystem(0);
       var emptyFile = ns.getFSDirectory().getINode("/async-empty-rpc").asFile();
@@ -1537,10 +1565,12 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           uuid, storage, attempt.getTargetIntent().getMembers().get(0).getBootId()));
       byte[] writer = keys.generateDatacenterAsyncProof(DatacenterAsyncProof.writeAttemptGrant(
           attempt.getTargetIntent(), false), Time.now() + 30000);
-      assertThrows(IOException.class, () -> remote.openDeliveryStage(attempt.getTargetIntent(), writer));
+      assertThrows(IOException.class, () -> remote.openDeliveryStage(attempt.getTargetIntent(),
+          writer));
       byte[] corrupt = grant.clone();
       corrupt[corrupt.length - 1] ^= 1;
-      assertThrows(IOException.class, () -> remote.openDeliveryStage(attempt.getTargetIntent(), corrupt));
+      assertThrows(IOException.class, () -> remote.openDeliveryStage(attempt.getTargetIntent(),
+          corrupt));
       byte[] wrong = data.clone();
       wrong[17] ^= 1;
       java.nio.file.Path failed;
@@ -1563,7 +1593,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
       assertArrayEquals(data, java.nio.file.Files.readAllBytes(failed.resolve("data")));
       assertTrue(java.nio.file.Files.exists(failed.resolve("verified")));
       assertThrows(IOException.class, () -> remote.localBlockFile(block));
-      assertThrows(IOException.class, () -> remote.openDeliveryStage(attempt.getTargetIntent(), grant));
+      assertThrows(IOException.class, () -> remote.openDeliveryStage(attempt.getTargetIntent(),
+          grant));
       assertArrayEquals(data, java.nio.file.Files.readAllBytes(failed.resolve("data")));
       assertEquals(0, FsImageProto.DatacenterAsyncBlockRecordProto.parseFrom(state.records().get(0)
           .toBytes()).getDeliveredCount());
@@ -2748,7 +2779,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
       var formerlyGrowing = ns.getFSDirectory().getINode("/delivery-growing-control").asFile();
       var promoted = state.prepareDelivery(formerlyGrowing.getId(),
           ns.getExtendedBlock(formerlyGrowing.getLastBlock()), uuid, storage);
-      assertTrue(promoted.isSealedSource()); // Explicit journaled replacement of old prefix attempt.
+      assertTrue(promoted.isSealedSource());
+          // Explicit journaled replacement of old prefix attempt.
       String path = "/delivery-published-seal";
       byte[] data = new byte[513];
       for (int i = 0; i < data.length; i++) {
@@ -2774,7 +2806,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
       byte[] badSource = command.getSourceGrant();
       badSource[badSource.length - 1] ^= 1;
       var forged = encoded.toBuilder().setSourceGrant(
-          org.apache.hadoop.thirdparty.protobuf.ByteString.copyFrom(badSource)).build().toByteArray();
+          ByteString.copyFrom(badSource)).build().toByteArray();
       var source = ns.getBlockManager().getDatanodeManager().getDatanode(
           attempt.getReservation().getPipelineIntent().getMembers().get(0).getDatanodeUuid());
       try (var rpc = new org.apache.hadoop.hdfs.protocolPB.ClientDatanodeProtocolTranslatorPB(
@@ -2851,7 +2883,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         attempt.getTargetIntent(), deadline);
     var request = org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryRequest
         .create(attempt.getTargetIntent(), token, copy);
-    var command = org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryCommand.create(
+    var command = DatacenterAsyncDeliveryCommand.create(
         source, read, target, request, deadline);
     var member = source.getMembers().get(0);
     return command.withDispatchGrant(keys.generateDatacenterAsyncProof(
@@ -6545,7 +6577,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         assertAsyncPlacement(ns, healthBlock, true);
         var allocated = ns.allocateDatacenterAsyncBlock(pending, stat.getFileId(), holder,
             checksum);
-        assertEquals(stat.getFileId(), allocated.reserved.getFileId());
+        assertEquals(stat.getFileId(), allocated.reserved().getFileId());
         assertEquals(1, state.allocations().size());
         assertEquals(3, state.records().size());
         assertWriteBacklogSample(ns, 2, 0, 0);
@@ -13808,7 +13840,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
       for (var nativeBlock : inode.getBlocks()) {
         var block = cluster.getNamesystem(0).getExtendedBlock(nativeBlock);
         byte[] actual = java.nio.file.Files.readAllBytes(remote.localBlockFile(block));
-        assertArrayEquals(java.util.Arrays.copyOfRange(data, offset, offset + actual.length), actual);
+        assertArrayEquals(java.util.Arrays.copyOfRange(data, offset, offset + actual.length),
+            actual);
         assertEquals(actual.length, remote.localState(block).getDurablePrefix());
         offset += actual.length;
       }
@@ -13847,7 +13880,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
   private int deliveredCount(DatacenterAsyncNamespace state, long file) throws IOException {
     var record = state.records().stream().filter(r -> r.getIdentity().getFileId() == file)
         .findFirst().get();
-    return FsImageProto.DatacenterAsyncBlockRecordProto.parseFrom(record.toBytes()).getDeliveredCount();
+    return FsImageProto.DatacenterAsyncBlockRecordProto.parseFrom(record.toBytes())
+        .getDeliveredCount();
   }
 
   private void verifyPublishedDeliveryPersistence(long file, String path, byte[] data,
@@ -13922,7 +13956,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           .createSocketAddr(target.getXferAddr()), 5000);
       socket.setSoTimeout(10000);
       new org.apache.hadoop.hdfs.protocol.datatransfer.Sender(
-          new java.io.DataOutputStream(socket.getOutputStream())).stageDatacenterAsyncDelivery(request);
+          new DataOutputStream(socket.getOutputStream())).stageDatacenterAsyncDelivery(request);
       return socket;
     } catch (IOException failure) {
       socket.close();
@@ -13942,7 +13976,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
     byte[] password = token.getPassword().clone();
     password[0] ^= 1;
     var forged = new org.apache.hadoop.security.token.Token<
-        org.apache.hadoop.hdfs.security.token.block.BlockTokenIdentifier>(token.getIdentifier(), password,
+        org.apache.hadoop.hdfs.security.token.block.BlockTokenIdentifier>(token.getIdentifier(),
+            password,
         token.getKind(), token.getService());
     var bad = org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryRequest.create(
         attempt.getTargetIntent(), forged, grant);
@@ -14029,7 +14064,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
       org.apache.hadoop.test.GenericTestUtils.waitFor(() -> remote.managedEpoch() > old,
           50, 15000);
       assertEquals(-1, socket.getInputStream().read());
-      assertThrows(IOException.class, () -> remote.openDeliveryStage(attempt.getTargetIntent(), grant));
+      assertThrows(IOException.class, () -> remote.openDeliveryStage(attempt.getTargetIntent(),
+          grant));
     }
   }
 
@@ -14048,10 +14084,10 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         EnumSet.of(org.apache.hadoop.fs.CreateFlag.CREATE), true, (short) 3, 4096,
         org.apache.hadoop.crypto.CryptoProtocolVersion.supported(), null, null, false);
     var allocation = ns.allocateDatacenterAsyncBlock(path, stat.getFileId(), holder, checksum);
-    var original = allocation.located.getBlock();
+    var original = allocation.located().getBlock();
     var injector = org.apache.hadoop.hdfs.DFSClientFaultInjector.get();
-    var out = fs.getClient().continueDatacenterAsyncFile(path, stat, checksum, allocation.located,
-        allocation.reserved.getPipelineIntent().toBytes(), allocation.grant);
+    var out = fs.getClient().continueDatacenterAsyncFile(path, stat, checksum, allocation.located(),
+        allocation.reserved().getPipelineIntent().toBytes(), allocation.grant());
     try {
       org.apache.hadoop.hdfs.DFSClientFaultInjector.set(
           new org.apache.hadoop.hdfs.DFSClientFaultInjector() {
@@ -14155,7 +14191,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
   }
 
   @Test
-  public void testBoundNativeFinalizedReceiptRetainsIntentAndRefusesAnotherAttempt() throws Exception {
+  public void testBoundNativeFinalizedReceiptRetainsIntentAndRefusesAnotherAttempt()
+      throws Exception {
     start();
     activateNativePool();
     Path path = new Path("/bound-finalized-fixture");
@@ -14168,7 +14205,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         .get(0).getBlock());
     var claim = DatacenterAsyncProof.fromBytes(grant(path, block, true)).getClaims();
     var target = claim.getTargets().get(0);
-    var member = new org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent.Member(
+    var member = new DatacenterAsyncPipelineIntent.Member(
         target.getDatanodeUuid(), target.getStorageId(), peer.bootId(), "/default-rack", "dc1");
     var intent = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent.create(
         claim.getFileId(), claim.getBlock(), peer.epoch(), claim.getOperation(),
@@ -14182,7 +14219,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
     fixture.protect(513, MessageDigest.getInstance("SHA-256").digest(data), true);
     try (var client = new org.apache.hadoop.hdfs.protocolPB.ClientDatanodeProtocolTranslatorPB(
         peer.registration(), cluster.getDataNodes().get(0).getConf(), 5000, false)) {
-      byte[] receipt = client.requestDatacenterAsyncReceipt(block, bound, true, Time.now() + 30000, 1);
+      byte[] receipt = client.requestDatacenterAsyncReceipt(block, bound, true, Time.now() + 30000,
+          1);
       var verified = keys.verifyDatacenterAsyncProof(receipt, DatacenterAsyncProof.Purpose
           .BOUND_FINALIZED_RECEIPT);
       verified.requirePipelineIntent(intent);
@@ -14203,7 +14241,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           "Same-epoch re-registration must invalidate a previous physical observation");
       byte[] freshReceipt = client.requestDatacenterAsyncReceipt(block, bound, true,
           Time.now() + 30000, 1);
-      keys.verifyDatacenterAsyncProof(freshReceipt, DatacenterAsyncProof.Purpose.BOUND_FINALIZED_RECEIPT)
+      keys.verifyDatacenterAsyncProof(freshReceipt,
+          DatacenterAsyncProof.Purpose.BOUND_FINALIZED_RECEIPT)
           .requireObservationNonce(currentObservation);
       var other = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent.create(
           claim.getFileId(), claim.getBlock(), peer.epoch(), claim.getOperation(),

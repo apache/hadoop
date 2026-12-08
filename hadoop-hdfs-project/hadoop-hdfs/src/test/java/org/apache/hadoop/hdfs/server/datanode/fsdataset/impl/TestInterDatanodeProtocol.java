@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
@@ -418,7 +420,8 @@ public class TestInterDatanodeProtocol {
           java.nio.file.Paths.get(original.getMetadataURI()));
       long targetId = source.getBlockId() + 1;
       long first = source.getGenerationStamp() + 1;
-      ReplicaRecoveryInfo info = dataset.initReplicaRecovery(new RecoveringBlock(source, null, first));
+      ReplicaRecoveryInfo info = dataset.initReplicaRecovery(new RecoveringBlock(source, null,
+          first));
       dataset.updateReplicaUnderRecovery(new ExtendedBlock(source.getBlockPoolId(), info),
           first, targetId, 1023);
       ReplicaInfo previous = dataset.getReplicaInfo(source.getBlockPoolId(), targetId);
@@ -434,7 +437,7 @@ public class TestInterDatanodeProtocol {
       assertEquals(ReplicaState.FINALIZED, current.getState());
       assertFalse(java.nio.file.Files.exists(oldMeta));
       assertEquals(usedBeforeRetry, ((FsVolumeImpl) current.getVolume()).getDfsUsed());
-      byte[] copied = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(current.getBlockURI()));
+      byte[] copied = Files.readAllBytes(Paths.get(current.getBlockURI()));
       assertArrayEquals(java.util.Arrays.copyOf(originalData, 1023), copied);
       FsDatasetImpl.checkReplicaFiles(current);
       assertArrayEquals(originalData, java.nio.file.Files.readAllBytes(
@@ -446,8 +449,9 @@ public class TestInterDatanodeProtocol {
       for (long stale : new long[]{first, second}) {
         ReplicaRecoveryInfo staleInfo = dataset.initReplicaRecovery(
             new RecoveringBlock(source, null, stale));
-        IOException rejected = assertThrows(IOException.class, () -> dataset.updateReplicaUnderRecovery(
-            new ExtendedBlock(source.getBlockPoolId(), staleInfo), stale, targetId, 1023));
+        IOException rejected = assertThrows(IOException.class,
+            () -> dataset.updateReplicaUnderRecovery(
+              new ExtendedBlock(source.getBlockPoolId(), staleInfo), stale, targetId, 1023));
         assertTrue(rejected.getMessage().contains("Cannot replace copy-truncate target"));
         assertEquals(ReplicaState.FINALIZED, dataset.getReplicaInfo(source).getState());
         assertArrayEquals(originalData, java.nio.file.Files.readAllBytes(
@@ -460,7 +464,8 @@ public class TestInterDatanodeProtocol {
             java.nio.file.Paths.get(current.getMetadataURI())));
       }
       System.out.println("NATIVE_COPY_TRUNCATE_RETRY sourcePreserved=true oldTargetMetaAbsent=true"
-          + " newTargetFinalized=true olderAndEqualRecoveryRejected=true targetBytesUnchanged=true dfsUsedNotDuplicated=true");
+          + " newTargetFinalized=true olderAndEqualRecoveryRejected=true targetBytesUnchanged=true "
+          + "dfsUsedNotDuplicated=true");
     }
   }
 

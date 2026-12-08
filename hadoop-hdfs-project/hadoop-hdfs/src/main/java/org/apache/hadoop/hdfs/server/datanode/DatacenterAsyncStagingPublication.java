@@ -17,6 +17,9 @@
  */
 package org.apache.hadoop.hdfs.server.datanode;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireFileName;
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -104,7 +107,7 @@ final class DatacenterAsyncStagingPublication {
 
   /** Unverified attempts never entered the publication transaction. */
   static boolean discardUnverified(Path directory) throws IOException {
-    if (!isCanonicalAttempt(directory.getFileName().toString())
+    if (!isCanonicalAttempt(requireFileName(directory))
         || !knownFilesOnly(directory, UNVERIFIED)) {
       return false;
     }
@@ -123,7 +126,7 @@ final class DatacenterAsyncStagingPublication {
 
   /** Resume a private stage deletion after its retirement rename. */
   static boolean finishCompaction(Path directory) throws IOException {
-    String name = directory.getFileName().toString();
+    String name = requireFileName(directory);
     String prefix;
     Set<String> allowed;
     if (name.startsWith(RETIRED_PREFIX)) {
@@ -139,7 +142,7 @@ final class DatacenterAsyncStagingPublication {
         || !knownFilesOnly(directory, allowed)) {
       throw new IOException("Unexpected entries in retired staging directory");
     }
-    Path parent = directory.getParent();
+    Path parent = requireParent(directory);
     force(parent); // Persist the rename before removing any fact.
     for (String file : allowed) {
       Files.deleteIfExists(directory.resolve(file));
@@ -164,7 +167,7 @@ final class DatacenterAsyncStagingPublication {
     }
     try (var entries = Files.newDirectoryStream(directory)) {
       for (Path entry : entries) {
-        if (!allowed.contains(entry.getFileName().toString())
+        if (!allowed.contains(requireFileName(entry))
             || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
             || ((Number) Files.getAttribute(entry, "unix:nlink", LinkOption.NOFOLLOW_LINKS))
                 .longValue() != 1) {
@@ -199,7 +202,7 @@ final class DatacenterAsyncStagingPublication {
       var intent = DatacenterAsyncPipelineIntent.fromBytes(encoded);
       byte[] digest = new byte[32];
       in.readFully(digest);
-      if (!intent.getAttemptId().equals(directory.getFileName().toString())
+      if (!intent.getAttemptId().equals(requireFileName(directory))
           || !MessageDigest.isEqual(digest, verified)) {
         throw new IOException("Staging publication owner/content mismatch");
       }

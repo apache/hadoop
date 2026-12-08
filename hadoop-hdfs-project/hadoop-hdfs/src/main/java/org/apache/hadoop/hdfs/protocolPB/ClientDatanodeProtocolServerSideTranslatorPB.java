@@ -465,7 +465,8 @@ public class ClientDatanodeProtocolServerSideTranslatorPB implements
 
   @Override
   public DatacenterAsyncDeliveryCommandResponseProto deliverDatacenterAsyncSealed(
-      RpcController controller, DatacenterAsyncDeliveryCommandProto request) throws ServiceException {
+      RpcController controller,
+      DatacenterAsyncDeliveryCommandProto request) throws ServiceException {
     try {
       if (request.getSerializedSize() > org.apache.hadoop.hdfs.protocol.datatransfer
           .DatacenterAsyncDeliveryCommand.MAX_BYTES) {
@@ -474,7 +475,8 @@ public class ClientDatanodeProtocolServerSideTranslatorPB implements
       var parsed = org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncDeliveryCommand
           .fromBytes(request.toByteArray());
       byte[] receipt = impl.deliverDatacenterAsyncSealed(parsed.toBytes());
-      if (receipt == null || receipt.length == 0 || receipt.length > DatacenterAsyncProof.MAX_BYTES) {
+      if (receipt == null || receipt.length == 0
+          || receipt.length > DatacenterAsyncProof.MAX_BYTES) {
         throw new IOException("Invalid native delivery command result");
       }
       return DatacenterAsyncDeliveryCommandResponseProto.newBuilder()

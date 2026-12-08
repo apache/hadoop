@@ -44,7 +44,8 @@ public class TestDatacenterCopyGeneration {
     fs = cluster.getFileSystem();
     Path file = new Path("/copy-generation");
     DFSTestUtil.createFile(fs, file, 1024, (short) 1, 19);
-    block = fs.getClient().getLocatedBlocks(file.toString(), 0).getLocatedBlocks().get(0).getBlock();
+    block = fs.getClient().getLocatedBlocks(file.toString(),
+        0).getLocatedBlocks().get(0).getBlock();
   }
 
   @Test

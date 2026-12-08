@@ -166,7 +166,8 @@ class BlockReceiver implements Closeable {
         cachingStrategy, allowLazyPersist, pinning, storageId, null);
   }
 
-  @SuppressWarnings("checkstyle:ParameterNumber")
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings({"checkstyle:MethodLength", "checkstyle:ParameterNumber"})
   BlockReceiver(final ExtendedBlock block, final StorageType storageType,
       final DataInputStream in,
       final String inAddr, final String myAddr,
@@ -638,6 +639,8 @@ class BlockReceiver implements Closeable {
     }
   }
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   private int receiveVerifiedPacket() throws IOException {
     PacketHeader header = packetReceiver.getHeader();
     long seqno = header.getSeqno();

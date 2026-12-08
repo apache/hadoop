@@ -76,6 +76,8 @@ public class TestDatacenterBalancerMovement {
     }
   }
 
+  // Keep the ordered setup, fault injection, verification and teardown together.
+  @SuppressWarnings("checkstyle:MethodLength")
   private void assertWireEnumerationAndRealTransfer(Configuration c) throws Exception {
     StaticMapping.resetMap();
     c.setBoolean(DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_ENABLED_KEY, true);
@@ -97,7 +99,8 @@ public class TestDatacenterBalancerMovement {
     try {
       cluster = new MiniDFSCluster.Builder(c).numDataNodes(6)
           .racks(new String[]{"/rack1", "/rack1", "/rack2", "/rack2", "/rack3", "/rack4"})
-          .hosts(new String[]{"move-dn0", "move-dn1", "move-dn2", "move-dn3", "move-dn4", "move-dn5"})
+          .hosts(new String[]{"move-dn0", "move-dn1", "move-dn2", "move-dn3", "move-dn4",
+              "move-dn5"})
           .build();
       cluster.waitActive();
       DistributedFileSystem fs = cluster.getFileSystem();
@@ -124,19 +127,23 @@ public class TestDatacenterBalancerMovement {
           throw new RuntimeException(failure);
         }
       }, 100, 25000);
-      LocatedBlock original = fs.getClient().getLocatedBlocks("/profiled", 0).getLocatedBlocks().get(0);
+      LocatedBlock original = fs.getClient().getLocatedBlocks("/profiled",
+          0).getLocatedBlocks().get(0);
       DatanodeInfo source = Arrays.stream(original.getLocations())
           .filter(dn -> dn.getNetworkLocation().matches("/rack[12]")).findFirst().orElseThrow();
       Set<String> existing = Arrays.stream(original.getLocations())
           .map(DatanodeInfo::getDatanodeUuid).collect(Collectors.toSet());
       DatanodeInfo[] all = fs.getDataNodeStats(DatanodeReportType.LIVE);
-      BlockPlacementPolicy nativePolicy = cluster.getNamesystem().getBlockManager().getBlockPlacementPolicy();
+      BlockPlacementPolicy nativePolicy =
+          cluster.getNamesystem().getBlockManager().getBlockPlacementPolicy();
       DatanodeInfo local = Arrays.stream(all).filter(dn -> !existing.contains(dn.getDatanodeUuid())
           && dn.getNetworkLocation().matches("/rack[12]")).filter(dn -> {
-            java.util.List<DatanodeInfo> withTarget = new java.util.ArrayList<>(Arrays.asList(original.getLocations()));
+            java.util.List<DatanodeInfo> withTarget =
+                new java.util.ArrayList<>(Arrays.asList(original.getLocations()));
             withTarget.add(dn);
             return nativePolicy.isMovableWithSourceRackConstraint(withTarget, source, dn);
-          }).findFirst().orElseThrow(() -> new AssertionError("No safe primary target: " + Arrays.toString(all)));
+          }).findFirst().orElseThrow(() -> new AssertionError("No safe primary target: "
+              + Arrays.toString(all)));
       DatanodeInfo remote = Arrays.stream(all).filter(dn -> !existing.contains(dn.getDatanodeUuid())
           && dn.getNetworkLocation().matches("/rack[34]")).findFirst()
           .orElseThrow(() -> new AssertionError("No spare remote target; block=" + original
@@ -147,22 +154,30 @@ public class TestDatacenterBalancerMovement {
           new Path("/test-profile-balancer.id"), Collections.emptyList(), clientConf, 5)) {
         assertEquals(0, connector.getBlocks(source, Long.MAX_VALUE, 0, 0, null).getBlocks().length);
         clientConf.setBoolean(NameNodeConnector.PROFILE_MOVEMENT_ENABLED_KEY, true);
-        BlockWithLocations[] offered = connector.getBlocks(source, Long.MAX_VALUE, 0, 0, null).getBlocks();
+        BlockWithLocations[] offered = connector.getBlocks(source, Long.MAX_VALUE, 0, 0,
+            null).getBlocks();
         assertEquals(1, offered.length);
         BlockWithLocations offeredBlock = offered[0];
         assertNotNull(offeredBlock.getMovementConstraint());
-        assertEquals(source.getDatanodeUuid(), offeredBlock.getMovementConstraint().getSourceUuid());
-        assertEquals(Set.of("/rack1", "/rack2"), offeredBlock.getMovementConstraint().getDestinationRacks());
+        assertEquals(source.getDatanodeUuid(),
+            offeredBlock.getMovementConstraint().getSourceUuid());
+        assertEquals(Set.of("/rack1", "/rack2"),
+            offeredBlock.getMovementConstraint().getDestinationRacks());
         DatanodeInfo remoteSource = Arrays.stream(original.getLocations())
             .filter(dn -> dn.getNetworkLocation().matches("/rack[34]")).findFirst().orElseThrow();
         assertEquals(Set.of("/rack3", "/rack4"), connector.getBlocks(remoteSource,
-            Long.MAX_VALUE, 0, 0, null).getBlocks()[0].getMovementConstraint().getDestinationRacks());
-        Dispatcher dispatcher = new Dispatcher(connector, Collections.emptySet(), Collections.emptySet(),
+            Long.MAX_VALUE, 0, 0,
+            null).getBlocks()[0].getMovementConstraint().getDestinationRacks());
+        Dispatcher dispatcher = new Dispatcher(connector, Collections.emptySet(),
+            Collections.emptySet(),
             1000, 1, 0, 1, 1, clientConf);
         try {
-          Dispatcher.Source from = dispatcher.newDatanode(source).addSource(StorageType.DISK, 1024, dispatcher);
-          Dispatcher.DDatanode.StorageGroup target = dispatcher.newDatanode(local).addTarget(StorageType.DISK, 1024);
-          Dispatcher.DDatanode.StorageGroup rejected = dispatcher.newDatanode(remote).addTarget(StorageType.DISK, 1024);
+          Dispatcher.Source from = dispatcher.newDatanode(source).addSource(StorageType.DISK, 1024,
+              dispatcher);
+          Dispatcher.DDatanode.StorageGroup target =
+              dispatcher.newDatanode(local).addTarget(StorageType.DISK, 1024);
+          Dispatcher.DDatanode.StorageGroup rejected =
+              dispatcher.newDatanode(remote).addTarget(StorageType.DISK, 1024);
           Dispatcher.DBlock block = new Dispatcher.DBlock(offeredBlock.getBlock());
           block.setMovementConstraint(offeredBlock.getMovementConstraint());
           for (DatanodeInfo dn : original.getLocations()) {
@@ -180,8 +195,10 @@ public class TestDatacenterBalancerMovement {
             try {
               running.triggerHeartbeats();
               running.triggerBlockReports();
-              LocatedBlock current = readingFs.getClient().getLocatedBlocks("/profiled", 0).getLocatedBlocks().get(0);
-              Set<String> uuids = Arrays.stream(current.getLocations()).map(DatanodeInfo::getDatanodeUuid)
+              LocatedBlock current = readingFs.getClient().getLocatedBlocks("/profiled",
+                  0).getLocatedBlocks().get(0);
+              Set<String> uuids =
+                  Arrays.stream(current.getLocations()).map(DatanodeInfo::getDatanodeUuid)
                   .collect(Collectors.toSet());
               return uuids.size() == 3 && uuids.contains(local.getDatanodeUuid())
                   && !uuids.contains(source.getDatanodeUuid());
@@ -190,7 +207,8 @@ public class TestDatacenterBalancerMovement {
             }
           }, 100, 25000);
           assertEquals(1024, connector.getBytesMoved().get());
-          LocatedBlock moved = fs.getClient().getLocatedBlocks("/profiled", 0).getLocatedBlocks().get(0);
+          LocatedBlock moved = fs.getClient().getLocatedBlocks("/profiled",
+              0).getLocatedBlocks().get(0);
           assertEquals(2, Arrays.stream(moved.getLocations())
               .filter(dn -> dn.getNetworkLocation().matches("/rack[12]")).count());
           assertArrayEquals(DFSTestUtil.calculateFileContentsFromSeed(91, 1024),

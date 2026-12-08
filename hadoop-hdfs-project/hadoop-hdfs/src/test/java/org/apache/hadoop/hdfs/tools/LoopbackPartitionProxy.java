@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.tools;
 
+import org.apache.hadoop.ipc.protobuf.ProtobufRpcEngine2Protos;
+import org.apache.hadoop.ipc.protobuf.RpcHeaderProtos;
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -68,30 +70,44 @@ final class LoopbackPartitionProxy implements Closeable {
     }
   }
 
-  int capturedCallId() { synchronized (gate) {
+  int capturedCallId() {
+    synchronized (gate) {
       return capturedCallId;
-    } }
-  int capturedRetryCount() { synchronized (gate) {
+    }
+  }
+  int capturedRetryCount() {
+    synchronized (gate) {
       return capturedRetryCount;
-    } }
-  byte[] capturedClientId() { synchronized (gate) {
+    }
+  }
+  byte[] capturedClientId() {
+    synchronized (gate) {
       return capturedClientId.clone();
-    } }
-  String capturedMethod() { synchronized (gate) {
+    }
+  }
+  String capturedMethod() {
+    synchronized (gate) {
       return capturedMethod;
-    } }
-  int forwardedRpcCopies() { synchronized (gate) {
+    }
+  }
+  int forwardedRpcCopies() {
+    synchronized (gate) {
       return forwardedRpcCopies;
-    } }
+    }
+  }
   int assemblingRpcBytes() {
     return assemblingRpcBytes;
   }
-  byte[] capturedRpcFrame() { synchronized (gate) {
+  byte[] capturedRpcFrame() {
+    synchronized (gate) {
       return capturedRpcFrame.clone();
-    } }
-  int capturedRpcBytes() { synchronized (gate) {
+    }
+  }
+  int capturedRpcBytes() {
+    synchronized (gate) {
       return capturedRpcFrame.length;
-    } }
+    }
+  }
 
   private byte[] readRpcFrame(Socket source, byte[] initial, int length) throws IOException {
     java.io.ByteArrayOutputStream frame = new java.io.ByteArrayOutputStream();
@@ -122,9 +138,9 @@ final class LoopbackPartitionProxy implements Closeable {
     byte[] bytes = frame.toByteArray();
     java.io.ByteArrayInputStream input = new java.io.ByteArrayInputStream(bytes, 4, payload);
     org.apache.hadoop.ipc.protobuf.RpcHeaderProtos.RpcRequestHeaderProto header =
-        org.apache.hadoop.ipc.protobuf.RpcHeaderProtos.RpcRequestHeaderProto.parseDelimitedFrom(input);
+        RpcHeaderProtos.RpcRequestHeaderProto.parseDelimitedFrom(input);
     org.apache.hadoop.ipc.protobuf.ProtobufRpcEngine2Protos.RequestHeaderProto method =
-        org.apache.hadoop.ipc.protobuf.ProtobufRpcEngine2Protos.RequestHeaderProto.parseDelimitedFrom(input);
+        ProtobufRpcEngine2Protos.RequestHeaderProto.parseDelimitedFrom(input);
     if (header == null || method == null || header.getCallId() < 0
         || header.getClientId().size() != 16
         || !method.getMethodName().equals("updateReplicaUnderRecovery")) {
@@ -283,7 +299,8 @@ final class LoopbackPartitionProxy implements Closeable {
         int copies = capture ? capturedRpcCopies : 1;
         for (int copy = 0; copy < copies; copy++) {
           destination.getOutputStream().write(message, 0, count);
-          if (capture) { synchronized (gate) {
+          if (capture) {
+            synchronized (gate) {
               forwardedRpcCopies++;
             }
           }

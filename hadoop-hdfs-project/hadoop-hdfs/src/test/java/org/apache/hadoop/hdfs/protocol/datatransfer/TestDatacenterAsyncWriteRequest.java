@@ -66,7 +66,8 @@ public class TestDatacenterAsyncWriteRequest {
         Arrays.asList(first, second), DataChecksum.newDataChecksum(DataChecksum.Type.CRC32C, 512));
     long deadline = Time.now() + 30000;
     var transport = master.generateDatacenterAsyncTransportToken("writer", intent, deadline);
-    byte[] grant = master.generateDatacenterAsyncProof(DatacenterAsyncProof.writeAttemptGrant(intent,
+    byte[] grant = master.generateDatacenterAsyncProof(DatacenterAsyncProof
+        .writeAttemptGrant(intent,
         false), deadline);
     ExtendedBlock empty = intent.getCapacity();
     empty.setNumBytes(0);
@@ -74,7 +75,8 @@ public class TestDatacenterAsyncWriteRequest {
         .setIpAddr("127.0.0.1").setHostName("localhost").setDatanodeUuid("dn2")
         .setXferPort(50010).setInfoPort(50075).setIpcPort(50020)).setLocation("/r2").build();
     var write = OpWriteBlockProto.newBuilder().setHeader(DataTransferProtoUtil.buildClientHeader(
-        empty, "client", transport)).setStage(OpWriteBlockProto.BlockConstructionStage.PIPELINE_SETUP_CREATE)
+        empty, "client", transport))
+        .setStage(OpWriteBlockProto.BlockConstructionStage.PIPELINE_SETUP_CREATE)
         .setPipelineSize(2).setMinBytesRcvd(0).setMaxBytesRcvd(0).setLatestGenerationStamp(0)
         .setRequestedChecksum(DataTransferProtoUtil.toProto(intent.getChecksum()))
         .setStorageType(StorageTypeProto.DISK).setStorageId("s1").addTargets(next)
@@ -122,7 +124,8 @@ public class TestDatacenterAsyncWriteRequest {
         .setHeader(DataTransferProtoUtil.buildClientHeader(empty, "client", ordinary)).build(),
         intent, grant, "dn1"));
     var proto = OpDatacenterAsyncWriteBlockProto.newBuilder().setProtocolVersion(2).setWrite(write)
-        .setPipelineIntent(ByteString.copyFrom(intent.toBytes())).setWriteGrant(ByteString.copyFrom(grant))
+        .setPipelineIntent(ByteString.copyFrom(intent.toBytes())).setWriteGrant(ByteString
+        .copyFrom(grant))
         .setReceiverDatanodeUuid("dn1").build();
     seen.set(null);
     bytes.reset();
@@ -130,7 +133,8 @@ public class TestDatacenterAsyncWriteRequest {
     receiver.initialize(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
     assertThrows(IOException.class, () -> receiver.processOp(Op.DATACENTER_ASYNC_WRITE_BLOCK));
     assertNull(seen.get(), "Malformed header must refuse before native writer dispatch");
-    var unknown = proto.toBuilder().setProtocolVersion(1).setUnknownFields(UnknownFieldSet.newBuilder()
+    var unknown = proto.toBuilder().setProtocolVersion(1).setUnknownFields(UnknownFieldSet
+        .newBuilder()
         .addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1).build()).build()).build();
     bytes.reset();
     unknown.writeDelimitedTo(bytes);
@@ -144,7 +148,8 @@ public class TestDatacenterAsyncWriteRequest {
     var oversized = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
     IOException large = assertThrows(IOException.class,
         () -> DatacenterAsyncWriteRequest.readDelimitedFrom(oversized));
-    assertTrue(large.getMessage().contains("bounded"), "Refuse size before payload allocation/read");
+    assertTrue(large.getMessage().contains("bounded"),
+        "Refuse size before payload allocation/read");
   }
 
   @Test

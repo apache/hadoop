@@ -190,6 +190,8 @@ public class StandbyCheckpointer {
     thread.interrupt();
   }
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   private void doCheckpoint() throws InterruptedException, IOException {
     assert canceler != null;
     final long txid;

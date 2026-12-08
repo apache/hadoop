@@ -1040,6 +1040,8 @@ public class TestFileTruncate {
         0, false, false);
   }
 
+  // Keep the ordered setup, fault injection, verification and teardown together.
+  @SuppressWarnings("checkstyle:MethodLength")
   private void checkTruncateCheckpointRecovery(boolean copy,
       boolean deleteBeforeImage, boolean deleteAfterLoad, int rollingLayout,
       boolean oldReader, boolean spoofHeader) throws Exception {
@@ -1083,7 +1085,8 @@ public class TestFileTruncate {
         assertEquals(rollingLayout, ns.getEffectiveLayoutVersion());
         IOException rejected = org.junit.jupiter.api.Assertions.assertThrows(
             IOException.class, () -> fs.saveNamespace());
-        assertTrue(rejected.getMessage().contains("Pending truncate recovery requires NameNode layout"),
+        assertTrue(rejected.getMessage()
+            .contains("Pending truncate recovery requires NameNode layout"),
             rejected.getMessage());
         assertEquals(directories, storage.getNumStorageDirs());
         assertEquals(checkpoint, storage.getMostRecentCheckpointTxId());
@@ -1111,7 +1114,8 @@ public class TestFileTruncate {
               Integer.toString(NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION)), 45);
       assertTrue(output.contains("OLD_NN_REJECTED_FUTURE_LAYOUT"), output);
       assertTrue(output.contains("LEGACY_LAYOUT=-67"), output);
-      System.out.println("TRUNCATE_LAYOUT_OLD_BINARY_REJECTED actualLayout=-67 pendingCopy=true output="
+      System.out.println("TRUNCATE_LAYOUT_OLD_BINARY_REJECTED actualLayout=-67 pendingCopy=true "
+          + "output="
           + output.replace('\n', '|'));
     }
     if (spoofHeader) {
@@ -1149,12 +1153,14 @@ public class TestFileTruncate {
       try {
         org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
             () -> cluster.restartNameNode(0, false));
-        assertTrue(capture.getOutput().contains("Pending truncate recovery requires NameNode layout"),
+        assertTrue(capture.getOutput()
+            .contains("Pending truncate recovery requires NameNode layout"),
             capture.getOutput());
       } finally {
         capture.stopCapturing();
       }
-      System.out.println("TRUNCATE_LAYOUT_SPOOFED_HEADER_REJECTED pendingCopy=true imageLayout=-69");
+      System.out.println("TRUNCATE_LAYOUT_SPOOFED_HEADER_REJECTED pendingCopy=true "
+          + "imageLayout=-69");
       return;
     }
     // Heartbeats are held deliberately; do not wait for startup safe mode to

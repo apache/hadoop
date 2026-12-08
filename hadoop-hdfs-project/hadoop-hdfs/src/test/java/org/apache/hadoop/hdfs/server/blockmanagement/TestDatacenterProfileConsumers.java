@@ -145,7 +145,8 @@ public class TestDatacenterProfileConsumers {
     assertArrayEquals(expected, DFSTestUtil.readFileBuffer(fs, new Path("/renamed")));
     create("/old", 41); // Same old path now belongs to a new inode/profile.
     assertEquals(1, oldPrimaryCopies(blocks("/old").get(0)));
-    BlockPlacementPolicy global = cluster.getNamesystem().getBlockManager().getBlockPlacementPolicy();
+    BlockPlacementPolicy global =
+        cluster.getNamesystem().getBlockManager().getBlockPlacementPolicy();
     assertFalse(global.verifyBlockPlacement(blocks("/renamed").get(0).getLocations(), 3)
         .isPlacementPolicySatisfied()); // A global-only consumer would now be wrong.
   }
@@ -209,7 +210,8 @@ public class TestDatacenterProfileConsumers {
   }
 
   @Test
-  public void testReconstructionAndExcessDeletionKeepSavedPrimaryAfterGlobalChange() throws Exception {
+  public void testReconstructionAndExcessDeletionKeepSavedPrimaryAfterGlobalChange()
+      throws Exception {
     create("/repair", 51);
     reversePrimary(true);
     DatanodeInfo lost = Arrays.stream(blocks("/repair").get(0).getLocations())
@@ -243,7 +245,8 @@ public class TestDatacenterProfileConsumers {
         List<LocatedBlock> blocks = blocks(path);
         return blocks.stream().allMatch(b -> b.getLocations().length == expected
             && oldPrimaryCopies(b) >= 2
-            && Arrays.stream(b.getLocations()).noneMatch(dn -> dn.getDatanodeUuid().equals(removedUuid)));
+            && Arrays.stream(b.getLocations()).noneMatch(dn ->
+            dn.getDatanodeUuid().equals(removedUuid)));
       } catch (IOException failure) {
         throw new RuntimeException(failure);
       }

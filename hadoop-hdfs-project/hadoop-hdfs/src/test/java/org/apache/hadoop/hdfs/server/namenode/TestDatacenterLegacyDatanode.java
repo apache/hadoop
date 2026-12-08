@@ -56,7 +56,8 @@ public class TestDatacenterLegacyDatanode {
 
   private String oldDatanode(MiniDFSCluster cluster, String mode) throws Exception {
     Configuration conf = new Configuration(cluster.getConfiguration(0));
-    conf.set(DFSConfigKeys.DFS_DATANODE_DATA_DIR_KEY, temporary.resolve("old-dn-data").toUri().toString());
+    conf.set(DFSConfigKeys.DFS_DATANODE_DATA_DIR_KEY,
+        temporary.resolve("old-dn-data").toUri().toString());
     conf.set(DFSConfigKeys.DFS_DATANODE_ADDRESS_KEY, "127.0.0.1:0");
     conf.set(DFSConfigKeys.DFS_DATANODE_IPC_ADDRESS_KEY, "127.0.0.1:0");
     conf.set(DFSConfigKeys.DFS_DATANODE_HTTP_ADDRESS_KEY, "127.0.0.1:0");
@@ -76,10 +77,12 @@ public class TestDatacenterLegacyDatanode {
   @Test
   public void testActualOldDatanodeCanServeOrdinaryNamespace() throws Exception {
     LegacyDatacenterProcess.baseline();
-    try (MiniDFSCluster cluster = new MiniDFSCluster.Builder(configuration(false)).numDataNodes(0).build()) {
+    try (MiniDFSCluster cluster =
+        new MiniDFSCluster.Builder(configuration(false)).numDataNodes(0).build()) {
       String output = oldDatanode(cluster, "accept");
       assertTrue(output.contains("OLD_DATANODE_ACCEPTED_AND_BYTES_VERIFIED=4096"), output);
-      assertEquals(4096, cluster.getFileSystem(0).getFileStatus(new Path("/old-datanode-positive")).getLen());
+      assertEquals(4096, cluster.getFileSystem(0).getFileStatus(new Path("/old-datanode-positive"))
+          .getLen());
       assertFalse(cluster.getNamesystem(0).getBlockManager().isDatacenterMovementGuardActive());
     }
   }
@@ -96,20 +99,23 @@ public class TestDatacenterLegacyDatanode {
 
   private void assertRejected(boolean restart) throws Exception {
     LegacyDatacenterProcess.baseline();
-    try (MiniDFSCluster cluster = new MiniDFSCluster.Builder(configuration(true)).numDataNodes(0).build()) {
+    try (MiniDFSCluster cluster =
+        new MiniDFSCluster.Builder(configuration(true)).numDataNodes(0).build()) {
       DistributedFileSystem fs = cluster.getFileSystem(0);
       fs.create(new Path("/profile"), true, 4096, (short) 3, 1048576).close();
       if (restart) {
         fs.setSafeMode(HdfsConstants.SafeModeAction.SAFEMODE_ENTER);
         fs.saveNamespace();
         fs.setSafeMode(HdfsConstants.SafeModeAction.SAFEMODE_LEAVE);
-        cluster.getConfiguration(0).setBoolean(BlockPlacementPolicyDatacenter.RECORD_FILE_PROFILE_KEY, false);
+        cluster.getConfiguration(0)
+            .setBoolean(BlockPlacementPolicyDatacenter.RECORD_FILE_PROFILE_KEY, false);
         cluster.restartNameNode(0);
       }
       assertTrue(cluster.getNamesystem(0).getBlockManager().isDatacenterMovementGuardActive());
       String output = oldDatanode(cluster, "reject");
       assertTrue(output.contains("OLD_DATANODE_REJECTED_BY_MOVEMENT_GUARD"), output);
-      assertEquals(0, cluster.getFileSystem(0).getDataNodeStats(HdfsConstants.DatanodeReportType.LIVE).length);
+      assertEquals(0, cluster.getFileSystem(0)
+          .getDataNodeStats(HdfsConstants.DatanodeReportType.LIVE).length);
     }
   }
 }

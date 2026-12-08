@@ -679,7 +679,8 @@ public class TestSecureStandbyReadReplica extends SaslDataTransferTestCase {
       return null;
     });
     cluster.rollEditLogAndTail(0);
-    assertThrows(IOException.class, () -> NameNodeAdapter.getDtSecretManager(cluster.getNamesystem(2))
+    assertThrows(IOException.class,
+        () -> NameNodeAdapter.getDtSecretManager(cluster.getNamesystem(2))
         .retrievePassword(token.decodeIdentifier()));
   }
 

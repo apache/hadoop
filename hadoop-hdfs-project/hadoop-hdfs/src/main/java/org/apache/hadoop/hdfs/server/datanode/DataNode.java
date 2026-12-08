@@ -317,8 +317,12 @@ public class DataNode extends ReconfigurableBase
   public static final Logger LOG = LoggerFactory.getLogger(DataNode.class);
 
   // Shared by TCP/domain-socket xceivers; entries live only during guarded I/O.
-  final DatacenterMovementTargetGuard datacenterMovementTargetGuard =
+  private final DatacenterMovementTargetGuard datacenterMovementTargetGuard =
       new DatacenterMovementTargetGuard();
+
+  DatacenterMovementTargetGuard getDatacenterMovementTargetGuard() {
+    return datacenterMovementTargetGuard;
+  }
 
   static{
     HdfsConfiguration.init();
@@ -1860,7 +1864,8 @@ public class DataNode extends ReconfigurableBase
 
   @Override
   public byte[] repairDatacenterAsyncPrefix(ExtendedBlock block, byte[] grant,
-      boolean requireSync, long notAfterMs, int protocolVersion, String repairId) throws IOException {
+      boolean requireSync, long notAfterMs, int protocolVersion,
+      String repairId) throws IOException {
     if (protocolVersion != 1 || block == null || grant == null || grant.length == 0
         || grant.length > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof.MAX_BYTES
         || notAfterMs <= Time.now() || repairId == null || repairId.length() != 36) {
@@ -2457,7 +2462,7 @@ public class DataNode extends ReconfigurableBase
             infoSecurePort, getIpcPort());
     DatanodeRegistration registration = new DatanodeRegistration(dnId, storageInfo,
         new ExportedBlockKeys(), VersionInfo.getVersion());
-    registration.setDatacenterMovementGuardEnabled(getDnConf().datacenterMovementGuardEnabled);
+    registration.setDatacenterMovementGuardEnabled(getDnConf().isDatacenterMovementGuardEnabled());
     return registration;
   }
 

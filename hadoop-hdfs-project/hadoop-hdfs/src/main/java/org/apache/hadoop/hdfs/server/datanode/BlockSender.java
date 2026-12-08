@@ -213,6 +213,8 @@ class BlockSender implements java.io.Closeable {
   private FinalizedReplicaRead ownedPrefixRead;
 
   /** Exact generation is required by guarded COPY_BLOCK, not ordinary reads. */
+  // Keep the existing protocol or recovery arguments explicit at this boundary.
+  @SuppressWarnings("checkstyle:ParameterNumber")
   BlockSender(ExtendedBlock block, long startOffset, long length,
       boolean corruptChecksumOk, boolean verifyChecksum, boolean sendChecksum,
       DataNode datanode, String clientTraceFmt, CachingStrategy cachingStrategy,

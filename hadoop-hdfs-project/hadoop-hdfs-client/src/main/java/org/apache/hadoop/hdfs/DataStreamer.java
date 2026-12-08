@@ -697,6 +697,8 @@ class DataStreamer extends Daemon {
    * streamer thread is the only thread that opens streams to datanode,
    * and closes them. Any error recovery is also done by this thread.
    */
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   @Override
   public void run() {
     TraceScope scope = null;

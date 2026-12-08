@@ -264,7 +264,8 @@ public class NameNodeConnector implements Closeable {
       DatacenterConfigKeys.STORAGE_POLICY_SATISFIER_PROFILE_MOVEMENT_ENABLED;
 
   public org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint getMovementConstraint(
-      org.apache.hadoop.hdfs.protocol.LocatedBlock snapshot, DatanodeInfo source) throws IOException {
+      org.apache.hadoop.hdfs.protocol.LocatedBlock snapshot,
+      DatanodeInfo source) throws IOException {
     BlocksWithLocations.BlockWithLocations current = namenode.getBlockMovementInfo(
         snapshot.getBlock(), source);
     if (current == null || snapshot.getStorageIDs() == null
@@ -275,7 +276,8 @@ public class NameNodeConnector implements Closeable {
         || current.getStorageTypes().length != current.getDatanodeUuids().length) {
       throw new IOException("Incomplete block locations for recorded movement");
     }
-    org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint constraint = current.getMovementConstraint();
+    org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint constraint =
+        current.getMovementConstraint();
     if (constraint == null || !constraint.getSourceUuid().equals(source.getDatanodeUuid())
         || !current.getBlock().equals(snapshot.getBlock().getLocalBlock())
         || current.getBlock().getGenerationStamp() != snapshot.getBlock().getGenerationStamp()
@@ -285,10 +287,12 @@ public class NameNodeConnector implements Closeable {
     java.util.Set<String> expected = new java.util.HashSet<>();
     java.util.Set<String> actual = new java.util.HashSet<>();
     for (int i = 0; i < snapshot.getLocations().length; i++) {
-      expected.add(snapshot.getLocations()[i].getDatanodeUuid() + ":" + snapshot.getStorageIDs()[i] + ":" + snapshot.getStorageTypes()[i]);
+      expected.add(snapshot.getLocations()[i].getDatanodeUuid() + ":" + snapshot.getStorageIDs()[i]
+          + ":" + snapshot.getStorageTypes()[i]);
     }
     for (int i = 0; i < current.getDatanodeUuids().length; i++) {
-      actual.add(current.getDatanodeUuids()[i] + ":" + current.getStorageIDs()[i] + ":" + current.getStorageTypes()[i]);
+      actual.add(current.getDatanodeUuids()[i] + ":" + current.getStorageIDs()[i] + ":"
+          + current.getStorageTypes()[i]);
     }
     if (!expected.equals(actual)) {
       throw new IOException("Block locations changed; refresh before movement");

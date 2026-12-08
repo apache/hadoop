@@ -472,7 +472,8 @@ public class PBHelper {
   public static DatanodeRegistration convert(DatanodeRegistrationProto proto) {
     StorageInfo si = convert(proto.getStorageInfo(), NodeType.DATA_NODE);
     DatanodeRegistration registration = new DatanodeRegistration(
-        PBHelperClient.convert(proto.getDatanodeID()), si, convert(proto.getKeys()), proto.getSoftwareVersion());
+        PBHelperClient.convert(proto.getDatanodeID()), si, convert(proto.getKeys()),
+        proto.getSoftwareVersion());
     registration.setDatacenterMovementGuardEnabled(proto.getDatacenterMovementGuardEnabled());
     return registration;
   }

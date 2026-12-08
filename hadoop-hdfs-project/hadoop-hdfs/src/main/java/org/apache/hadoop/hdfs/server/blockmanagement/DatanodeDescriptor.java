@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.server.blockmanagement;
 
+import org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -251,8 +252,9 @@ public class DatanodeDescriptor extends DatanodeInfo {
 
   public DatanodeDescriptor(DatanodeID nodeID) {
     super(nodeID);
-    datacenterMovementGuardEnabled = nodeID instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
-        && ((org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration) nodeID).isDatacenterMovementGuardEnabled();
+    datacenterMovementGuardEnabled =
+        nodeID instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
+        && ((DatanodeRegistration) nodeID).isDatacenterMovementGuardEnabled();
     setLastUpdate(Time.now());
     setLastUpdateMonotonic(Time.monotonicNow());
   }
@@ -265,8 +267,9 @@ public class DatanodeDescriptor extends DatanodeInfo {
   public DatanodeDescriptor(DatanodeID nodeID, 
                             String networkLocation) {
     super(nodeID, networkLocation);
-    datacenterMovementGuardEnabled = nodeID instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
-        && ((org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration) nodeID).isDatacenterMovementGuardEnabled();
+    datacenterMovementGuardEnabled =
+        nodeID instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
+        && ((DatanodeRegistration) nodeID).isDatacenterMovementGuardEnabled();
     setLastUpdate(Time.now());
     setLastUpdateMonotonic(Time.monotonicNow());
   }
@@ -1016,8 +1019,9 @@ public class DatanodeDescriptor extends DatanodeInfo {
   @Override
   public void updateRegInfo(DatanodeID nodeReg) {
     super.updateRegInfo(nodeReg);
-    datacenterMovementGuardEnabled = nodeReg instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
-        && ((org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration) nodeReg).isDatacenterMovementGuardEnabled();
+    datacenterMovementGuardEnabled =
+        nodeReg instanceof org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration
+        && ((DatanodeRegistration) nodeReg).isDatacenterMovementGuardEnabled();
     
     // must re-process IBR after re-registration
     for(DatanodeStorageInfo storage : getStorageInfos()) {

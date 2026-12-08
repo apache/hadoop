@@ -41,7 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Real native key/password and codecs;not a live SASL socket or public packet writer. */
 public class TestDatacenterAsyncTransportToken {
   @Test
-  public void testTransportOnlyCredentialCannotAuthorizeDataIpcOrMintWriterGrants() throws Exception {
+  public void testTransportOnlyCredentialCannotAuthorizeDataIpcOrMintWriterGrants()
+      throws Exception {
     for (boolean protobuf : new boolean[]{false, true}) {
       String pool = "BP-transport";
       var master = new BlockTokenSecretManager(100000, 60000, 0, 2, pool, null, protobuf);
@@ -87,7 +88,8 @@ public class TestDatacenterAsyncTransportToken {
       assertArrayEquals(token.getPassword(), pools.retrievePassword(id));
       assertThrows(IOException.class, () -> pools.clientRpcVerifier().retrievePassword(id));
       assertThrows(IllegalArgumentException.class, () -> master.generateToken("writer",
-          intent.getCapacity(), EnumSet.of(AccessMode.ASYNC_TRANSPORT, AccessMode.WRITE), null, null));
+          intent.getCapacity(), EnumSet.of(AccessMode.ASYNC_TRANSPORT, AccessMode.WRITE), null,
+          null));
       assertThrows(IllegalArgumentException.class, () -> master.generateToken("writer",
           intent.getCapacity(), EnumSet.of(AccessMode.ASYNC_TRANSPORT), null, null));
       assertThrows(IOException.class, () -> worker.generateDatacenterAsyncTransportToken("writer",
@@ -105,7 +107,8 @@ public class TestDatacenterAsyncTransportToken {
       assertThrows(IOException.class, () -> worker.verifyDatacenterAsyncProof(forged,
           DatacenterAsyncProof.Purpose.BOUND_WRITE_GRANT));
       var malformed = org.apache.hadoop.hdfs.protocol.proto.HdfsProtos.BlockTokenSecretProto
-          .parseFrom(token.getIdentifier()).toBuilder().addModes(org.apache.hadoop.hdfs.protocol.proto
+          .parseFrom(token.getIdentifier()).toBuilder()
+          .addModes(org.apache.hadoop.hdfs.protocol.proto
               .HdfsProtos.AccessModeProto.WRITE).build().toByteArray();
       assertThrows(IOException.class, () -> BlockTokenIdentifier.decodeAsyncTransport(malformed));
       var tokenCopy = new org.apache.hadoop.security.token.Token<BlockTokenIdentifier>(token);

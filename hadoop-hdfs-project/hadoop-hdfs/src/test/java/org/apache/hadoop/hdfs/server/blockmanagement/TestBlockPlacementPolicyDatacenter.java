@@ -120,8 +120,10 @@ public class TestBlockPlacementPolicyDatacenter {
     p.validateNewBlockTargets(3, selected);
     assertTrue(p.verifyBlockPlacement(nodes(selected), 3).isPlacementPolicySatisfied());
     assertEquals(2, Arrays.stream(selected)
-        .filter(slot -> slot.getDatanodeDescriptor().getNetworkLocation().equals("/rack1")).count());
-    assertEquals(3, Arrays.stream(selected).map(slot -> slot.getDatanodeDescriptor().getDatanodeUuid())
+        .filter(slot -> slot.getDatanodeDescriptor().getNetworkLocation().equals("/rack1"))
+        .count());
+    assertEquals(3, Arrays.stream(selected).map(slot ->
+        slot.getDatanodeDescriptor().getDatanodeUuid())
         .distinct().count());
   }
 
@@ -252,7 +254,8 @@ public class TestBlockPlacementPolicyDatacenter {
   }
 
   @Test
-  public void testProfileRecordingRequiresPlacementAndSupportsNameserviceOverride() throws Exception {
+  public void testProfileRecordingRequiresPlacementAndSupportsNameserviceOverride()
+      throws Exception {
     conf.set("dfs.nameservice.id", "ns");
     assertNull(policy(conf).getNewFileProfile(3));
     conf.setBoolean(BlockPlacementPolicyDatacenter.RECORD_FILE_PROFILE_KEY + ".ns", true);

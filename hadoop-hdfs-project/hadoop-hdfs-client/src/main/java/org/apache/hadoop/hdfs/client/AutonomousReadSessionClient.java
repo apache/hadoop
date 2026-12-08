@@ -96,7 +96,7 @@ public final class AutonomousReadSessionClient implements Closeable {
   private LongSupplier epochSource = () -> 0;
   private final int rpcTimeoutMs;
 
-  void setMinimumSource(LongSupplier source, LongSupplier epoch) {
+  synchronized void setMinimumSource(LongSupplier source, LongSupplier epoch) {
     minimumSource = source;
     epochSource = epoch;
   }
@@ -132,7 +132,7 @@ public final class AutonomousReadSessionClient implements Closeable {
     createPeer(peer);
   }
 
-  private void createPeer(InetSocketAddress peer) throws IOException {
+  private synchronized void createPeer(InetSocketAddress peer) throws IOException {
     if (peer == null || peer.isUnresolved()) {
       throw new IllegalArgumentException("Resolved physical NameNode endpoint required");
     }

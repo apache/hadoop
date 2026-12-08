@@ -102,7 +102,8 @@ public final class DeletionReportLossTestUtil implements AutoCloseable {
               route.suppressedFull.incrementAndGet();
               return null;
             }
-            org.apache.hadoop.hdfs.server.protocol.DatanodeCommand result = route.original.blockReport(
+            org.apache.hadoop.hdfs.server.protocol.DatanodeCommand result =
+                route.original.blockReport(
                 call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3));
             route.forwardedFull.incrementAndGet();
             return result;

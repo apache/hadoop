@@ -92,11 +92,14 @@ public final class LegacyDatacenterMixedRollingProbe {
     }
   }
 
+  // Keep the ordered setup, fault injection, verification and teardown together.
+  @SuppressWarnings("checkstyle:MethodLength")
   private static void run(String[] args) throws Exception {
     System.setProperty("hadoop.log.dir", args[0]);
     assertEquals(-67, NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION);
     System.out.println("LEGACY_LAYOUT=" + NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION);
-    System.out.println("LEGACY_CODE=" + NameNode.class.getProtectionDomain().getCodeSource().getLocation());
+    System.out.println("LEGACY_CODE="
+        + NameNode.class.getProtectionDomain().getCodeSource().getLocation());
     java.nio.file.Path dir = Paths.get(args[0]);
     boolean async = Boolean.parseBoolean(args[3]);
     boolean control = args[4].startsWith("old-");
@@ -139,7 +142,8 @@ public final class LegacyDatacenterMixedRollingProbe {
       long boundary = rollbackBoundary(dfs);
       preserveImages(dir, "prepare");
       System.out.println("MIXED_HA_PREPARE async=" + async + " control=" + control
-          + " rollbackImageTxid=" + boundary + " finalizedOnlyPrepare=" + (!control || cacheControl));
+          + " rollbackImageTxid=" + boundary + " finalizedOnlyPrepare=" + (!control
+              || cacheControl));
       if (cacheControl) {
         dfs.shutdownNameNode(1);
         dfs.shutdownNameNode(0);
@@ -151,7 +155,8 @@ public final class LegacyDatacenterMixedRollingProbe {
         }
         preserveImages(dir, "old-cache-rollback");
         System.out.println("OLD_ASYNC_CACHE_CONTROL boundary=" + boundary
-            + " postBoundaryResurrected=true onlyBaselineNnAndJn=true currentChildNeverStarted=true");
+            + " postBoundaryResurrected=true onlyBaselineNnAndJn=true "
+            + "currentChildNeverStarted=true");
         return;
       }
       if (control) {
@@ -208,7 +213,8 @@ public final class LegacyDatacenterMixedRollingProbe {
           if (!child.isAlive()) {
             throw new AssertionError(Files.readString(dir.resolve("current-nn.log")));
           }
-          return Files.readString(dir.resolve("current-nn.log")).contains("MIXED_CURRENT_READY layout=-70 effective=-67");
+          return Files.readString(dir.resolve("current-nn.log"))
+              .contains("MIXED_CURRENT_READY layout=-70 effective=-67");
         } catch (java.io.IOException failure) {
           throw new RuntimeException(failure);
         }
@@ -233,7 +239,8 @@ public final class LegacyDatacenterMixedRollingProbe {
       service.transitionToStandby(new StateChangeRequestInfo(RequestSource.REQUEST_BY_USER));
       dfs.transitionToActive(0);
       try (DistributedFileSystem old = client(uri0, conf)) {
-        assertTrue(old.exists(before)); assertTrue(old.exists(oldWrite)); assertTrue(old.exists(newWrite));
+        assertTrue(old.exists(before)); assertTrue(old.exists(oldWrite));
+        assertTrue(old.exists(newWrite));
       }
       System.out.println("MIXED_HA_REVERSE_HANDOFF async=" + async + " newWritesVisibleOnOld=true");
       current.destroy();
@@ -251,12 +258,14 @@ public final class LegacyDatacenterMixedRollingProbe {
         // after a JN restart without retrying a rollback operation.
         UserGroupInformation.setLoginUser(UserGroupInformation.createRemoteUser(
             UserGroupInformation.getLoginUser().getUserName()));
-        System.out.println("MIXED_HA_COLD_JOURNALS async=true allWritersStopped=true journalsRestarted=3");
+        System.out.println("MIXED_HA_COLD_JOURNALS async=true allWritersStopped=true "
+            + "journalsRestarted=3");
       }
       dfs.restartNameNode(0, true, "-rollingUpgrade", "rollback");
       dfs.transitionToActive(0);
       try (DistributedFileSystem rolled = client(uri0, conf)) {
-        assertTrue(rolled.exists(before)); assertFalse(rolled.exists(oldWrite)); assertFalse(rolled.exists(newWrite));
+        assertTrue(rolled.exists(before)); assertFalse(rolled.exists(oldWrite));
+        assertFalse(rolled.exists(newWrite));
         assertTrue(rolled.mkdirs(new Path("/old-write-after-rollback")));
         assertNull(rolled.rollingUpgrade(RollingUpgradeAction.QUERY));
       }
@@ -264,19 +273,22 @@ public final class LegacyDatacenterMixedRollingProbe {
       int journals = 0;
       for (int i = 0; i < 3; i++) {
         File journal = cluster.getJournalCluster().getCurrentDir(i, MiniQJMHACluster.NAMESERVICE);
-        File[] discarded = journal.listFiles((parent, name) -> name.startsWith("edits_") && name.endsWith(".trash"));
+        File[] discarded = journal.listFiles((parent,
+            name) -> name.startsWith("edits_") && name.endsWith(".trash"));
         assertNotNull(discarded); assertTrue(discarded.length > 0, journal.toString());
         journals++;
       }
       dfs.restartNameNode(0);
       dfs.transitionToActive(0);
       try (DistributedFileSystem restarted = client(uri0, conf)) {
-        assertTrue(restarted.exists(before)); assertTrue(restarted.exists(new Path("/old-write-after-rollback")));
+        assertTrue(restarted.exists(before));
+        assertTrue(restarted.exists(new Path("/old-write-after-rollback")));
         assertFalse(restarted.exists(oldWrite)); assertFalse(restarted.exists(newWrite));
       }
       System.out.println("MIXED_HA_DONE async=" + async + " realOldNamenodesAndJournals=true"
           + " currentLayout=-70 effectiveLayout=-67 journalsChecked=" + journals
-          + " beforeBoundaryPreserved=true postBoundaryDiscarded=true oldWriteAfterRollbackSurvivesRestart=true");
+          + " beforeBoundaryPreserved=true postBoundaryDiscarded=true "
+          + "oldWriteAfterRollbackSurvivesRestart=true");
     } finally {
       if (service != null) {
         RPC.stopProxy(service);

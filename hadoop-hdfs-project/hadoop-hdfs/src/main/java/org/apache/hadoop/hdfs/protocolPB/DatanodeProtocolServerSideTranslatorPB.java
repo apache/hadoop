@@ -18,6 +18,7 @@
 
 package org.apache.hadoop.hdfs.protocolPB;
 
+import org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAuthorityProof;
 import java.io.IOException;
 import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.DatacenterAsyncAuthorityRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.DatanodeProtocolProtos.DatacenterAsyncInstallationRequestProto;
@@ -106,11 +107,12 @@ public class DatanodeProtocolServerSideTranslatorPB implements
           || !request.getRegistration().getUnknownFields().asMap().isEmpty()
           || !request.getBootBytes().isValidUtf8() || request.getBootBytes().size() != 36
           || request.getAuthorityWitness().isEmpty() || request.getAuthorityWitness().size()
-              > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAuthorityProof.MAX_BYTES) {
+              > DatacenterAsyncAuthorityProof.MAX_BYTES) {
         throw new IOException("Invalid DN installation acknowledgement encoding/version");
       }
       impl.confirmDatacenterAsyncInstallation(PBHelper.convert(request.getRegistration()),
-          request.getBoot(), request.getAuthorityWitness().toByteArray(), request.getProtocolVersion(),
+          request.getBoot(), request.getAuthorityWitness().toByteArray(),
+          request.getProtocolVersion(),
           request.getFreshWriterProtocol());
       return DatacenterAsyncInstallationResponseProto.getDefaultInstance();
     } catch (IOException invalid) {
@@ -120,13 +122,15 @@ public class DatanodeProtocolServerSideTranslatorPB implements
 
   @Override
   public DatacenterAsyncAuthorityResponseProto requestDatacenterAsyncAuthority(
-      RpcController controller, DatacenterAsyncAuthorityRequestProto request) throws ServiceException {
+      RpcController controller,
+      DatacenterAsyncAuthorityRequestProto request) throws ServiceException {
     try {
       if (!request.getUnknownFields().asMap().isEmpty()
           || !request.getChallengeBytes().isValidUtf8() || request.getChallenge().length() != 36) {
         throw new IOException("Invalid DN authority request encoding");
       }
-      byte[] proof = impl.requestDatacenterAsyncAuthority(PBHelper.convert(request.getRegistration()),
+      byte[] proof = impl.requestDatacenterAsyncAuthority(PBHelper.convert(request
+          .getRegistration()),
           request.getChallenge(), request.getNotAfterMs(), request.getProtocolVersion());
       if (proof == null || proof.length == 0 || proof.length
           > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAuthorityProof.MAX_BYTES) {
@@ -309,7 +313,8 @@ public class DatanodeProtocolServerSideTranslatorPB implements
   }
 
   @Override
-  public CheckDatacenterBlockMovementResponseProto checkDatacenterBlockMovement(RpcController unused,
+  public CheckDatacenterBlockMovementResponseProto checkDatacenterBlockMovement(
+      RpcController unused,
       CheckDatacenterBlockMovementRequestProto request) throws ServiceException {
     try {
       return CheckDatacenterBlockMovementResponseProto.newBuilder().setAllowed(

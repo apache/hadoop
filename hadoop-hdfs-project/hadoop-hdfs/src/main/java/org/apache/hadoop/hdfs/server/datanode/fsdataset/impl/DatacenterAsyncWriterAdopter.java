@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.server.datanode.fsdataset.impl;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -78,8 +80,8 @@ final class DatacenterAsyncWriterAdopter {
     var initial = store.readWriterTransition(block.getBlockId()).getSource().getBlock();
     var directory = block.getGenerationStamp() == initial.getGenerationStamp()
         ? volume.getRbwDir(block.getBlockPoolId())
-        : store.writerCutPiece(block.getBlockId(), block.getGenerationStamp(), false)
-            .getParent().toFile();
+        : requireParent(store.writerCutPiece(
+            block.getBlockId(), block.getGenerationStamp(), false)).toFile();
     return new ReplicaBeingWritten(block.getLocalBlock(), volume, directory, null);
   }
 
@@ -97,11 +99,11 @@ final class DatacenterAsyncWriterAdopter {
     Path data = soleImportedPiece(nativeDirectory, retained, dataName);
     Path meta = soleImportedPiece(nativeDirectory, retained, metaName);
     if (!state.isImportedPrefix()
-        || (data.getParent().equals(retained) && !meta.getParent().equals(retained))) {
+        || (requireParent(data).equals(retained) && !requireParent(meta).equals(retained))) {
       throw new IOException("Imported writer source pair is outside the expected adoption state");
     }
     var replica = new ReplicaBeingWritten(state.getBlock().getLocalBlock(), volume,
-        data.getParent().toFile(), null) {
+        requireParent(data).toFile(), null) {
       @Override
       public java.io.File getMetaFile() {
         return meta.toFile();
@@ -299,7 +301,7 @@ final class DatacenterAsyncWriterAdopter {
     Path data = store.writerCutPiece(id, stamp, false);
     Path meta = store.writerCutPiece(id, stamp, true);
     var replica = new ReplicaBeingWritten(block.getLocalBlock(), volume,
-        data.getParent().toFile(), null);
+        requireParent(data).toFile(), null);
     if (!replica.getBlockFile().toPath().equals(data)
         || !replica.getMetaFile().toPath().equals(meta)) {
       throw new IOException("Installed RBW paths differ from the verified pair");
@@ -420,7 +422,7 @@ final class DatacenterAsyncWriterAdopter {
       throw new IOException("Existing staged writer DATA differs from the committed cut");
     }
     check.check();
-    try (var directory = FileChannel.open(destination.getParent(), StandardOpenOption.READ,
+    try (var directory = FileChannel.open(requireParent(destination), StandardOpenOption.READ,
         LinkOption.NOFOLLOW_LINKS)) {
       directory.force(true);
     }
@@ -501,7 +503,7 @@ final class DatacenterAsyncWriterAdopter {
         Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
       }
       hook.at("afterCutMetadataRename");
-      try (var directory = FileChannel.open(destination.getParent(), StandardOpenOption.READ,
+      try (var directory = FileChannel.open(requireParent(destination), StandardOpenOption.READ,
           LinkOption.NOFOLLOW_LINKS)) {
         directory.force(true);
       }
@@ -605,7 +607,7 @@ final class DatacenterAsyncWriterAdopter {
     force(data);
     installMetadata(oldMeta, newMeta, metaHash, grant, command, deadline, authority);
     check(grant, command, deadline, authority);
-    try (var directory = FileChannel.open(newMeta.getParent(), StandardOpenOption.READ)) {
+    try (var directory = FileChannel.open(requireParent(newMeta), StandardOpenOption.READ)) {
       directory.force(true);
     }
     hook.at("afterPairDirectorySync");
@@ -675,7 +677,7 @@ final class DatacenterAsyncWriterAdopter {
       force(newMeta);
       return;
     }
-    Path temporary = Files.createTempFile(newMeta.getParent(), ".async-adoption-", ".tmp",
+    Path temporary = Files.createTempFile(requireParent(newMeta), ".async-adoption-", ".tmp",
         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
     try {
       try (InputStream input = DatacenterAsyncRetirementResources.track(

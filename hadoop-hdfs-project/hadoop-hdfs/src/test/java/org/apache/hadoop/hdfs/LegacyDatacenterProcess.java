@@ -36,7 +36,8 @@ public final class LegacyDatacenterProcess {
 
   public static Path baseline() {
     String property = System.getProperty("hdfs.multidc.compat.baseline.dir");
-    assumeTrue(property != null, "Supply a separately built pre-feature baseline for old-binary probes");
+    assumeTrue(property != null,
+        "Supply a separately built pre-feature baseline for old-binary probes");
     Path base = Paths.get(property).toAbsolutePath();
     assertTrue(Files.isDirectory(base.resolve("hadoop-hdfs-project/hadoop-hdfs/target/classes")));
     return base;
@@ -56,7 +57,8 @@ public final class LegacyDatacenterProcess {
     }
     List<String> classpath = new ArrayList<>();
     classpath.add(helper.toString());
-    String original = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+    String original = System.getProperty("surefire.test.class.path",
+        System.getProperty("java.class.path"));
     for (String entry : original.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
       Path path = Paths.get(entry).toAbsolutePath();
       if (path.startsWith(root)) {

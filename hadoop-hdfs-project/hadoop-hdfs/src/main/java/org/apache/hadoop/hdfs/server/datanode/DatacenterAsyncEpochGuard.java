@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.server.datanode;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -41,6 +43,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncAuthority;
 
@@ -72,6 +76,7 @@ final class DatacenterAsyncEpochGuard implements AutoCloseable {
   private final Object mutex = new Object();
   private long epoch;
   private int mutations;
+  private CountDownLatch mutationDrain;
   private final Set<Lease> liveLeases = new HashSet<>();
   private boolean closed;
   private boolean resourcesClosed;
@@ -113,7 +118,7 @@ final class DatacenterAsyncEpochGuard implements AutoCloseable {
       if (input == null || input.getFileName() == null || input.getParent() == null) {
         throw new IOException("Invalid async guard path");
       }
-      Path path = input.toAbsolutePath().getParent().toRealPath().resolve(input.getFileName());
+      Path path = requireParent(input.toAbsolutePath()).toRealPath().resolve(input.getFileName());
       if (!unique.add(path) || Files.isSymbolicLink(path)) {
         throw new IOException("Duplicate/symlink async guard root");
       }
@@ -141,7 +146,7 @@ final class DatacenterAsyncEpochGuard implements AutoCloseable {
         if (create) {
           Files.createDirectory(root, PosixFilePermissions.asFileAttribute(
               PosixFilePermissions.fromString("rwx------")));
-          forceDirectory(root.getParent());
+          forceDirectory(requireParent(root));
         } else if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
           throw new IOException("Missing async epoch guard root");
         }
@@ -185,7 +190,7 @@ final class DatacenterAsyncEpochGuard implements AutoCloseable {
 
   /** Ownership witness only; caller also needs an active counted lease and native scope. */
   void requireOwnedRoot(Path root) throws IOException {
-    Path expected = root.toAbsolutePath().getParent().toRealPath().resolve(root.getFileName());
+    Path expected = requireParent(root.toAbsolutePath()).toRealPath().resolve(root.getFileName());
     if (resourcesClosed || !roots.contains(expected) || locks.size() != roots.size()
         || locks.stream().anyMatch(lock -> !lock.isValid())) {
       throw new IOException("Async guard does not own this exact protected storage root");
@@ -238,6 +243,7 @@ final class DatacenterAsyncEpochGuard implements AutoCloseable {
     }
     try {
       final List<Lease> toCancel;
+      final CountDownLatch drained;
       long start = System.nanoTime();
       synchronized (mutex) {
         if (closed || state == State.FAILED || nextEpoch < epoch) {
@@ -251,25 +257,28 @@ final class DatacenterAsyncEpochGuard implements AutoCloseable {
           return;
         }
         state = State.FENCING;
+        drained = new CountDownLatch(mutations == 0 ? 0 : 1);
+        mutationDrain = drained;
         toCancel = new ArrayList<>(liveLeases);
       }
       IOException cancellationFailure = cancelLeases(toCancel);
-      synchronized (mutex) {
-        while (mutations != 0) {
-          long remaining = timeoutMs - (System.nanoTime() - start) / 1000000;
-          if (remaining <= 0) {
+      long remaining = timeoutMs - (System.nanoTime() - start) / 1000000;
+      try {
+        if (!drained.await(Math.max(0, remaining), TimeUnit.MILLISECONDS)) {
+          synchronized (mutex) {
             state = State.STARTUP;
-            throw new IOException("Async mutation drain timed out; guard remains closed",
-                cancellationFailure);
           }
-          try {
-            mutex.wait(Math.min(remaining, 1000));
-          } catch (InterruptedException interrupted) {
-            state = State.STARTUP;
-            Thread.currentThread().interrupt();
-            throw new IOException("Async mutation drain interrupted; guard closed", interrupted);
-          }
+          throw new IOException("Async mutation drain timed out; guard remains closed",
+              cancellationFailure);
         }
+      } catch (InterruptedException interrupted) {
+        synchronized (mutex) {
+          state = State.STARTUP;
+        }
+        Thread.currentThread().interrupt();
+        throw new IOException("Async mutation drain interrupted; guard closed", interrupted);
+      }
+      synchronized (mutex) {
         try {
           authority.check();
         } catch (IOException expired) {
@@ -303,6 +312,9 @@ final class DatacenterAsyncEpochGuard implements AutoCloseable {
         mutex.notifyAll();
       }
     } finally {
+      synchronized (mutex) {
+        mutationDrain = null;
+      }
       installer.unlock();
     }
   }
@@ -347,7 +359,9 @@ final class DatacenterAsyncEpochGuard implements AutoCloseable {
           released = true;
           mutations--;
           liveLeases.remove(this);
-          mutex.notifyAll();
+          if (mutations == 0 && mutationDrain != null) {
+            mutationDrain.countDown();
+          }
         }
         lastClosed = closed && mutations == 0;
       }

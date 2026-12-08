@@ -291,9 +291,12 @@ final class DatacenterAsyncWriteSession {
   }
 
   void writeHeader(DataOutputStream out) throws IOException {
+    new Sender(out).writeDatacenterAsyncBlock(buildWriteHeader());
+  }
+
+  private synchronized DatacenterAsyncWriteRequest buildWriteHeader() throws IOException {
     if (resumeHeader != null) {
-      new Sender(out).writeDatacenterAsyncBlock(resumeHeader);
-      return;
+      return resumeHeader;
     }
     var base = BaseHeaderProto.newBuilder().setBlock(PBHelperClient.convert(initial.getBlock()))
         .setToken(PBHelperClient.convert(initial.getBlockToken()));
@@ -311,8 +314,8 @@ final class DatacenterAsyncWriteSession {
           .addTargetStorageIds(initial.getStorageIDs()[i])
           .addTargetStorageTypes(PBHelperClient.convertStorageType(initial.getStorageTypes()[i]));
     }
-    new Sender(out).writeDatacenterAsyncBlock(DatacenterAsyncWriteRequest.create(body.build(),
-        intent, grant, initial.getLocations()[0].getDatanodeUuid()));
+    return DatacenterAsyncWriteRequest.create(
+        body.build(), intent, grant, initial.getLocations()[0].getDatanodeUuid());
   }
 
   synchronized void beginEnd() throws IOException {

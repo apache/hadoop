@@ -1191,10 +1191,14 @@ public class DatanodeManager {
    * @throws UnresolvedTopologyException if the registration request is 
    *    denied because resolving datanode network location fails.
    */
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   public void registerDatanode(DatanodeRegistration nodeReg)
       throws DisallowedDatanodeException, UnresolvedTopologyException {
-    if (blockManager.isDatacenterMovementGuardActive() && !nodeReg.isDatacenterMovementGuardEnabled()) {
-      throw new DisallowedDatanodeException(nodeReg, "Namespace requires datacenter movement guard");
+    if (blockManager.isDatacenterMovementGuardActive()
+        && !nodeReg.isDatacenterMovementGuardEnabled()) {
+      throw new DisallowedDatanodeException(nodeReg,
+          "Namespace requires datacenter movement guard");
     }
     InetAddress dnAddress = Server.getRemoteIp();
     if (dnAddress != null) {

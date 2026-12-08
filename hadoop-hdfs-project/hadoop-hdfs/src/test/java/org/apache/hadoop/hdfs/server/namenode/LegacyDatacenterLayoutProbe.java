@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.server.namenode;
 
+import org.apache.hadoop.hdfs.protocol.HdfsConstants;
 import java.io.File;
 import java.io.IOException;
 import org.apache.hadoop.conf.Configuration;
@@ -77,7 +78,7 @@ public final class LegacyDatacenterLayoutProbe {
       try {
         node = NameNode.createNameNode(new String[0], conf);
         if (args[0].equals("prepare-rolling")) {
-          node.getNamesystem().setSafeMode(org.apache.hadoop.hdfs.protocol.HdfsConstants.SafeModeAction.SAFEMODE_ENTER);
+          node.getNamesystem().setSafeMode(HdfsConstants.SafeModeAction.SAFEMODE_ENTER);
           node.getNamesystem().startRollingUpgrade();
           System.out.println("OLD_NN_PREPARED_ROLLING_UPGRADE");
         } else {

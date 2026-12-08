@@ -17,6 +17,9 @@
  */
 package org.apache.hadoop.hdfs.server.datanode;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireFileName;
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -83,7 +86,7 @@ public final class DatacenterAsyncReplicaStateStore {
     } catch (IllegalArgumentException invalid) {
       throw new IOException("Invalid protected store generation", invalid);
     }
-    this.directory = supplied.toAbsolutePath().getParent().toRealPath()
+    this.directory = requireParent(supplied.toAbsolutePath()).toRealPath()
         .resolve(supplied.getFileName());
     this.pool = pool;
     this.owner = new Target(datanode, storage);
@@ -95,7 +98,7 @@ public final class DatacenterAsyncReplicaStateStore {
         }
         Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(
             PosixFilePermissions.fromString("rwx------")));
-        forceDirectory(directory.getParent());
+        forceDirectory(requireParent(directory));
         writeAtomic(directory.resolve("identity"), identity());
       }
       if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
@@ -296,8 +299,8 @@ public final class DatacenterAsyncReplicaStateStore {
       if (hasPendingPublication(id) || !Arrays.equals(state.toBytes(), readBlockRelease(id))) {
         throw new IOException("Protected state changed after block release preparation");
       }
-      if (!data.getParent().equals(meta.getParent())
-          || !data.getParent().toRealPath().equals(data.getParent().toAbsolutePath())) {
+      if (!requireParent(data).equals(requireParent(meta))
+          || !requireParent(data).toRealPath().equals(requireParent(data).toAbsolutePath())) {
         throw new IOException("Block release requires its canonical native directory");
       }
       final int fingerprintSize = Long.BYTES + 32;
@@ -329,7 +332,7 @@ public final class DatacenterAsyncReplicaStateStore {
       hook.at(armed, "afterReleaseDataDelete");
       guard.check();
       Files.deleteIfExists(meta);
-      forceDirectory(data.getParent());
+      forceDirectory(requireParent(data));
       guard.check();
     }
   }
@@ -400,8 +403,8 @@ public final class DatacenterAsyncReplicaStateStore {
       var marker = readWriterTransition(id);
       if (marker.getSource().getBlock().getGenerationStamp() != source.getGenerationStamp()) {
         Path history = writerPrepareHistory(id, source.getGenerationStamp());
-        requirePrivateDirectory(history.getParent().getParent());
-        requirePrivateDirectory(history.getParent());
+        requirePrivateDirectory(requireParent(requireParent(history)));
+        requirePrivateDirectory(requireParent(history));
         marker = DatacenterAsyncWriterTransition.fromBytes(
             readBounded(history, DatacenterAsyncWriterTransition.MAX_BYTES));
       }
@@ -594,7 +597,7 @@ public final class DatacenterAsyncReplicaStateStore {
           throw new IOException("Existing staged writer cut record differs");
         }
         // A prior attempt can have renamed the record before forcing the directory.
-        forceDirectory(destination.getParent());
+        forceDirectory(requireParent(destination));
         return;
       }
       writeAtomic(destination, record);
@@ -639,7 +642,7 @@ public final class DatacenterAsyncReplicaStateStore {
     long metadataLength = writerMetadataLength(choice.getCut(), chunk);
     var data = locateWriterCutPiece(block, stamp, false);
     var metadata = locateWriterCutPiece(block, stamp, true);
-    if (!install.equals(data.getParent()) || !install.equals(metadata.getParent())
+    if (!install.equals(requireParent(data)) || !install.equals(metadata.getParent())
         || !Files.isRegularFile(data, LinkOption.NOFOLLOW_LINKS)
         || stagedFileLength(data, choice.getCut(), true) != choice.getCut()
         || stagedFileLength(metadata, metadataLength, true) != metadataLength) {
@@ -672,7 +675,7 @@ public final class DatacenterAsyncReplicaStateStore {
         var previous = decodeInstalledWriter(block, bytes, cutRecord);
         grant.requireWriterPublication(command);
         if (Arrays.equals(bytes, expected)) {
-          forceDirectory(destination.getParent());
+          forceDirectory(requireParent(destination));
           return;
         }
         previous.getMigration().requireForwardPhysicalLineage(intent.getMigration());
@@ -758,7 +761,7 @@ public final class DatacenterAsyncReplicaStateStore {
         var previous = readWriterResumeRecord(block, destination);
         if (Arrays.equals(previous.toBytes(), expected)) {
           // Complete an earlier rename whose directory sync did not return.
-          forceDirectory(destination.getParent());
+          forceDirectory(requireParent(destination));
           grant.requireWriterResume(intent, cut, owner.getDatanodeUuid(), owner.getStorageId(),
               boot, binding);
           return;
@@ -812,8 +815,8 @@ public final class DatacenterAsyncReplicaStateStore {
     return path(block).resolveSibling("blk_" + block + ".writer-final-placement");
   }
 
-  private Path writerFinalDirectory(long block) {
-    return DatanodeUtil.idToBlockDir(directory.getParent().getParent().resolve("finalized")
+  private Path writerFinalDirectory(long block) throws IOException {
+    return DatanodeUtil.idToBlockDir(requireParent(requireParent(directory)).resolve("finalized")
         .toFile(), block).toPath();
   }
 
@@ -871,14 +874,15 @@ public final class DatacenterAsyncReplicaStateStore {
     Path meta = locateWriterCutPiece(block, stamp, true);
     long length = state.getVisiblePrefix();
     long metaLength = writerMetadataLength(length, state.getChecksum().getBytesPerChecksum());
-    if (!install.equals(data.getParent()) || !install.equals(meta.getParent())
+    if (!install.equals(requireParent(data)) || !install.equals(requireParent(meta))
         || stagedFileLength(data, length, true) != length
         || stagedFileLength(meta, metaLength, true) != metaLength) {
       throw new IOException("Final placement requires the exact installed sealed pair");
     }
   }
 
-  private Path placementTarget(DatacenterAsyncReplicaState sealed, boolean metadata) {
+  private Path placementTarget(DatacenterAsyncReplicaState sealed, boolean metadata)
+      throws IOException {
     var block = sealed.getBlock();
     return writerFinalDirectory(block.getBlockId()).resolve(
         writerCutPieceName(block.getBlockId(), block.getGenerationStamp(), metadata));
@@ -906,8 +910,8 @@ public final class DatacenterAsyncReplicaStateStore {
       throw new IOException("Final placement lost part of the sealed pair");
     }
     // Check each component before creating subdirectories on the guarded volume.
-    for (Path path = destination; !path.equals(directory.getParent().getParent());
-         path = path.getParent()) {
+    for (Path path = destination; !path.equals(requireParent(requireParent(directory)));
+         path = requireParent(path)) {
       if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS)
           && !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
         throw new IOException("Invalid finalized directory in successor placement");
@@ -1019,7 +1023,7 @@ public final class DatacenterAsyncReplicaStateStore {
     var blocks = new java.util.ArrayList<Long>();
     try (var records = Files.newDirectoryStream(directory, "blk_*.writer-final-placement")) {
       for (Path record : records) {
-        String name = record.getFileName().toString();
+        String name = requireFileName(record);
         try {
           blocks.add(Long.parseLong(name.substring(4, name.indexOf('.'))));
         } catch (NumberFormatException invalid) {
@@ -1048,7 +1052,7 @@ public final class DatacenterAsyncReplicaStateStore {
           throw new IOException("Successor progress already advanced beyond initial admission");
         }
         if (Arrays.equals(old.origin.toBytes(), origin.toBytes())) {
-          forceDirectory(destination.getParent());
+          forceDirectory(requireParent(destination));
           return;
         }
         old.origin.getMigration().requireForwardPhysicalLineage(origin.getMigration());
@@ -1088,13 +1092,13 @@ public final class DatacenterAsyncReplicaStateStore {
       long expectedMeta = writerMetadataLength(length, chunk);
       long dataLength = stagedFileLength(data, capacity, false);
       long metaLength = stagedFileLength(meta, writerMetadataLength(capacity, chunk), false);
-      if (!install.equals(data.getParent()) || !install.equals(meta.getParent())
+      if (!install.equals(requireParent(data)) || !install.equals(requireParent(meta))
           || dataLength < length || metaLength < expectedMeta
           || (seal && (dataLength != length || metaLength != expectedMeta))) {
         throw new IOException("Successor checkpoint exceeds its installed DATA or checksum extent");
       }
       if (next == before) {
-        forceDirectory(destination.getParent());
+        forceDirectory(requireParent(destination));
       } else {
         before.requireSuccessor(next);
         next.requireResumeOrigin(origin);
@@ -1236,7 +1240,7 @@ public final class DatacenterAsyncReplicaStateStore {
     if (Files.notExists(selector, LinkOption.NOFOLLOW_LINKS)) {
       return firstWriterTargetStamp(id);
     }
-    requirePrivateDirectory(selector.getParent());
+    requirePrivateDirectory(requireParent(selector));
     byte[] bytes = readBounded(selector, Long.BYTES);
     if (bytes.length != Long.BYTES) {
       throw new IOException("Invalid writer publication selector");
@@ -1414,8 +1418,8 @@ public final class DatacenterAsyncReplicaStateStore {
 
   private Path repeatedAdoptionRecord(ExtendedBlock source, boolean completed) throws IOException {
     Path history = writerPrepareHistory(source.getBlockId(), source.getGenerationStamp());
-    requirePrivateDirectory(history.getParent().getParent());
-    requirePrivateDirectory(history.getParent());
+    requirePrivateDirectory(requireParent(requireParent(history)));
+    requirePrivateDirectory(requireParent(history));
     return history.resolveSibling("blk_" + source.getBlockId()
         + (completed ? ".writer-adopted" : ".writer-adoption"));
   }
@@ -1662,9 +1666,9 @@ public final class DatacenterAsyncReplicaStateStore {
   }
 
   public Path writerImportedSourceDirectory(ExtendedBlock source) throws IOException {
-    Path retained = writerPrepareHistory(source.getBlockId(),
-        source.getGenerationStamp()).getParent();
-    requirePrivateDirectory(retained.getParent());
+    Path retained = requireParent(writerPrepareHistory(source.getBlockId(),
+        source.getGenerationStamp()));
+    requirePrivateDirectory(requireParent(retained));
     requirePrivateDirectory(retained);
     return retained;
   }
@@ -1679,15 +1683,15 @@ public final class DatacenterAsyncReplicaStateStore {
       throws IOException {
     var source = marker.getSource().getBlock();
     Path history = writerPrepareHistory(source.getBlockId(), source.getGenerationStamp());
-    privateDirectory(history.getParent().getParent());
-    privateDirectory(history.getParent());
+    privateDirectory(requireParent(requireParent(history)));
+    privateDirectory(requireParent(history));
     byte[] bytes = marker.toBytes();
     if (Files.notExists(history, LinkOption.NOFOLLOW_LINKS)) {
       writeAtomic(history, bytes);
     } else if (Arrays.equals(bytes,
         readBounded(history, DatacenterAsyncWriterTransition.MAX_BYTES))) {
       // Complete a rename whose directory sync may have failed.
-      forceDirectory(history.getParent());
+      forceDirectory(requireParent(history));
     } else {
       throw new IOException("Writer PREPARE cannot replace source-generation history");
     }
@@ -2071,7 +2075,7 @@ public final class DatacenterAsyncReplicaStateStore {
     // A surviving intent alone must not silently drop its withdrawn DATA from usage.
     try (var plans = Files.newDirectoryStream(directory, "blk_*.writer-*")) {
       for (Path plan : plans) {
-        String name = plan.getFileName().toString();
+        String name = requireFileName(plan);
         if (name.endsWith(".writer-transition")) {
           continue;
         }
@@ -2095,7 +2099,7 @@ public final class DatacenterAsyncReplicaStateStore {
     long bytes = 0;
     try (var markers = Files.newDirectoryStream(directory, "blk_*.writer-transition")) {
       for (Path marker : markers) {
-        String name = marker.getFileName().toString();
+        String name = requireFileName(marker);
         long id;
         try {
           id = Long.parseLong(name.substring(4, name.indexOf('.')));
@@ -2178,7 +2182,7 @@ public final class DatacenterAsyncReplicaStateStore {
             DatacenterAsyncRetirementTombstone.MAX_BYTES));
         var block = record.getState().getBlock();
         requireOwner(record.getState(), block.getBlockId());
-        if (!marker.getFileName().toString().equals("blk_" + block.getBlockId() + ".retirement")) {
+        if (!requireFileName(marker).equals("blk_" + block.getBlockId() + ".retirement")) {
           throw new IOException("Retired usage marker path/identity mismatch");
         }
         Path privatePair = inspectRetirementDirectory(record);
@@ -2382,7 +2386,7 @@ public final class DatacenterAsyncReplicaStateStore {
     try (var entries = Files.newDirectoryStream(dir)) {
       for (Path entry : entries) {
         guard.check();
-        String name = entry.getFileName().toString();
+        String name = requireFileName(entry);
         if (!name.equals("data") && !name.equals("meta")) {
           throw new IOException("Unknown private reclamation entry");
         }
@@ -2461,7 +2465,7 @@ public final class DatacenterAsyncReplicaStateStore {
     }
     requirePrivateDirectory(path);
     forceDirectory(path);
-    forceDirectory(path.getParent());
+    forceDirectory(requireParent(path));
   }
 
   private static void requirePrivateDirectory(Path path) throws IOException {
@@ -2591,7 +2595,7 @@ public final class DatacenterAsyncReplicaStateStore {
   }
 
   private static void writeAtomic(Path target, byte[] bytes) throws IOException {
-    Path temporary = Files.createTempFile(target.getParent(), ".pending-state-", ".tmp",
+    Path temporary = Files.createTempFile(requireParent(target), ".pending-state-", ".tmp",
         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
     try {
       try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.WRITE,
@@ -2607,7 +2611,7 @@ public final class DatacenterAsyncReplicaStateStore {
       Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE,
           StandardCopyOption.REPLACE_EXISTING);
       hook.at(target, "afterRename");
-      forceDirectory(target.getParent());
+      forceDirectory(requireParent(target));
       hook.at(target, "afterDirectorySync");
     } finally {
       Files.deleteIfExists(temporary);

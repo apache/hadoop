@@ -160,7 +160,8 @@ public class TestDatacenterFilePolicyPersistence {
       Path p = new Path(path);
       assertFalse(fs.getXAttrs(p).containsKey(DatacenterFilePolicy.XATTR_NAME));
       assertFalse(fs.listXAttrs(p).contains(DatacenterFilePolicy.XATTR_NAME));
-      assertThrows(AccessControlException.class, () -> fs.getXAttr(p, DatacenterFilePolicy.XATTR_NAME));
+      assertThrows(AccessControlException.class, () -> fs.getXAttr(p,
+          DatacenterFilePolicy.XATTR_NAME));
       assertThrows(AccessControlException.class,
           () -> fs.setXAttr(p, DatacenterFilePolicy.XATTR_NAME, new byte[]{1}));
       assertThrows(AccessControlException.class,

@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.server.datanode.fsdataset.impl;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
@@ -442,8 +444,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
         }
         var nativeVolume = (FsVolumeImpl) volume;
         File directory = resumed
-            ? store.writerCutPiece(prefix.getBlockId(), prefix.getGenerationStamp(), false)
-                .getParent().toFile()
+            ? requireParent(store.writerCutPiece(prefix.getBlockId(), prefix.getGenerationStamp(),
+                false)).toFile()
             : nativeVolume.getRbwDir(pool);
         var source = new ReplicaBeingWritten(prefix.getLocalBlock(), volume, directory, null);
         if (mapped != null && (mapped.getState() != ReplicaState.RBW
@@ -689,7 +691,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
           throw new IOException("Async fresh admission cannot replace retained local state/tail");
         }
       }
-      FsVolumeReference reference = volumes.getExactAsyncVolume(type, storage, capacity.getNumBytes());
+      FsVolumeReference reference = volumes.getExactAsyncVolume(type, storage,
+          capacity.getNumBytes());
       try {
         FsVolumeImpl volume = (FsVolumeImpl) reference.getVolume();
         if (!storage.equals(volume.getStorageID()) || volume.isTransientStorage()
@@ -757,7 +760,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       byte[] digest = DatacenterAsyncReplicaVerifier.verifyPrefix((LocalReplica) replica, physical,
           prefix.getNumBytes(), force, deadline, before, check);
       if (force) {
-        DatacenterAsyncReplicaVerifier.syncLocation((LocalReplica) replica, prefix.getBlockPoolId());
+        DatacenterAsyncReplicaVerifier.syncLocation((LocalReplica) replica,
+            prefix.getBlockPoolId());
       }
       check.check();
       context.confirmInspectedPrefix(grant, prefix.getNumBytes(), digest, force, boundary);
@@ -1436,8 +1440,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
           throw new IOException("Writer transition refuses a duplicate finalized pair");
         }
         File sourceDir = resumed
-            ? store.writerCutPiece(block.getBlockId(), block.getGenerationStamp(), false)
-                .getParent().toFile()
+            ? requireParent(store.writerCutPiece(block.getBlockId(), block.getGenerationStamp(),
+                false)).toFile()
             : nativeVolume.getRbwDir(pool);
         var source = new org.apache.hadoop.hdfs.server.datanode.ReplicaBeingWritten(
             block.getLocalBlock(), volume, sourceDir, null);
@@ -1579,8 +1583,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
           throw new IOException("Writer inspection refuses a duplicate finalized physical pair");
         }
         var sourceDir = resumed
-            ? store.writerCutPiece(block.getBlockId(), block.getGenerationStamp(), false)
-                .getParent().toFile()
+            ? requireParent(store.writerCutPiece(block.getBlockId(), block.getGenerationStamp(),
+                false)).toFile()
             : nativeVolume.getRbwDir(pool);
         var source = new org.apache.hadoop.hdfs.server.datanode.ReplicaBeingWritten(
             block.getLocalBlock(), volume, sourceDir, null);
@@ -1710,7 +1714,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
             var retained = store.read(block.getBlockId());
             if (retained.isOriginalSealedWriter()
                 || (retained.isImportedCopy() && !retained.isImportedPrefix())) {
-              retained.repairedSealedCopy(grant, intent);
+              retained.requireSealedCopyRepair(grant, intent);
               continue; // Only a verified full transfer may change the writer to a copy.
             }
           }
@@ -1732,7 +1736,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       }
       var state = store.read(block.getBlockId());
       if (state.isOriginalSealedWriter()) {
-        state.repairedOriginalSealedCopy(grant, intent);
+        state.requireSealedCopyRepair(grant, intent);
         return null; // Reinspect cannot attest the old writer as a copy.
       }
       if (state.isImportedPrefix()) {
@@ -1747,7 +1751,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       } else {
         state.requireImportedInspection(grant, intent);
         if (!owned.blockDataExists() || !owned.metadataExists()) {
-          state.repairedSealedCopy(grant, intent);
+          state.requireSealedCopyRepair(grant, intent);
           return null; // Classified missing sealed pair needs a full verified replacement.
         }
       }
@@ -1820,7 +1824,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
           || !volume.getStorageID().equals(state.getStorageId())) {
         throw new IOException("Delivery requires exact persistent native storage");
       }
-      File destination = DatanodeUtil.idToBlockDir(volume.getFinalizedDir(pool), block.getBlockId());
+      File destination = DatanodeUtil.idToBlockDir(volume.getFinalizedDir(pool),
+          block.getBlockId());
       if (new File(destination, block.getBlockName()).exists()
           || new File(destination, DatanodeUtil.getMetaName(block.getBlockName(),
               block.getGenerationStamp())).exists()) {
@@ -1927,7 +1932,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       org.apache.hadoop.util.DataChecksum protectedChecksum = null;
       if (DatacenterAsyncReplicaProtection.isProtected(block.getBlockPoolId(), owned.source)) {
         org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaStateStore store =
-            datanode.openDatacenterAsyncReplicaStateStore(block.getBlockPoolId(), pinned.getVolume());
+            datanode.openDatacenterAsyncReplicaStateStore(block.getBlockPoolId(),
+            pinned.getVolume());
         if (store == null) {
           throw new IOException("Protected replica has no activated native metadata store");
         }
@@ -1962,7 +1968,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
         }
         DatacenterAsyncReplicaVerifier.checkDeadline(notAfterMs);
         if (sync) {
-          DatacenterAsyncReplicaVerifier.syncLocation((LocalReplica) current, block.getBlockPoolId());
+          DatacenterAsyncReplicaVerifier.syncLocation((LocalReplica) current,
+              block.getBlockPoolId());
         }
         DatacenterAsyncReplicaVerifier.checkDeadline(notAfterMs);
         return new FinalizedReplicaEvidence(block, storageId, digest, sync);
@@ -4663,6 +4670,8 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
    * @param bpid block pool ID
    * @param scanInfo {@link ScanInfo} for a given block
    */
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   @Override
   public void checkAndUpdate(String bpid, ScanInfo scanInfo)
       throws IOException {

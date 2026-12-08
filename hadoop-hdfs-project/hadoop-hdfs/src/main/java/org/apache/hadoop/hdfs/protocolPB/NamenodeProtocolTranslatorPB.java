@@ -137,9 +137,11 @@ public class NamenodeProtocolTranslatorPB implements NamenodeProtocol,
   public BlocksWithLocations.BlockWithLocations getBlockMovementInfo(ExtendedBlock block,
       DatanodeInfo source) throws IOException {
     GetBlockMovementInfoRequestProto request = GetBlockMovementInfoRequestProto.newBuilder()
-        .setBlock(PBHelperClient.convert(block)).setSource(PBHelperClient.convert((DatanodeID) source))
+        .setBlock(PBHelperClient.convert(block)).setSource(PBHelperClient
+        .convert((DatanodeID) source))
         .build();
-    return PBHelper.convert(ipc(() -> rpcProxy.getBlockMovementInfo(NULL_CONTROLLER, request)).getBlock());
+    return PBHelper.convert(ipc(() -> rpcProxy.getBlockMovementInfo(NULL_CONTROLLER,
+        request)).getBlock());
   }
 
   @Override

@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.server.datanode.fsdataset.impl;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -352,7 +354,7 @@ final class DatacenterAsyncRetirementMover {
       throw new IOException("Retirement requires two regular native files");
     }
     return new FinalizedReplica(state.getBlock().getLocalBlock(), volume,
-        data.getParent().toFile()) {
+        requireParent(data).toFile()) {
       @Override
       public File getBlockFile() {
         return data.toFile();

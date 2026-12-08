@@ -130,7 +130,8 @@ public class Mover {
 
   Mover(NameNodeConnector nnc, Configuration conf, AtomicInteger retryCount,
       Map<Long, Set<DatanodeInfo>> excludedPinnedBlocks) {
-    profileMovementEnabled = conf.getBoolean(NameNodeConnector.MOVER_PROFILE_MOVEMENT_ENABLED_KEY, false);
+    profileMovementEnabled = conf.getBoolean(NameNodeConnector.MOVER_PROFILE_MOVEMENT_ENABLED_KEY,
+        false);
     final long movedWinWidth = conf.getLong(
         DFSConfigKeys.DFS_MOVER_MOVEDWINWIDTH_KEY,
         DFSConfigKeys.DFS_MOVER_MOVEDWINWIDTH_DEFAULT);

@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.server.datanode;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -275,7 +277,7 @@ public final class DatacenterAsyncStorageLayout {
         requireNamespace(header, dn.getBPOfferService(pool).getNamespaceInfo());
         for (String transition : new String[]{"previous", "previous.tmp", "removed.tmp",
             "finalized.tmp", "lastcheckpoint.tmp", "RollingUpgradeInProgress", "trash"}) {
-          if (Files.exists(current.getParent().resolve(transition), LinkOption.NOFOLLOW_LINKS)) {
+          if (Files.exists(requireParent(current).resolve(transition), LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Cannot activate protected pool"
                 + " during native storage transition");
           }
@@ -297,7 +299,7 @@ public final class DatacenterAsyncStorageLayout {
           header.setProperty(GENERATION, guard.getActivationGeneration());
           header.setProperty(DATANODE, dn.getDatanodeUuid());
           header.setProperty(STORAGE, storage);
-          atomicVersion(roots.get(i).getParent().resolve("VERSION"), header);
+          atomicVersion(requireParent(roots.get(i)).resolve("VERSION"), header);
         }
         dn.noteAsyncStorageActivated(pool);
         return guard; // Still STARTUP closed until a typed fresh quorum witness installs.
@@ -497,7 +499,7 @@ public final class DatacenterAsyncStorageLayout {
           throw new IOException("Protected pool loaded another activation generation");
         }
         for (Path root : roots) {
-          Activation activation = readActivation(root.getParent());
+          Activation activation = readActivation(requireParent(root));
           new DatacenterAsyncReplicaStateStore(root.resolve("replicas"), pool,
               dn.getDatanodeUuid(), activation.storage, activation.generation, false);
         }
@@ -525,7 +527,7 @@ public final class DatacenterAsyncStorageLayout {
   private static void atomicVersion(Path target, Properties properties) throws IOException {
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     properties.store(bytes, "Protected pool activation; never strip feature markers");
-    Path temporary = Files.createTempFile(target.getParent(), ".async-version-", ".tmp",
+    Path temporary = Files.createTempFile(requireParent(target), ".async-version-", ".tmp",
         PosixFilePermissions.asFileAttribute(Files.getPosixFilePermissions(target)));
     try {
       try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.WRITE,
@@ -538,7 +540,8 @@ public final class DatacenterAsyncStorageLayout {
       }
       Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE,
           StandardCopyOption.REPLACE_EXISTING);
-      try (FileChannel directory = FileChannel.open(target.getParent(), StandardOpenOption.READ)) {
+      try (FileChannel directory = FileChannel.open(requireParent(target),
+          StandardOpenOption.READ)) {
         directory.force(true);
       }
     } finally {

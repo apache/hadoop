@@ -484,13 +484,15 @@ public class ClientDatanodeProtocolTranslatorPB implements
 
   @Override
   public byte[] repairDatacenterAsyncPrefix(ExtendedBlock block, byte[] grant,
-      boolean requireSync, long notAfterMs, int protocolVersion, String repairId) throws IOException {
+      boolean requireSync, long notAfterMs, int protocolVersion,
+      String repairId) throws IOException {
     if (block == null || grant == null || grant.length == 0
         || grant.length > DatacenterAsyncProof.MAX_BYTES || protocolVersion != 1
         || notAfterMs <= 0 || repairId == null || repairId.length() != 36) {
       throw new IOException("Invalid async receipt request/version");
     }
-    DatacenterAsyncPrefixRepairRequestProto request = DatacenterAsyncPrefixRepairRequestProto.newBuilder()
+    DatacenterAsyncPrefixRepairRequestProto request =
+        DatacenterAsyncPrefixRepairRequestProto.newBuilder()
         .setBlock(PBHelperClient.convert(block)).setRepairGrant(ByteString.copyFrom(grant))
         .setRequireSync(requireSync).setNotAfterMs(notAfterMs)
         .setProtocolVersion(protocolVersion).setRepairId(repairId).build();

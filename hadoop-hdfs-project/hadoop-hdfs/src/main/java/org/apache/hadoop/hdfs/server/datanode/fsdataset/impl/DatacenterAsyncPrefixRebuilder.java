@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.server.datanode.fsdataset.impl;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -80,7 +82,7 @@ final class DatacenterAsyncPrefixRebuilder {
         || (known.isFinalized() && before.size() != known.getVisiblePrefix())) {
       throw new IOException("Protected raw data does not cover the retained prefix/version");
     }
-    Path temporary = Files.createTempFile(metadata.getParent(), ".async-prefix-repair-", ".tmp",
+    Path temporary = Files.createTempFile(requireParent(metadata), ".async-prefix-repair-", ".tmp",
         PosixFilePermissions.asFileAttribute(Files.exists(metadata, LinkOption.NOFOLLOW_LINKS)
             ? Files.getPosixFilePermissions(metadata)
             : PosixFilePermissions.fromString("rw-------")));

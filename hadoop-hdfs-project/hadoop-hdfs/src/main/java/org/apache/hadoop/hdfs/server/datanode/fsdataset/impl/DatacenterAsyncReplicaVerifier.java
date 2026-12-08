@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.server.datanode.fsdataset.impl;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.File;
@@ -214,7 +216,7 @@ final class DatacenterAsyncReplicaVerifier {
       throw new IOException("Async replica directory is outside its native volume");
     }
     current.getFileIoProvider().dirSyncStrict(volume, volume.getRbwDir(pool));
-    for (Path dir = directory; ; dir = dir.getParent()) {
+    for (Path dir = directory; ; dir = requireParent(dir)) {
       current.getFileIoProvider().dirSyncStrict(volume, dir.toFile());
       if (dir.equals(base)) {
         break;

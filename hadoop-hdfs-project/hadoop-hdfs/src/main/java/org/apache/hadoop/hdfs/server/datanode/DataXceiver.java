@@ -891,7 +891,8 @@ class DataXceiver extends Receiver implements Runnable {
         storageId, targetStorageIds, null);
   }
 
-  @SuppressWarnings("checkstyle:ParameterNumber")
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings({"checkstyle:MethodLength", "checkstyle:ParameterNumber"})
   private void writeBlockInternal(final ExtendedBlock block,
       final StorageType storageType,
       final Token<BlockTokenIdentifier> blockToken,
@@ -947,7 +948,8 @@ class DataXceiver extends Receiver implements Runnable {
       checkAccess(replyOut, isClient, block, blockToken, Op.WRITE_BLOCK,
           BlockTokenIdentifier.AccessMode.WRITE, storageTypes, storageIds);
     } else {
-      asyncWrite.check(); // Factory already verified BOTH native transport MAC and bound writer MAC.
+      // The factory already verified the transport MAC and the bound writer MAC.
+      asyncWrite.check();
     }
 
     // check single target for transfer-RBW/Finalized
@@ -995,11 +997,13 @@ class DataXceiver extends Receiver implements Runnable {
         // open a block receiver
         setCurrentBlockReceiver(asyncWrite == null
             ? getBlockReceiver(block, storageType, in, peer.getRemoteAddressString(),
-                peer.getLocalAddressString(), stage, latestGenerationStamp, minBytesRcvd, maxBytesRcvd,
+                peer.getLocalAddressString(), stage, latestGenerationStamp, minBytesRcvd,
+                maxBytesRcvd,
                 clientname, srcDataNode, datanode, requestedChecksum, cachingStrategy,
                 allowLazyPersist, pinning, storageId)
             : new BlockReceiver(block, storageType, in, peer.getRemoteAddressString(),
-                peer.getLocalAddressString(), stage, latestGenerationStamp, minBytesRcvd, maxBytesRcvd,
+                peer.getLocalAddressString(), stage, latestGenerationStamp, minBytesRcvd,
+                maxBytesRcvd,
                 clientname, srcDataNode, datanode, requestedChecksum, cachingStrategy,
                 allowLazyPersist, pinning, storageId, asyncWrite));
         replica = blockReceiver.getReplica();
@@ -1087,9 +1091,11 @@ class DataXceiver extends Receiver implements Runnable {
           }
           if (asyncWrite != null) {
             var base = asyncWrite.getRequest().getWrite().getHeader().getBaseHeader().toBuilder()
-                .setBlock(PBHelperClient.convert(originalBlock)).setToken(PBHelperClient.convert(blockToken));
+                .setBlock(PBHelperClient.convert(originalBlock)).setToken(PBHelperClient
+                .convert(blockToken));
             var forward = asyncWrite.getRequest().getWrite().toBuilder()
-                .setHeader(asyncWrite.getRequest().getWrite().getHeader().toBuilder().setBaseHeader(base))
+                .setHeader(asyncWrite.getRequest().getWrite().getHeader().toBuilder()
+                .setBaseHeader(base))
                 .setStorageType(PBHelperClient.convertStorageType(targetStorageTypes[0]))
                 .setStorageId(targetStorageId).clearTargets().clearTargetStorageTypes()
                 .clearTargetStorageIds().clearTargetPinnings()
@@ -1382,9 +1388,9 @@ class DataXceiver extends Receiver implements Runnable {
     try {
       // check if the block exists or not
       blockSender = new BlockSender(block, 0, -1, false, false, true, datanode, 
-          null, CachingStrategy.newDropBehind(), dnConf.datacenterMovementGuardEnabled);
+          null, CachingStrategy.newDropBehind(), dnConf.isDatacenterMovementGuardEnabled());
 
-      if (dnConf.datacenterMovementGuardEnabled) {
+      if (dnConf.isDatacenterMovementGuardEnabled()) {
         DataNodeFaultInjector.get().afterCopyBlockSenderCreated(block);
       }
 
@@ -1432,6 +1438,8 @@ class DataXceiver extends Receiver implements Runnable {
     datanode.metrics.addCopyBlockOp(elapsed());
   }
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   @Override
   public void replaceBlock(final ExtendedBlock block,
       final StorageType storageType,
@@ -1455,7 +1463,7 @@ class DataXceiver extends Receiver implements Runnable {
       return;
     }
 
-    if (dnConf.datacenterMovementGuardEnabled) {
+    if (dnConf.isDatacenterMovementGuardEnabled()) {
       setCurrentBlockReceiver(null);
     }
     DatacenterMovementTargetGuard.Lease movementLease = null;
@@ -1466,8 +1474,9 @@ class DataXceiver extends Receiver implements Runnable {
     DataInputStream proxyReply = null;
     boolean IoeDuringCopyBlockOperation = false;
     try {
-      if (dnConf.datacenterMovementGuardEnabled) {
-        DatacenterMovementGuard.requireAdmission(dnConf.datacenterMovementGuardTimeoutMs, () -> {
+      if (dnConf.isDatacenterMovementGuardEnabled()) {
+        long admissionTimeout = dnConf.getDatacenterMovementGuardTimeoutMs();
+        DatacenterMovementGuard.requireAdmission(admissionTimeout, () -> {
           BPOfferService pool = datanode.getBPOfferService(block.getBlockPoolId());
           org.apache.hadoop.hdfs.protocolPB.DatanodeProtocolClientSideTranslatorPB active =
               pool == null ? null : pool.getActiveNN();
@@ -1475,9 +1484,10 @@ class DataXceiver extends Receiver implements Runnable {
               datanode.getDNRegistrationForBP(block.getBlockPoolId()), block, delHint, storageType);
         });
         DataNodeFaultInjector.get().afterDatacenterMovementAdmission(block);
-        movementLease = datanode.datacenterMovementTargetGuard.acquire(block);
+        movementLease = datanode.getDatacenterMovementTargetGuard().acquire(block);
         if (movementLease == null) {
-          throw new IOException("Concurrent guarded REPLACE_BLOCK already in progress for " + block);
+          throw new IOException("Concurrent guarded REPLACE_BLOCK already in progress for "
+              + block);
         }
       }
       // Move the block to different storage in the same datanode

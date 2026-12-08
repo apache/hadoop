@@ -120,7 +120,8 @@ public class DataNodeTestUtils {
             for (Object value : blocks.values()) {
               org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo info =
                   (org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo) value;
-              if (info.getStatus() == org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo.
+              if (info.getStatus()
+                  == org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo.
                   BlockStatus.DELETED_BLOCK && info.getBlock().getBlockId() == block.getBlockId()
                   && info.getBlock().getGenerationStamp() == block.getGenerationStamp()) {
                 count++;

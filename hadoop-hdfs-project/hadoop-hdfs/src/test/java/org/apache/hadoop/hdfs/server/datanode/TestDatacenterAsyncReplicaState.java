@@ -931,6 +931,8 @@ public class TestDatacenterAsyncReplicaState {
     var dn = org.mockito.Mockito.mock(DataNode.class);
     org.mockito.Mockito.when(dn.isDatacenterAsyncStorageActivated("BP-state")).thenReturn(true);
     org.mockito.Mockito.when(dn.getBlockPoolTokenSecretManager()).thenReturn(keys);
+    org.mockito.Mockito.when(dn.getDatacenterAsyncDeliveryResourceManager()).thenReturn(
+        new DatacenterAsyncDeliveryResources(new org.apache.hadoop.conf.Configuration(false)));
     org.mockito.Mockito.when(dn.getDatanodeUuid()).thenReturn(target.getDatanodeUuid());
     var guard = org.mockito.Mockito.mock(DatacenterAsyncEpochGuard.class);
     IOException refused = assertThrows(IOException.class, () -> DatacenterAsyncDeliverySender.send(
@@ -944,8 +946,9 @@ public class TestDatacenterAsyncReplicaState {
 
   @Test
   public void testBoundLocalStateKeepsAttemptDigestAndDistinctRepairAuthority() throws Exception {
-    var member = new org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent.Member(
-        target.getDatanodeUuid(), target.getStorageId(), UUID.randomUUID().toString(), "/r1", "dc1");
+    var member = new DatacenterAsyncPipelineIntent.Member(
+        target.getDatanodeUuid(), target.getStorageId(), UUID.randomUUID().toString(), "/r1",
+        "dc1");
     var intent = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent.create(
         41, new ExtendedBlock("BP-state", 101, 4096, 17), 7,
         "a066eb52-bc16-4fe8-86c3-6f33c0e93db4", UUID.randomUUID().toString(), new byte[32],

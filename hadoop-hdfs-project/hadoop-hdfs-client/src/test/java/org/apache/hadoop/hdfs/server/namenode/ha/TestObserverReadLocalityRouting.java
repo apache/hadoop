@@ -361,7 +361,8 @@ public class TestObserverReadLocalityRouting {
     client(true, true, timeout);
     when(servers[2].getHAServiceState()).thenReturn(HAServiceState.STANDBY);
     return (ClientProtocol) org.apache.hadoop.io.retry.RetryProxy.create(
-        ClientProtocol.class, provider, org.apache.hadoop.io.retry.RetryPolicies.TRY_ONCE_THEN_FAIL);
+        ClientProtocol.class, provider,
+        org.apache.hadoop.io.retry.RetryPolicies.TRY_ONCE_THEN_FAIL);
   }
 
   @Test
@@ -393,7 +394,8 @@ public class TestObserverReadLocalityRouting {
     } finally {
       release.countDown();
     }
-    org.junit.jupiter.api.Assertions.assertTrue(done.await(2, java.util.concurrent.TimeUnit.SECONDS));
+    org.junit.jupiter.api.Assertions.assertTrue(done.await(2,
+        java.util.concurrent.TimeUnit.SECONDS));
     verify(servers[2], never()).getFileInfo("/file");
   }
 

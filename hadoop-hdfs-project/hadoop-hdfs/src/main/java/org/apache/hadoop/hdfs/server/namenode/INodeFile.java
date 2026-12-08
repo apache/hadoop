@@ -562,7 +562,8 @@ public class INodeFile extends INodeWithAdditionalFields
     return attr == null ? null : DatacenterFilePolicy.fromBytes(attr.getValue());
   }
 
-  public DatacenterFilePolicy validateDatacenterFilePolicy(BlockManager manager) throws IOException {
+  public DatacenterFilePolicy validateDatacenterFilePolicy(BlockManager manager)
+      throws IOException {
     DatacenterFilePolicy profile = getDatacenterFilePolicy();
     if (profile != null) {
       profile.validateReplication(getFileReplication());

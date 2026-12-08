@@ -76,7 +76,8 @@ public class TestDatacenterMixedRollingUpgrade {
     assertTrue(result.contains("MIXED_HA_DONE async=" + async), result);
     String current = Files.readString(directory.resolve("current-nn.log"));
     assertTrue(current.contains("MIXED_CURRENT_READY layout=-70 effective=-67"), current);
-    assertTrue(current.contains("hadoop-multidc/hadoop-hdfs-project/hadoop-hdfs/target/classes"), current);
+    assertTrue(current.contains("hadoop-multidc/hadoop-hdfs-project/hadoop-hdfs/target/classes"),
+        current);
     System.out.println("MIXED_HA_ARTIFACT async=" + async + " directory=" + directory
         + " currentLog=" + directory.resolve("current-nn.log"));
   }
@@ -105,7 +106,8 @@ public class TestDatacenterMixedRollingUpgrade {
       watchdog.setDaemon(true);
       watchdog.start();
       Runtime.getRuntime().addShutdownHook(new Thread(node::stop));
-      System.out.println("MIXED_CURRENT_READY layout=" + NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION
+      System.out.println("MIXED_CURRENT_READY layout="
+          + NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION
           + " effective=" + node.getNamesystem().getEffectiveLayoutVersion()
           + " pid=" + ProcessHandle.current().pid() + " code="
           + NameNode.class.getProtectionDomain().getCodeSource().getLocation());

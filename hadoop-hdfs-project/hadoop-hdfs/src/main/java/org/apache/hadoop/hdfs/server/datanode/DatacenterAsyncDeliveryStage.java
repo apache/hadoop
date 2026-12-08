@@ -17,6 +17,8 @@
  */
 package org.apache.hadoop.hdfs.server.datanode;
 
+import static org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPaths.requireParent;
+
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -496,11 +498,12 @@ public final class DatacenterAsyncDeliveryStage implements AutoCloseable {
     }
   }
   private void cleanup() throws IOException {
+    Path parent = requireParent(directory);
     for (String name : new String[]{"verified", "data", "meta", "intent"}) {
       Files.deleteIfExists(directory.resolve(name));
     }
     Files.deleteIfExists(directory);
-    forceDirectory(directory.getParent());
+    forceDirectory(parent);
   }
   /**
    * Release only private duplicate payload after a successful native publication.

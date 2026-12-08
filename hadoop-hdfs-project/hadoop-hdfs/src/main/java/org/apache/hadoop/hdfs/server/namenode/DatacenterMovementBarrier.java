@@ -47,7 +47,8 @@ final class DatacenterMovementBarrier {
       for (XAttr attribute : attributes) {
         if (org.apache.hadoop.hdfs.server.blockmanagement.DatacenterFilePolicy.XATTR_NAME
             .equals(XAttrHelper.getPrefixedName(attribute))) {
-          throw new IOException("Unsealed datacenter prototype profiles require controlled migration");
+          throw new IOException("Unsealed datacenter prototype profiles require controlled "
+              + "migration");
         }
       }
     }
@@ -69,7 +70,8 @@ final class DatacenterMovementBarrier {
   }
 
   static void ensureActivated(FSNamesystem ns) throws IOException {
-    ns.requireEffectiveLayoutVersionForFeature(NameNodeLayoutVersion.Feature.DATACENTER_MOVEMENT_GUARD);
+    ns.requireEffectiveLayoutVersionForFeature(
+        NameNodeLayoutVersion.Feature.DATACENTER_MOVEMENT_GUARD);
     ns.writeLock(RwLockMode.BM);
     try {
       ns.getBlockManager().requireGuardedLiveDatanodes();

@@ -150,7 +150,8 @@ public class TestDatacenterRecoveryCleanup {
     block.getUnderConstructionFeature().addReplicaIfNotPresent(storages[2],
         new Block(42, 511, generation), state);
     assertTrue(manager.markDatacenterRecoveryReplicasAsCorrupt(old, block, participants()));
-    assertFalse(manager.corruptReplicas.isReplicaCorrupt(block, storages[2].getDatanodeDescriptor()));
+    assertFalse(manager.corruptReplicas.isReplicaCorrupt(block,
+        storages[2].getDatanodeDescriptor()));
     assertNull(block.findStorageInfo(storages[2].getDatanodeDescriptor()));
   }
 
@@ -160,7 +161,8 @@ public class TestDatacenterRecoveryCleanup {
         new Block(42, 511, 2), ReplicaState.FINALIZED);
     storages[2].addBlock(block, block);
     assertTrue(manager.markDatacenterRecoveryReplicasAsCorrupt(old, block, participants()));
-    assertFalse(manager.corruptReplicas.isReplicaCorrupt(block, storages[2].getDatanodeDescriptor()));
+    assertFalse(manager.corruptReplicas.isReplicaCorrupt(block,
+        storages[2].getDatanodeDescriptor()));
     assertNotNull(block.findStorageInfo(storages[2].getDatanodeDescriptor()));
     assertEquals(3, manager.countNodes(block).liveReplicas());
   }
@@ -185,7 +187,8 @@ public class TestDatacenterRecoveryCleanup {
   }
   @ParameterizedTest
   @EnumSource(value = ReplicaState.class, names = {"RBW", "RWR"})
-  public void testReplayRetainsOldReplicaAndRequeuesExactGenerationAfterQueueClear(ReplicaState state)
+  public void testReplayRetainsOldReplicaAndRequeuesExactGenerationAfterQueueClear(
+      ReplicaState state)
       throws Exception {
     block.getUnderConstructionFeature().addReplicaIfNotPresent(storages[2], old, state);
     when(namesystem.getFSDirectory()).thenReturn(

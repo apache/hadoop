@@ -171,7 +171,8 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
     this.ctxt = context;
     nativeMovementPolicy = org.apache.hadoop.util.ReflectionUtils.newInstance(
         BlockPlacementPolicyDefault.class, conf);
-    nativeMovementPolicy.initialize(conf, null, org.apache.hadoop.net.NetworkTopology.getInstance(conf), null);
+    nativeMovementPolicy.initialize(conf, null,
+        org.apache.hadoop.net.NetworkTopology.getInstance(conf), null);
     this.storageMovementNeeded = new BlockStorageMovementNeeded(context);
     this.storageMovementsMonitor = new BlockStorageMovementAttemptedItems(
         this, storageMovementNeeded, context);
@@ -248,6 +249,8 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
     return isRunning;
   }
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   @Override
   public void run() {
     while (isRunning) {
@@ -418,7 +421,8 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
   private long remainingStorageMoves(HdfsLocatedFileStatus file, BlockStoragePolicy policy) {
     long remaining = 0;
     for (LocatedBlock block : file.getLocatedBlocks().getLocatedBlocks()) {
-      List<StorageType> expected = new ArrayList<>(policy.chooseStorageTypes(file.getReplication()));
+      List<StorageType> expected =
+          new ArrayList<>(policy.chooseStorageTypes(file.getReplication()));
       List<StorageType> existing = new ArrayList<>(Arrays.asList(block.getStorageTypes()));
       removeOverlapBetweenStorageTypes(expected, existing, true);
       remaining += expected.size();
@@ -521,7 +525,8 @@ public class StoragePolicySatisfier implements SPSService, Runnable {
       status = BlocksMovingAnalysis.Status.FEW_LOW_REDUNDANCY_BLOCKS;
     }
     Map<Block, Set<StorageTypeNodePair>> assignedBlocks = new HashMap<>();
-    if (!blockMovingInfos.isEmpty() && blocks.stream().anyMatch(LocatedBlock::isProfileMovementRequired)) {
+    if (!blockMovingInfos.isEmpty()
+        && blocks.stream().anyMatch(LocatedBlock::isProfileMovementRequired)) {
       for (BlockMovingInfo move : blockMovingInfos) {
         assignedBlocks.computeIfAbsent(move.getBlock(), ignored -> new HashSet<>())
             .add(new StorageTypeNodePair(move.getTargetStorageType(), move.getTarget()));

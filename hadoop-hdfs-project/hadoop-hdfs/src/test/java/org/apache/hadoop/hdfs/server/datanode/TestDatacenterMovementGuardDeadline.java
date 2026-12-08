@@ -38,7 +38,7 @@ public class TestDatacenterMovementGuardDeadline {
   @Test
   public void testPositiveTimeoutRequiredOnlyWhenGuardEnabled() {
     Configuration conf = new HdfsConfiguration();
-    assertEquals(5000, new DNConf(new Configured(conf)).datacenterMovementGuardTimeoutMs);
+    assertEquals(5000, new DNConf(new Configured(conf)).getDatacenterMovementGuardTimeoutMs());
     conf.setLong(DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_TIMEOUT_MS_KEY, 0);
     assertDoesNotThrow(() -> new DNConf(new Configured(conf)));
     conf.setBoolean(DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_ENABLED_KEY, true);

@@ -128,7 +128,8 @@ public class DatanodeProtocolClientSideTranslatorPB implements
 
   @Override
   public void confirmDatacenterAsyncInstallation(DatanodeRegistration registration,
-      String boot, byte[] witness, int protocolVersion, int freshWriterProtocol) throws IOException {
+      String boot, byte[] witness, int protocolVersion,
+      int freshWriterProtocol) throws IOException {
     if (freshWriterProtocol < 0 || freshWriterProtocol > 1) {
       throw new IOException("Unsupported fresh async writer protocol");
     }
@@ -164,7 +165,8 @@ public class DatanodeProtocolClientSideTranslatorPB implements
         // Registration identity is needed; exported block KEY BYTES are not.
         .setRegistration(PBHelper.convert(registration).toBuilder().setKeys(PBHelper.convert(
             org.apache.hadoop.hdfs.security.token.block.ExportedBlockKeys.DUMMY_KEYS)))
-        .setChallenge(challenge).setNotAfterMs(notAfterMs).setProtocolVersion(protocolVersion).build();
+        .setChallenge(challenge).setNotAfterMs(notAfterMs).setProtocolVersion(protocolVersion)
+        .build();
     var response = ipc(() -> rpcProxy.requestDatacenterAsyncAuthority(NULL_CONTROLLER, request));
     if (response.getAuthorityProof().isEmpty() || response.getAuthorityProof().size()
         > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAuthorityProof.MAX_BYTES) {
@@ -302,7 +304,8 @@ public class DatanodeProtocolClientSideTranslatorPB implements
     for (StorageReceivedDeletedBlocks storageBlock : receivedAndDeletedBlocks) {
       StorageReceivedDeletedBlocksProto.Builder repBuilder = 
           StorageReceivedDeletedBlocksProto.newBuilder();
-      repBuilder.setStorageUuid(storageBlock.getStorage().getStorageID());  // Set for wire compatibility.
+      repBuilder.setStorageUuid(storageBlock.getStorage().getStorageID());
+          // Set for wire compatibility.
       repBuilder.setStorage(PBHelperClient.convert(storageBlock.getStorage()));
       for (ReceivedDeletedBlockInfo rdBlock : storageBlock.getBlocks()) {
         repBuilder.addBlocks(PBHelper.convert(rdBlock));
@@ -324,7 +327,8 @@ public class DatanodeProtocolClientSideTranslatorPB implements
   @Override
   public boolean checkDatacenterBlockMovement(DatanodeRegistration target, ExtendedBlock block,
       String sourceUuid, org.apache.hadoop.fs.StorageType storageType) throws IOException {
-    CheckDatacenterBlockMovementRequestProto request = CheckDatacenterBlockMovementRequestProto.newBuilder()
+    CheckDatacenterBlockMovementRequestProto request =
+        CheckDatacenterBlockMovementRequestProto.newBuilder()
         .setTarget(PBHelper.convert(target)).setBlock(PBHelperClient.convert(block))
         .setSourceUuid(sourceUuid).setStorageType(PBHelperClient.convertStorageType(storageType)).build();
     return ipc(() -> rpcProxy.checkDatacenterBlockMovement(NULL_CONTROLLER, request)).getAllowed();

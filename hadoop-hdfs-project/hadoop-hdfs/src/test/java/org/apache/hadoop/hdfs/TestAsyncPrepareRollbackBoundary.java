@@ -107,7 +107,8 @@ public class TestAsyncPrepareRollbackBoundary {
         for (java.io.File file : cluster.getJournalCluster()
             .getCurrentDir(i, MiniQJMHACluster.NAMESERVICE).listFiles()) {
           if (file.getName().matches("edits_[0-9]+-[0-9]+")
-              && Long.parseLong(file.getName().substring(file.getName().indexOf('-') + 1)) == boundary) {
+              && Long.parseLong(file.getName().substring(file.getName().indexOf('-')
+              + 1)) == boundary) {
             aligned++;
           }
         }
@@ -125,7 +126,8 @@ public class TestAsyncPrepareRollbackBoundary {
       dfs.transitionToActive(0);
       try (DistributedFileSystem rolled = client(uri, conf)) {
         assertTrue(rolled.exists(retained));
-        assertFalse(rolled.exists(removed), "Discarded edits must not return through the JN RPC cache");
+        assertFalse(rolled.exists(removed),
+            "Discarded edits must not return through the JN RPC cache");
         assertNull(rolled.rollingUpgrade(RollingUpgradeAction.QUERY));
         assertTrue(rolled.mkdirs(newWrite));
       }
@@ -139,9 +141,11 @@ public class TestAsyncPrepareRollbackBoundary {
       for (int i = 0; i < 3; i++) {
         assertSame(journals[i], cluster.getJournalCluster().getJournalNode(i));
       }
-      System.out.println("WARM_CURRENT_JOURNAL_ROLLBACK journals=3 noJnRestart=true rollbackAsyncNn=false"
+      System.out.println("WARM_CURRENT_JOURNAL_ROLLBACK journals=3 noJnRestart=true "
+          + "rollbackAsyncNn=false"
           + " discardedEditsAbsent=true beforeBoundaryPreserved=true newWriteSurvivesRestart=true"
-          + " finalizedOnlyPrepare=" + finalizedPrepare + " batch=" + batch + " directory=" + directory);
+          + " finalizedOnlyPrepare=" + finalizedPrepare + " batch=" + batch + " directory="
+              + directory);
     } finally {
       if (cluster != null) {
         cluster.shutdown();

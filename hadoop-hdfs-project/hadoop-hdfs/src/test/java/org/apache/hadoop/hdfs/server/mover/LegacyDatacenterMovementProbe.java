@@ -58,7 +58,8 @@ public final class LegacyDatacenterMovementProbe {
     }
     java.nio.file.Path expected = java.nio.file.Paths.get(
         System.getProperty("hdfs.multidc.compat.expected.baseline"));
-    for (Class<?> productionClass : new Class<?>[]{Sender.class, Mover.class, PBHelperClient.class}) {
+    for (Class<?> productionClass : new Class<?>[]{Sender.class, Mover.class,
+        PBHelperClient.class}) {
       java.nio.file.Path actual = java.nio.file.Paths.get(
           productionClass.getProtectionDomain().getCodeSource().getLocation().toURI());
       if (!actual.startsWith(expected)) {
@@ -66,8 +67,10 @@ public final class LegacyDatacenterMovementProbe {
       }
     }
     System.out.println("LEGACY_LAYOUT=" + NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION);
-    System.out.println("LEGACY_SENDER_CODE=" + Sender.class.getProtectionDomain().getCodeSource().getLocation());
-    System.out.println("LEGACY_MOVER_CODE=" + Mover.class.getProtectionDomain().getCodeSource().getLocation());
+    System.out.println("LEGACY_SENDER_CODE="
+        + Sender.class.getProtectionDomain().getCodeSource().getLocation());
+    System.out.println("LEGACY_MOVER_CODE="
+        + Mover.class.getProtectionDomain().getCodeSource().getLocation());
     if (args[0].equals("mover")) {
       // Child JVM must use the same metrics naming mode as its MiniCluster fixture.
       org.apache.hadoop.metrics2.lib.DefaultMetricsSystem.setMiniClusterMode(true);
@@ -84,9 +87,12 @@ public final class LegacyDatacenterMovementProbe {
       throw new AssertionError("Unknown probe mode");
     }
     Base64.Decoder decoder = Base64.getDecoder();
-    ExtendedBlock block = PBHelperClient.convert(HdfsProtos.ExtendedBlockProto.parseFrom(decoder.decode(args[2])));
-    DatanodeInfo source = PBHelperClient.convert(HdfsProtos.DatanodeInfoProto.parseFrom(decoder.decode(args[3])));
-    DatanodeInfo target = PBHelperClient.convert(HdfsProtos.DatanodeInfoProto.parseFrom(decoder.decode(args[4])));
+    ExtendedBlock block = PBHelperClient.convert(HdfsProtos.ExtendedBlockProto.parseFrom(decoder
+        .decode(args[2])));
+    DatanodeInfo source = PBHelperClient.convert(HdfsProtos.DatanodeInfoProto.parseFrom(decoder
+        .decode(args[3])));
+    DatanodeInfo target = PBHelperClient.convert(HdfsProtos.DatanodeInfoProto.parseFrom(decoder
+        .decode(args[4])));
     try (Socket socket = new Socket()) {
       socket.connect(NetUtils.createSocketAddr(target.getXferAddr()), 5000);
       socket.setSoTimeout(15000);

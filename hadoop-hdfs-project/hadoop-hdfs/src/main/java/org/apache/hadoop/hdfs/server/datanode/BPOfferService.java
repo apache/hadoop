@@ -108,7 +108,8 @@ class BPOfferService {
     return controller.openPacketWriter(request, client);
   }
 
-  byte[] datacenterAsyncPrefixRepair(byte[] grant, ExtendedBlock block, boolean sync, long deadline, String repairId)
+  byte[] datacenterAsyncPrefixRepair(byte[] grant, ExtendedBlock block, boolean sync, long deadline,
+      String repairId)
       throws IOException {
     DatacenterAsyncAuthorityController controller = asyncAuthority;
     if (controller == null) {

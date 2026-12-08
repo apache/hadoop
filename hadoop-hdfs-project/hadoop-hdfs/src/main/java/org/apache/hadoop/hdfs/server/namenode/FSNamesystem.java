@@ -898,6 +898,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    *                         step. For Secondary NN this should be set to true.
    * @throws IOException on bad configuration
    */
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   FSNamesystem(Configuration conf, FSImage fsImage, boolean ignoreRetryCache)
       throws IOException {
     datacenterAsyncNamespace =
@@ -2998,6 +3000,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
         true);
   }
 
+  // Keep the existing protocol or recovery arguments explicit at this boundary.
+  @SuppressWarnings("checkstyle:ParameterNumber")
   private HdfsFileStatus startFileMode(String src, PermissionStatus permissions,
       String holder, String clientMachine, EnumSet<CreateFlag> flag,
       boolean createParent, short replication, long blockSize,
@@ -3018,6 +3022,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     return status;
   }
 
+  // Keep the existing protocol or recovery arguments explicit at this boundary.
+  @SuppressWarnings("checkstyle:ParameterNumber")
   private HdfsFileStatus startFileInt(String src,
       PermissionStatus permissions, String holder, String clientMachine,
       EnumSet<CreateFlag> flag, boolean createParent, short replication,
@@ -3395,9 +3401,22 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
 
   /** Internal fresh allocation result. Public stream admission remains disabled. */
   static final class AsyncAllocation {
-    final LocatedBlock located;
-    final org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation reserved;
-    final byte[] grant;
+    private final LocatedBlock located;
+    private final org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation
+        reserved;
+    private final byte[] grant;
+
+    LocatedBlock located() {
+      return located;
+    }
+
+    org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation reserved() {
+      return reserved;
+    }
+
+    byte[] grant() {
+      return grant.clone();
+    }
     private AsyncAllocation(LocatedBlock located,
         org.apache.hadoop.hdfs.server.blockmanagement.DatacenterAsyncBacklog.Reservation reserved,
         byte[] grant) {
@@ -4738,6 +4757,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    *         false if block recovery has been initiated. Since the lease owner
    *         has been changed and logged, caller should call logSync().
    */
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   boolean internalReleaseLease(Lease lease, String src, INodesInPath iip,
       String recoveryLeaseHolder) throws IOException {
     LOG.info("Recovering " + lease + ", src=" + src);
@@ -5038,6 +5059,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     return inode == null ? null : inode.asFile();
   }
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   void commitBlockSynchronization(ExtendedBlock oldBlock,
       long newgenerationstamp, long newlength,
       boolean closeFile, boolean deleteblock, DatanodeID[] newtargets,

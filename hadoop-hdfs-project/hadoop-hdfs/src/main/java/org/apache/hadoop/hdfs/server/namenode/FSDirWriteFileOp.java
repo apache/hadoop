@@ -375,6 +375,8 @@ class FSDirWriteFileOp {
    * For description of parameters and exceptions thrown see
    * {@link ClientProtocol#create}
    */
+  // Keep the existing protocol or recovery arguments explicit at this boundary.
+  @SuppressWarnings("checkstyle:ParameterNumber")
   static HdfsFileStatus startFile(
       FSNamesystem fsn, INodesInPath iip,
       PermissionStatus permissions, String holder, String clientMachine,

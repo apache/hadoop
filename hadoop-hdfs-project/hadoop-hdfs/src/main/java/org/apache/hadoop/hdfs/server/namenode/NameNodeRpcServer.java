@@ -282,6 +282,8 @@ public class NameNodeRpcServer implements NamenodeProtocols {
   // Users who can override the client info
   private final String[] ipProxyUsers;
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   public NameNodeRpcServer(Configuration conf, NameNode nn)
       throws IOException {
     this.nn = nn;
@@ -1618,9 +1620,11 @@ public class NameNodeRpcServer implements NamenodeProtocols {
   public byte[] allocateDatacenterAsyncBlock(String src, long fileId, String holder,
       ExtendedBlock previous, org.apache.hadoop.util.DataChecksum checksum) throws IOException {
     checkNNStartup();
-    var allocation = namesystem.allocateDatacenterAsyncBlock(src, fileId, holder, previous, checksum);
+    var allocation = namesystem.allocateDatacenterAsyncBlock(src, fileId, holder, previous,
+        checksum);
     return org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAllocation.create(
-        allocation.located, allocation.reserved.getPipelineIntent(), allocation.grant).toBytes();
+        allocation.located(), allocation.reserved().getPipelineIntent(),
+        allocation.grant()).toBytes();
   }
 
   @Override
@@ -1632,7 +1636,8 @@ public class NameNodeRpcServer implements NamenodeProtocols {
 
   @Override
   public void commitDatacenterAsyncPrefix(String src, long fileId, String holder,
-      ExtendedBlock prefix, String boundary, boolean sync, List<byte[]> receipts) throws IOException {
+      ExtendedBlock prefix, String boundary, boolean sync,
+      List<byte[]> receipts) throws IOException {
     checkNNStartup();
     namesystem.commitDatacenterAsyncPrefix(src, fileId, holder, prefix, boundary, sync, receipts);
   }
@@ -2075,7 +2080,8 @@ public class NameNodeRpcServer implements NamenodeProtocols {
 
   @Override
   public void confirmDatacenterAsyncInstallation(DatanodeRegistration registration,
-      String boot, byte[] witness, int protocolVersion, int freshWriterProtocol) throws IOException {
+      String boot, byte[] witness, int protocolVersion,
+      int freshWriterProtocol) throws IOException {
     checkNNStartup();
     if (freshWriterProtocol < 0 || freshWriterProtocol > 1) {
       throw new IOException("Unsupported fresh async writer protocol");

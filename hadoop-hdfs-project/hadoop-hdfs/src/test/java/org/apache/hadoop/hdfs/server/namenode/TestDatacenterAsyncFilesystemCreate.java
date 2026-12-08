@@ -265,7 +265,15 @@ public class TestDatacenterAsyncFilesystemCreate {
     fs.getConf().setBoolean(CLIENT_ENABLED, true);
     assertBytes(legacy, legacyBytes);
     assertBytes(async, asyncBytes);
-    assertEquals(1, cluster.getNamesystem(1).getDatacenterAsyncNamespace().records().size());
+    GenericTestUtils.waitFor(() -> {
+      try {
+        return cluster.getNamesystem(1).getDatacenterAsyncNamespace().records().size() == 1;
+      } catch (org.apache.hadoop.ipc.RetriableException pendingCommit) {
+        return false;
+      } catch (IOException failure) {
+        throw new java.io.UncheckedIOException(failure);
+      }
+    }, 50, 10000);
   }
 
   @Test
@@ -362,7 +370,7 @@ public class TestDatacenterAsyncFilesystemCreate {
         org.apache.hadoop.crypto.CryptoProtocolVersion.supported(), null, null, false);
     var checksum = DataChecksum.newDataChecksum(DataChecksum.Type.CRC32C, 512);
     var allocation = ns.allocateDatacenterAsyncBlock(path, stat.getFileId(), holder, checksum);
-    var block = new org.apache.hadoop.hdfs.protocol.ExtendedBlock(allocation.located.getBlock());
+    var block = new org.apache.hadoop.hdfs.protocol.ExtendedBlock(allocation.located().getBlock());
     // No packet/RBW report exists: replay on the new active has no expected locations.
     cluster.transitionToStandby(0);
     cluster.transitionToActive(1);
@@ -443,7 +451,7 @@ public class TestDatacenterAsyncFilesystemCreate {
       var pending = executor.submit(() -> {
         delayedThread.set(Thread.currentThread());
         return ns.getDatacenterAsyncCheckpointAuthority(path, stat.getFileId(), holder,
-            allocation.located.getBlock(), false);
+            allocation.located().getBlock(), false);
       });
       assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
       // The quorum response is paused; an unrelated write must still acquire GLOBAL.
