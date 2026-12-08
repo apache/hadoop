@@ -5572,7 +5572,7 @@
   <value>3600</value>
   <description>
     Timeout in seconds for excess redundancy block. If this value is 0 or less,
-    then it will default to 3600 minutes.
+    then it will default to 3600 seconds.
   </description>
 </property>
 
