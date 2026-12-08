@@ -49,6 +49,7 @@ import org.apache.hadoop.hdfs.MiniDFSCluster;
 import org.apache.hadoop.hdfs.client.HdfsClientConfigKeys;
 import org.apache.hadoop.hdfs.qjournal.MiniQJMHACluster;
 import org.apache.hadoop.hdfs.server.namenode.NameNodeAdapter;
+import org.apache.hadoop.ipc.Server;
 import org.apache.hadoop.ipc.StandbyException;
 import org.apache.hadoop.security.AccessControlException;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -67,6 +68,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Real QJM, RPC, namespace and data reads with three electable NameNodes. */
 @Timeout(120)
@@ -472,6 +475,22 @@ public class TestStandbyReadReplica {
   }
 
   @Test
+  public void testStandbyRejectsAQueuedCallWithoutItsOriginalStateId() throws Exception {
+    Server.Call call = mock(Server.Call.class);
+    when(call.isCallCoordinated()).thenReturn(true);
+    when(call.getRpcMethodName()).thenReturn("getFileInfo");
+    // Active may clamp the state ID before the call runs in the new Standby role.
+    when(call.isClientStateIdPreserved()).thenReturn(false);
+    Server.getCurCall().set(call);
+    try {
+      assertThrows(StandbyException.class,
+          () -> cluster.getNameNodeRpc(2).getFileInfo("/"));
+    } finally {
+      Server.getCurCall().remove();
+    }
+  }
+
+  @Test
   public void testServiceRpcRejectsUnalignedClient() throws Exception {
     Path path = new Path("/service-rpc");
     dfs.mkdirs(path);
@@ -509,9 +528,15 @@ public class TestStandbyReadReplica {
     Token<DelegationTokenIdentifier> token = dfs.getDelegationToken(user.getShortUserName());
     cluster.rollEditLogAndTail(0);
     cluster.triggerBlockReports();
+    // Put the lagging Standby on the path to Active for the initial msync.
+    Configuration tokenReaderConf = new Configuration(conf);
+    String ns = conf.get(DFSConfigKeys.DFS_NAMESERVICES);
+    tokenReaderConf.setBoolean(ReadReplicaLocality.ENABLED_KEY + "." + ns, false);
+    tokenReaderConf.set(DFSConfigKeys.DFS_HA_NAMENODES_KEY_PREFIX + "." + ns, "nn2,nn1,nn0");
     user.addToken(token);
     user.doAs((PrivilegedExceptionAction<Void>) () -> {
-      try (DistributedFileSystem reader = (DistributedFileSystem) FileSystem.newInstance(conf)) {
+      try (DistributedFileSystem reader =
+          (DistributedFileSystem) FileSystem.newInstance(tokenReaderConf)) {
         assertEquals(128, DFSTestUtil.readFileBuffer(reader, path).length);
         assertTrue(HATestUtil.isSentToAnyOfNameNodes(reader, cluster, 2));
       }
@@ -523,7 +548,7 @@ public class TestStandbyReadReplica {
     invalid.addToken(new Token<>(token.getIdentifier(), wrongPassword,
         token.getKind(), token.getService()));
     invalid.doAs((PrivilegedExceptionAction<Void>) () -> {
-      try (FileSystem reader = FileSystem.newInstance(conf)) {
+      try (FileSystem reader = FileSystem.newInstance(tokenReaderConf)) {
         assertThrows(IOException.class, () -> reader.getFileStatus(path));
       }
       return null;
