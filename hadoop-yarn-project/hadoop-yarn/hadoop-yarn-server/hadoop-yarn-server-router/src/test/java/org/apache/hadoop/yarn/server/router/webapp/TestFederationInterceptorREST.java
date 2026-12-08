@@ -64,10 +64,12 @@ import org.apache.hadoop.yarn.api.records.QueueACL;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.exceptions.YarnException;
 import org.apache.hadoop.yarn.exceptions.YarnRuntimeException;
+import org.apache.hadoop.yarn.server.router.RouterMetrics;
 import org.apache.hadoop.yarn.server.federation.policies.manager.UniformBroadcastPolicyManager;
 import org.apache.hadoop.yarn.server.federation.store.impl.MemoryFederationStateStore;
 import org.apache.hadoop.yarn.server.federation.store.records.SubClusterId;
 import org.apache.hadoop.yarn.server.federation.store.records.SubClusterInfo;
+import org.apache.hadoop.yarn.server.federation.store.records.ReservationHomeSubCluster;
 import org.apache.hadoop.yarn.server.federation.store.records.SubClusterRegisterRequest;
 import org.apache.hadoop.yarn.server.federation.store.records.SubClusterState;
 import org.apache.hadoop.yarn.server.federation.store.records.GetApplicationHomeSubClusterRequest;
@@ -150,6 +152,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.apache.hadoop.yarn.conf.YarnConfiguration.RM_DELEGATION_KEY_UPDATE_INTERVAL_DEFAULT;
 import static org.apache.hadoop.yarn.conf.YarnConfiguration.RM_DELEGATION_KEY_UPDATE_INTERVAL_KEY;
@@ -166,9 +171,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -425,9 +433,79 @@ public class TestFederationInterceptorREST extends BaseRouterWebServicesTest {
 
     AppState appState = new AppState("KILLED");
 
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    long killedBefore = metrics.getNumSucceededAppsKilled();
+    long retrievedBefore = metrics.getNumSucceededAppsRetrieved();
     Response responseKill =
         interceptor.updateAppState(appState, null, appId.toString());
     assertNotNull(responseKill);
+    assertEquals(killedBefore + 1, metrics.getNumSucceededAppsKilled());
+    assertEquals(retrievedBefore, metrics.getNumSucceededAppsRetrieved());
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(ints = {200, 202, 302, 403, 500})
+  public void testForceKillApplicationResponseMetrics(Integer status) throws Exception {
+    ApplicationId appId = ApplicationId.newInstance(1L, 1);
+    AppState appState = new AppState(YarnApplicationState.KILLED.name());
+    DefaultRequestInterceptorREST remote = mock(DefaultRequestInterceptorREST.class);
+    TestableFederationInterceptorREST forwardingInterceptor =
+        mockApplicationInterceptor(appId, remote);
+
+    try (Response response = status == null ? null : Response.status(status).build()) {
+      when(remote.updateAppState(appState, null, appId.toString())).thenReturn(response);
+      RouterMetrics metrics = RouterMetrics.getMetrics();
+      long successes = metrics.getNumSucceededAppsKilled();
+      int failures = metrics.getAppsFailedKilled();
+
+      assertSame(response, forwardingInterceptor.updateAppState(appState, null, appId.toString()));
+
+      boolean successful = status != null && status >= 200 && status < 300;
+      assertEquals(successes + (successful ? 1 : 0), metrics.getNumSucceededAppsKilled());
+      assertEquals(failures + (successful ? 0 : 1), metrics.getAppsFailedKilled());
+    }
+  }
+
+  @Test
+  public void testUpdateAppStateWithoutKillLeavesKillMetricsUnchanged() throws Exception {
+    ApplicationId appId = ApplicationId.newInstance(1L, 1);
+    AppState appState = new AppState(YarnApplicationState.RUNNING.name());
+    DefaultRequestInterceptorREST remote = mock(DefaultRequestInterceptorREST.class);
+    TestableFederationInterceptorREST forwardingInterceptor =
+        mockApplicationInterceptor(appId, remote);
+
+    try (Response response = Response.ok(appState).build()) {
+      when(remote.updateAppState(appState, null, appId.toString())).thenReturn(response);
+      RouterMetrics metrics = RouterMetrics.getMetrics();
+      long successes = metrics.getNumSucceededAppsKilled();
+      int failures = metrics.getAppsFailedKilled();
+
+      assertSame(response, forwardingInterceptor.updateAppState(appState, null, appId.toString()));
+
+      assertEquals(successes, metrics.getNumSucceededAppsKilled());
+      assertEquals(failures, metrics.getAppsFailedKilled());
+    }
+  }
+
+  @Test
+  public void testForceKillApplicationForwardingExceptionMetrics() throws Exception {
+    ApplicationId appId = ApplicationId.newInstance(1L, 1);
+    AppState appState = new AppState(YarnApplicationState.KILLED.name());
+    DefaultRequestInterceptorREST remote = mock(DefaultRequestInterceptorREST.class);
+    TestableFederationInterceptorREST forwardingInterceptor =
+        mockApplicationInterceptor(appId, remote);
+    IOException failure = new IOException("ResourceManager unavailable");
+    when(remote.updateAppState(appState, null, appId.toString())).thenThrow(failure);
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    long successes = metrics.getNumSucceededAppsKilled();
+    int failures = metrics.getAppsFailedKilled();
+
+    assertSame(failure, assertThrows(IOException.class,
+        () -> forwardingInterceptor.updateAppState(appState, null, appId.toString())));
+
+    assertEquals(successes, metrics.getNumSucceededAppsKilled());
+    assertEquals(failures + 1, metrics.getAppsFailedKilled());
   }
 
   /**
@@ -1303,9 +1381,16 @@ public class TestFederationInterceptorREST extends BaseRouterWebServicesTest {
     ReservationUpdateRequestInfo updateRequestInfo = new ReservationUpdateRequestInfo();
     updateRequestInfo.setReservationId(reservationId.toString());
     updateRequestInfo.setReservationDefinition(reservationDefinitionInfo);
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    long updatedBefore = metrics.getNumSucceededUpdateReservationRetrieved();
+    long deletedBefore = metrics.getNumSucceededDeleteReservationRetrieved();
+    int failuresBefore = metrics.getUpdateReservationFailedRetrieved();
     Response updateReservationResp = interceptor.updateReservation(updateRequestInfo, null);
     assertNotNull(updateReservationResp);
     assertEquals(Status.OK.getStatusCode(), updateReservationResp.getStatus());
+    assertEquals(updatedBefore + 1, metrics.getNumSucceededUpdateReservationRetrieved());
+    assertEquals(deletedBefore, metrics.getNumSucceededDeleteReservationRetrieved());
+    assertEquals(failuresBefore, metrics.getUpdateReservationFailedRetrieved());
 
     String applyReservationId = reservationId.toString();
     Response reservationResponse = interceptor.listReservation(
@@ -1368,8 +1453,16 @@ public class TestFederationInterceptorREST extends BaseRouterWebServicesTest {
     ReservationDeleteRequestInfo deleteRequestInfo =
         new ReservationDeleteRequestInfo();
     deleteRequestInfo.setReservationId(applyResId);
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    long deletedBefore = metrics.getNumSucceededDeleteReservationRetrieved();
+    long updatedBefore = metrics.getNumSucceededUpdateReservationRetrieved();
+    int failuresBefore = metrics.getDeleteReservationFailedRetrieved();
     Response delResponse = interceptor.deleteReservation(deleteRequestInfo, null);
     assertNotNull(delResponse);
+    assertEquals(Status.OK.getStatusCode(), delResponse.getStatus());
+    assertEquals(deletedBefore + 1, metrics.getNumSucceededDeleteReservationRetrieved());
+    assertEquals(updatedBefore, metrics.getNumSucceededUpdateReservationRetrieved());
+    assertEquals(failuresBefore, metrics.getDeleteReservationFailedRetrieved());
 
     NotFoundException exception = assertThrows(NotFoundException.class, () -> {
       interceptor.listReservation(QUEUE_DEDICATED_FULL, applyResId, -1, -1, false, null);
@@ -1377,6 +1470,125 @@ public class TestFederationInterceptorREST extends BaseRouterWebServicesTest {
     String stackTraceAsString = getStackTraceAsString(exception);
     assertTrue(stackTraceAsString.contains("reservationId with id: " +
         reservationId + " not found"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {200, 204, 302, 400, 403, 500})
+  public void testUpdateReservationResponseMetrics(int status) throws Exception {
+    ReservationId reservationId = ReservationId.newInstance(1L, 1L);
+    DefaultRequestInterceptorREST remote = mock(DefaultRequestInterceptorREST.class);
+    TestableFederationInterceptorREST forwardingInterceptor =
+        mockReservationInterceptor(reservationId, remote);
+    ReservationUpdateRequestInfo request = new ReservationUpdateRequestInfo();
+    request.setReservationId(reservationId.toString());
+    request.setReservationDefinition(new ReservationDefinitionInfo());
+    try (Response response = Response.status(status).entity("remote response").build()) {
+      when(remote.updateReservation(request, null)).thenReturn(response);
+      RouterMetrics metrics = RouterMetrics.getMetrics();
+      long successes = metrics.getNumSucceededUpdateReservationRetrieved();
+      int failures = metrics.getUpdateReservationFailedRetrieved();
+      long deleteSuccesses = metrics.getNumSucceededDeleteReservationRetrieved();
+      int deleteFailures = metrics.getDeleteReservationFailedRetrieved();
+
+      assertSame(response, forwardingInterceptor.updateReservation(request, null));
+
+      boolean successful = status >= 200 && status < 300;
+      assertEquals(successes + (successful ? 1 : 0),
+          metrics.getNumSucceededUpdateReservationRetrieved());
+      assertEquals(failures + (successful ? 0 : 1),
+          metrics.getUpdateReservationFailedRetrieved());
+      assertEquals(deleteSuccesses, metrics.getNumSucceededDeleteReservationRetrieved());
+      assertEquals(deleteFailures, metrics.getDeleteReservationFailedRetrieved());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {200, 204, 302, 400, 403, 500})
+  public void testDeleteReservationResponseMetrics(int status) throws Exception {
+    ReservationId reservationId = ReservationId.newInstance(1L, 1L);
+    DefaultRequestInterceptorREST remote = mock(DefaultRequestInterceptorREST.class);
+    TestableFederationInterceptorREST forwardingInterceptor =
+        mockReservationInterceptor(reservationId, remote);
+    ReservationDeleteRequestInfo request = new ReservationDeleteRequestInfo();
+    request.setReservationId(reservationId.toString());
+    try (Response response = Response.status(status).entity("remote response").build()) {
+      when(remote.deleteReservation(request, null)).thenReturn(response);
+      RouterMetrics metrics = RouterMetrics.getMetrics();
+      long successes = metrics.getNumSucceededDeleteReservationRetrieved();
+      int failures = metrics.getDeleteReservationFailedRetrieved();
+      long updateSuccesses = metrics.getNumSucceededUpdateReservationRetrieved();
+      int updateFailures = metrics.getUpdateReservationFailedRetrieved();
+
+      assertSame(response, forwardingInterceptor.deleteReservation(request, null));
+
+      boolean successful = status >= 200 && status < 300;
+      assertEquals(successes + (successful ? 1 : 0),
+          metrics.getNumSucceededDeleteReservationRetrieved());
+      assertEquals(failures + (successful ? 0 : 1),
+          metrics.getDeleteReservationFailedRetrieved());
+      assertEquals(updateSuccesses, metrics.getNumSucceededUpdateReservationRetrieved());
+      assertEquals(updateFailures, metrics.getUpdateReservationFailedRetrieved());
+    }
+  }
+
+  @Test
+  public void testReservationForwardingExceptionMetrics() throws Exception {
+    ReservationId reservationId = ReservationId.newInstance(1L, 1L);
+    DefaultRequestInterceptorREST remote = mock(DefaultRequestInterceptorREST.class);
+    TestableFederationInterceptorREST forwardingInterceptor =
+        mockReservationInterceptor(reservationId, remote);
+    ReservationUpdateRequestInfo updateRequest = new ReservationUpdateRequestInfo();
+    updateRequest.setReservationId(reservationId.toString());
+    updateRequest.setReservationDefinition(new ReservationDefinitionInfo());
+    ReservationDeleteRequestInfo deleteRequest = new ReservationDeleteRequestInfo();
+    deleteRequest.setReservationId(reservationId.toString());
+    IOException failure = new IOException("ResourceManager unavailable");
+    when(remote.updateReservation(updateRequest, null)).thenThrow(failure);
+    when(remote.deleteReservation(deleteRequest, null)).thenThrow(failure);
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    long updateSuccesses = metrics.getNumSucceededUpdateReservationRetrieved();
+    long deleteSuccesses = metrics.getNumSucceededDeleteReservationRetrieved();
+    int updateFailures = metrics.getUpdateReservationFailedRetrieved();
+    int deleteFailures = metrics.getDeleteReservationFailedRetrieved();
+
+    RuntimeException updateException = assertThrows(RuntimeException.class,
+        () -> forwardingInterceptor.updateReservation(updateRequest, null));
+    assertSame(failure, updateException.getCause());
+    assertEquals(updateFailures + 1, metrics.getUpdateReservationFailedRetrieved());
+    assertEquals(deleteFailures, metrics.getDeleteReservationFailedRetrieved());
+
+    RuntimeException deleteException = assertThrows(RuntimeException.class,
+        () -> forwardingInterceptor.deleteReservation(deleteRequest, null));
+    assertSame(failure, deleteException.getCause());
+    assertEquals(deleteFailures + 1, metrics.getDeleteReservationFailedRetrieved());
+    assertEquals(updateFailures + 1, metrics.getUpdateReservationFailedRetrieved());
+    assertEquals(updateSuccesses, metrics.getNumSucceededUpdateReservationRetrieved());
+    assertEquals(deleteSuccesses, metrics.getNumSucceededDeleteReservationRetrieved());
+  }
+
+  private TestableFederationInterceptorREST mockApplicationInterceptor(
+      ApplicationId appId, DefaultRequestInterceptorREST remote) throws YarnException {
+    SubClusterId subClusterId = subClusters.get(0);
+    FederationStateStoreFacade.getInstance(getConf()).addApplicationHomeSubCluster(
+        ApplicationHomeSubCluster.newInstance(appId, subClusterId));
+    return mockSubClusterInterceptor(subClusterId, remote);
+  }
+
+  private TestableFederationInterceptorREST mockReservationInterceptor(
+      ReservationId reservationId, DefaultRequestInterceptorREST remote) throws YarnException {
+    SubClusterId subClusterId = subClusters.get(0);
+    FederationStateStoreFacade.getInstance(getConf()).addReservationHomeSubCluster(
+        ReservationHomeSubCluster.newInstance(reservationId, subClusterId));
+    return mockSubClusterInterceptor(subClusterId, remote);
+  }
+
+  private TestableFederationInterceptorREST mockSubClusterInterceptor(
+      SubClusterId subClusterId, DefaultRequestInterceptorREST remote) throws YarnException {
+    SubClusterInfo subClusterInfo = stateStoreUtil.querySubClusterInfo(subClusterId);
+    TestableFederationInterceptorREST forwardingInterceptor = spy(interceptor);
+    doReturn(remote).when(forwardingInterceptor).getOrCreateInterceptorForSubCluster(
+        subClusterId, subClusterInfo.getRMWebServiceAddress());
+    return forwardingInterceptor;
   }
 
   private Response submitReservation(ReservationId reservationId)

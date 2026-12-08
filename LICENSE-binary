@@ -390,24 +390,24 @@ org.apache.httpcomponents:httpcore-nio:4.4.13
 org.apache.httpcomponents.client5:httpclient5:6.3
 org.apache.httpcomponents.core5:httpcore5:5.4.3
 org.apache.kafka:kafka-clients:3.9.2
-org.apache.kerby:kerb-admin:2.0.3
-org.apache.kerby:kerb-client:2.0.3
-org.apache.kerby:kerb-common:2.0.3
-org.apache.kerby:kerb-core:2.0.3
-org.apache.kerby:kerb-crypto:2.0.3
-org.apache.kerby:kerb-identity:2.0.3
-org.apache.kerby:kerb-server:2.0.3
-org.apache.kerby:kerb-simplekdc:2.0.3
-org.apache.kerby:kerb-util:2.0.3
-org.apache.kerby:kerby-asn1:2.0.3
-org.apache.kerby:kerby-config:2.0.3
-org.apache.kerby:kerby-pkix:2.0.3
-org.apache.kerby:kerby-util:2.0.3
-org.apache.kerby:kerby-xdr:2.0.3
-org.apache.kerby:token-provider:2.0.3
-org.apache.sshd:sshd-common:2.11.0
-org.apache.sshd:sshd-core:2.11.0
-org.apache.sshd:sshd-sftp:2.11.0
+org.apache.kerby:kerb-admin:2.1.2
+org.apache.kerby:kerb-client:2.1.2
+org.apache.kerby:kerb-common:2.1.2
+org.apache.kerby:kerb-core:2.1.2
+org.apache.kerby:kerb-crypto:2.1.2
+org.apache.kerby:kerb-identity:2.1.2
+org.apache.kerby:kerb-server:2.1.2
+org.apache.kerby:kerb-simplekdc:2.1.2
+org.apache.kerby:kerb-util:2.1.2
+org.apache.kerby:kerby-asn1:2.1.2
+org.apache.kerby:kerby-config:2.1.2
+org.apache.kerby:kerby-pkix:2.1.2
+org.apache.kerby:kerby-util:2.1.2
+org.apache.kerby:kerby-xdr:2.1.2
+org.apache.kerby:token-provider:2.1.2
+org.apache.sshd:sshd-common:2.20.1
+org.apache.sshd:sshd-core:2.20.1
+org.apache.sshd:sshd-sftp:2.20.1
 org.apache.solr:solr-solrj:8.11.2
 org.apache.yetus:audience-annotations:0.5.0
 org.apache.zookeeper:zookeeper:3.8.6
@@ -551,6 +551,7 @@ ember-resolver v2.0.3
 ember-spin-spinner v0.2.3
 ember-truth-helpers v1.2.0
 jquery v2.1.4
+jquery v3.7.1 (YARN Application Catalog)
 jquery-ui v1.11.4
 loader.js v3.3.0
 momentjs v2.10.6
@@ -607,9 +608,9 @@ com.microsoft.azure:azure-cosmosdb-gateway:2.4.5
 com.microsoft.azure:azure-data-lake-store-sdk:2.3.9
 com.microsoft.azure:azure-keyvault-core:1.0.0
 com.microsoft.sqlserver:mssql-jdbc:6.2.1.jre7
-org.bouncycastle:bcpkix-jdk18on:1.85
-org.bouncycastle:bcprov-jdk18on:1.85
-org.bouncycastle:bcutil-jdk18on:1.85
+org.bouncycastle:bcpkix-jdk18on:1.87
+org.bouncycastle:bcprov-jdk18on:1.87
+org.bouncycastle:bcutil-jdk18on:1.87
 org.checkerframework:checker-qual:3.8.0
 org.codehaus.mojo:animal-sniffer-annotations:1.24
 org.jruby.jcodings:jcodings:1.0.13
