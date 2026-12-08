@@ -72,7 +72,6 @@ import static org.apache.hadoop.yarn.webapp.util.WebAppUtils.getRouterWebAppURLW
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -348,17 +347,6 @@ public class TestRouterWebServicesREST {
   private static Response performCall(final String webAddress,
       final String queryKey, final String queryValue, final Object context,
       final HTTPMethods method) throws IOException, InterruptedException {
-    return performCall(webAddress, queryKey, queryValue, context, method,
-        APPLICATION_XML);
-  }
-
-  /**
-   * Performs a POST/PUT/DELETE call to Router and returns the ClientResponse.
-   */
-  private static Response performCall(final String webAddress,
-      final String queryKey, final String queryValue, final Object context,
-      final HTTPMethods method, final String accept) throws IOException,
-      InterruptedException {
 
     return UserGroupInformation.createRemoteUser(userName)
         .doAs((PrivilegedExceptionAction<Response>) () -> {
@@ -372,7 +360,7 @@ public class TestRouterWebServicesREST {
             toRouterWR = toRouterWR.queryParam(queryKey, queryValue);
           }
 
-          Invocation.Builder builder = toRouterWR.request(accept);
+          Invocation.Builder builder = toRouterWR.request(APPLICATION_XML);
 
           Response response = null;
 
@@ -381,10 +369,10 @@ public class TestRouterWebServicesREST {
             response = builder.delete(Response.class);
             break;
           case POST:
-            response = builder.post(Entity.entity(context, accept));
+            response = builder.post(Entity.entity(context, APPLICATION_XML));
             break;
           case PUT:
-            response = builder.put(Entity.entity(context, accept));
+            response = builder.put(Entity.entity(context, APPLICATION_XML));
             break;
           default:
             break;

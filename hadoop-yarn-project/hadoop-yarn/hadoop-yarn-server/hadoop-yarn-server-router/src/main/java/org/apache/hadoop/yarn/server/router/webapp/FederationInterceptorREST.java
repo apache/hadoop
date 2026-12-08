@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.CompletionService;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -253,7 +252,7 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
         YarnConfiguration.ROUTER_CLIENTRM_SUBMIT_RETRY,
         YarnConfiguration.DEFAULT_ROUTER_CLIENTRM_SUBMIT_RETRY);
 
-    interceptors = new ConcurrentHashMap<>();
+    interceptors = new HashMap<>();
     routerMetrics = RouterMetrics.getMetrics();
     threadpool = HadoopExecutors.newCachedThreadPool(new ThreadFactoryBuilder()
         .setNameFormat("FederationInterceptorREST #%d")
@@ -358,15 +357,11 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
       SubClusterId subClusterId, String webAppAddress) {
     String webAppAddressWithScheme =
         WebAppUtils.getHttpSchemePrefix(this.getConf()) + webAppAddress;
-    // Synchronized so concurrent request threads cannot create two
-    // interceptors for the same SubCluster. The map itself is a
-    // ConcurrentHashMap, so shutdown() can iterate it safely while
-    // creation is in progress.
+    // Concurrent request threads share this map.
     synchronized (interceptors) {
       DefaultRequestInterceptorREST interceptor = getInterceptorForSubCluster(subClusterId);
-      if (interceptor == null) {
-        interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
-      } else if (!webAppAddressWithScheme.equals(interceptor.getWebAppAddress())) {
+      if (interceptor == null
+          || !webAppAddressWithScheme.equals(interceptor.getWebAppAddress())) {
         interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
       }
       return interceptor;
