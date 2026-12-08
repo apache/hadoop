@@ -357,13 +357,17 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
   @VisibleForTesting
   protected DefaultRequestInterceptorREST getOrCreateInterceptorForSubCluster(
       SubClusterId subClusterId, String webAppAddress) {
-    DefaultRequestInterceptorREST interceptor = getInterceptorForSubCluster(subClusterId);
     String webAppAddressWithScheme =
         WebAppUtils.getHttpSchemePrefix(this.getConf()) + webAppAddress;
-    if (interceptor == null || !webAppAddressWithScheme.equals(interceptor.getWebAppAddress())) {
-      interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
+    // Concurrent request threads share this map.
+    synchronized (interceptors) {
+      DefaultRequestInterceptorREST interceptor = getInterceptorForSubCluster(subClusterId);
+      if (interceptor == null
+          || !webAppAddressWithScheme.equals(interceptor.getWebAppAddress())) {
+        interceptor = createInterceptorForSubCluster(subClusterId, webAppAddress);
+      }
+      return interceptor;
     }
-    return interceptor;
   }
 
   /**
