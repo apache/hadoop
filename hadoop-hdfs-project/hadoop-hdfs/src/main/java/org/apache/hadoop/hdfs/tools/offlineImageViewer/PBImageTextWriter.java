@@ -18,6 +18,7 @@
 package org.apache.hadoop.hdfs.tools.offlineImageViewer;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
@@ -188,8 +189,7 @@ abstract class PBImageTextWriter implements Closeable {
           }
         }
         if (this.path == null) {
-          this.path = new Path(parent.getPath(), name.isEmpty() ? "/" : name).
-              toString();
+          this.path = joinPath(parent.getPath(), name);
         }
         return this.path;
       }
@@ -464,22 +464,23 @@ abstract class PBImageTextWriter implements Closeable {
         return "/";
       }
       long parent = getFromDirChildMap(inode);
-      byte[] bytes = dirMap.get(toBytes(parent));
       synchronized (this) {
-        if (!dirPathCache.containsKey(parent)) {
-          if (parent != INodeId.ROOT_INODE_ID && bytes == null) {
-            // The parent is an INodeReference, which is generated from snapshot.
-            // For delimited oiv tool, no need to print out metadata in snapshots.
-            throw PBImageTextWriter.createIgnoredSnapshotException(inode);
-          }
-          String parentName = toString(bytes);
-          String parentPath =
-              new Path(getParentPath(parent),
-                  parentName.isEmpty() ? "/" : parentName).toString();
-          dirPathCache.put(parent, parentPath);
+        String cached = dirPathCache.get(parent);
+        if (cached != null) {
+          return cached;
         }
-        return dirPathCache.get(parent);
       }
+      byte[] bytes = dirMap.get(toBytes(parent));
+      if (parent != INodeId.ROOT_INODE_ID && bytes == null) {
+        // The parent is an INodeReference, which is generated from snapshot.
+        // For delimited oiv tool, no need to print out metadata in snapshots.
+        throw PBImageTextWriter.createIgnoredSnapshotException(inode);
+      }
+      String parentPath = joinPath(getParentPath(parent), toString(bytes));
+      synchronized (this) {
+        dirPathCache.put(parent, parentPath);
+      }
+      return parentPath;
     }
 
     @Override
@@ -736,7 +737,8 @@ abstract class PBImageTextWriter implements Closeable {
       executorService.submit(() -> {
         LOG.info("Output iNodes of section-{}", index);
         InputStream is = null;
-        try (PrintStream outStream = new PrintStream(paths[index], "UTF-8")) {
+        try (PrintStream outStream = new PrintStream(new BufferedOutputStream(
+            new FileOutputStream(paths[index])), false, "UTF-8")) {
           long startTime = Time.monotonicNow();
           is = getInputStreamForSection(subSections.get(index), codec, conf);
           if (index == 0) {
@@ -948,6 +950,20 @@ abstract class PBImageTextWriter implements Closeable {
       LOG.debug("No snapshot name found for inode {}", inode);
     }
     return new IgnoreSnapshotException();
+  }
+
+  // Avoids Path's per-call URI parsing; inode names never contain '/'.
+  static String joinPath(String parent, String name) {
+    if (name.isEmpty()) {
+      return Path.SEPARATOR;
+    }
+    if (parent.isEmpty()) {
+      return Path.SEPARATOR + name;
+    }
+    if (parent.endsWith(Path.SEPARATOR)) {
+      return parent + name;
+    }
+    return parent + Path.SEPARATOR + name;
   }
 
   public int getStoragePolicy(

@@ -439,7 +439,7 @@ public class ApplicationAttemptStateDataPBImpl extends
     ApplicationAttemptStateDataProtoOrBuilder p = viaProto ? proto : builder;
     this.preemptedResourceSecondsMap = ProtoUtils
         .convertStringLongMapProtoListToMap(
-            p.getApplicationResourceUsageMapList());
+            p.getPreemptedResourceUsageMapList());
     return this.preemptedResourceSecondsMap;
   }
 
