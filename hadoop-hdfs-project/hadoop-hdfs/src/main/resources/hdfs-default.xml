@@ -5620,6 +5620,19 @@
 </property>
 
 <property>
+  <name>dfs.namenode.excess.redundancy.timeout.check.interval-sec</name>
+  <value>60</value>
+  <description>
+    Minimum interval in seconds between two checks for timed-out excess
+    redundancy blocks. The check holds the namesystem write lock and its cost
+    grows with the number of excess redundancy blocks, so it does not need to
+    run in every iteration of the RedundancyMonitor. If this value is 0 or
+    less, the check runs in every iteration of the RedundancyMonitor
+    (see dfs.namenode.redundancy.interval.seconds).
+  </description>
+</property>
+
+<property>
   <name>dfs.namenode.stale.datanode.minimum.interval</name>
   <value>3</value>
   <description>
