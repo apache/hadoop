@@ -48,6 +48,7 @@ import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.DFSUtil;
 import org.apache.hadoop.hdfs.HAUtil;
 import org.apache.hadoop.hdfs.protocol.LayoutVersion;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockIdManager;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.NamenodeRole;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.RollingUpgradeStartupOption;
@@ -687,6 +688,7 @@ public class FSImage implements Closeable {
 
     isUpgradeFinalized = inspector.isUpgradeFinalized();
     List<FSImageFile> imageFiles = inspector.getLatestImages();
+    RollbackBlockIdReservation allocationReservation = RollbackBlockIdReservation.read(storage);
 
     StartupProgress prog = NameNode.getStartupProgress();
     prog.beginPhase(Phase.LOADING_FSIMAGE);
@@ -713,7 +715,9 @@ public class FSImage implements Closeable {
       if (rollingRollback) {
         // note that the first image in imageFiles is the special checkpoint
         // for the rolling upgrade
-        toAtLeastTxId = imageFiles.get(0).getCheckpointTxId() + 2;
+        long checkpointTxId = imageFiles.get(0).getCheckpointTxId();
+        toAtLeastTxId = allocationReservation != null
+            && allocationReservation.checkpointTxId() == checkpointTxId ? 0 : checkpointTxId + 2;
       }
       editStreams = editLog.selectInputStreams(
           imageFiles.get(0).getCheckpointTxId() + 1,
@@ -758,6 +762,7 @@ public class FSImage implements Closeable {
     }
     prog.endPhase(Phase.LOADING_FSIMAGE);
     
+    BlockIdManager blockIds = target.getBlockManager().getBlockIdManager();
     if (!rollingRollback) {
       prog.beginPhase(Phase.LOADING_EDITS);
       long txnsAdvanced = loadEdits(editStreams, target, Long.MAX_VALUE,
@@ -765,21 +770,99 @@ public class FSImage implements Closeable {
       prog.endPhase(Phase.LOADING_EDITS);
       needToSave |= needsResaveBasedOnStaleCheckpoint(imageFile.getFile(),
           txnsAdvanced);
+      if (allocationReservation != null) {
+        allocationReservation.apply(blockIds);
+      }
+      editLog.setNextTxId(lastAppliedTxId + 1);
     } else {
       // Trigger the rollback for rolling upgrade. Here lastAppliedTxId equals
       // to the last txid in rollback fsimage.
-      rollingRollback(lastAppliedTxId + 1, imageFiles.get(0).getCheckpointTxId());
+      long checkpointTxId = imageFile.getCheckpointTxId();
+      boolean reserved = reserveDiscardedBlockAllocations(editStreams, blockIds);
+      if (allocationReservation != null) {
+        allocationReservation.apply(blockIds);
+      }
+      boolean publishReservation = reserved || allocationReservation != null;
+      if (publishReservation) {
+        RollbackBlockIdReservation.save(storage, checkpointTxId, blockIds);
+      }
+      rollingRollback(lastAppliedTxId + 1, checkpointTxId,
+          target, publishReservation ? blockIds : null);
       needToSave = false;
     }
-    editLog.setNextTxId(lastAppliedTxId + 1);
     return needToSave;
   }
 
-  /** rollback for rolling upgrade. */
-  private void rollingRollback(long discardSegmentTxId, long ckptId)
-      throws IOException {
-    // discard discard unnecessary editlog segments starting from the given id
-    this.editLog.discardSegments(discardSegmentTxId);
+  /**
+   * DataNodes can retain finalized replicas from the discarded branch.
+   * Preserve allocation counters without replaying that branch's namespace edits.
+   */
+  private boolean reserveDiscardedBlockAllocations(Iterable<EditLogInputStream> streams,
+      BlockIdManager blockIds) throws IOException {
+    long contiguous = blockIds.getLastAllocatedContiguousBlockId();
+    long striped = blockIds.getLastAllocatedStripedBlockId();
+    long legacyGeneration = blockIds.getLegacyGenerationStamp();
+    long generation = blockIds.getGenerationStamp();
+    long nextTxId = lastAppliedTxId + 1;
+    try {
+      for (EditLogInputStream stream : streams) {
+        while (nextTxId <= stream.getLastTxId()) {
+          FSEditLogOp op = stream.readOp();
+          if (op == null || op.getTransactionId() != nextTxId) {
+            throw new IOException("Missing discarded transaction " + nextTxId);
+          }
+          ++nextTxId;
+          switch (op.opCode) {
+          case OP_ALLOCATE_BLOCK_ID:
+            long id = ((FSEditLogOp.AllocateBlockIdOp) op).blockId;
+            if (BlockIdManager.isStripedBlockID(id)) {
+              striped = Math.max(striped, id);
+            } else {
+              contiguous = Math.max(contiguous, id);
+            }
+            break;
+          case OP_SET_GENSTAMP_V1:
+            legacyGeneration = Math.max(legacyGeneration,
+                ((FSEditLogOp.SetGenstampV1Op) op).genStampV1);
+            break;
+          case OP_SET_GENSTAMP_V2:
+            generation = Math.max(generation, ((FSEditLogOp.SetGenstampV2Op) op).genStampV2);
+            break;
+          default:
+            break;
+          }
+        }
+      }
+    } finally {
+      FSEditLog.closeAllStreams(streams);
+    }
+    boolean advanced = contiguous > blockIds.getLastAllocatedContiguousBlockId()
+        || striped > blockIds.getLastAllocatedStripedBlockId()
+        || legacyGeneration > blockIds.getLegacyGenerationStamp()
+        || generation > blockIds.getGenerationStamp();
+    if (advanced) {
+      blockIds.setLastAllocatedContiguousBlockId(contiguous);
+      blockIds.setLastAllocatedStripedBlockId(striped);
+      blockIds.setLegacyGenerationStamp(legacyGeneration);
+      blockIds.setGenerationStampIfGreater(generation);
+    }
+    return advanced;
+  }
+
+  /** Rollback for rolling upgrade. */
+  private void rollingRollback(long discardSegmentTxId, long ckptId,
+      FSNamesystem target, BlockIdManager reservedBlockIds) throws IOException {
+    // Discard the abandoned namespace edits before publishing allocation floors.
+    editLog.discardSegments(discardSegmentTxId);
+    editLog.setNextTxId(discardSegmentTxId);
+    if (reservedBlockIds != null) {
+      editLog.openForWrite(target.getEffectiveLayoutVersion());
+      editLog.logAllocateBlockId(reservedBlockIds.getLastAllocatedContiguousBlockId());
+      editLog.logAllocateBlockId(reservedBlockIds.getLastAllocatedStripedBlockId());
+      editLog.logLegacyGenerationStamp(reservedBlockIds.getLegacyGenerationStamp());
+      editLog.logGenerationStamp(reservedBlockIds.getGenerationStamp());
+      editLog.endCurrentLogSegment(true);
+    }
     // rename the special checkpoint
     renameCheckpoint(ckptId, NameNodeFile.IMAGE_ROLLBACK, NameNodeFile.IMAGE,
         true);

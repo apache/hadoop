@@ -195,6 +195,48 @@ public class TestRollingUpgradeRollback {
     }
   }
 
+  @Test
+  public void testRollbackPersistsBlockReservationsInQJM() throws Exception {
+    Configuration conf = new HdfsConfiguration();
+    try (MiniJournalCluster journals = new MiniJournalCluster.Builder(conf)
+        .numJournalNodes(NUM_JOURNAL_NODES).build()) {
+      journals.waitActive();
+      conf.set(DFSConfigKeys.DFS_NAMENODE_EDITS_DIR_KEY,
+          journals.getQuorumJournalURI(JOURNAL_ID).toString());
+      try (MiniDFSCluster cluster = new MiniDFSCluster.Builder(conf).numDataNodes(1).build()) {
+        cluster.waitActive();
+        DistributedFileSystem fs = cluster.getFileSystem();
+        fs.setSafeMode(SafeModeAction.ENTER);
+        fs.rollingUpgrade(RollingUpgradeAction.PREPARE);
+        fs.setSafeMode(SafeModeAction.LEAVE);
+        Path discarded = new Path("/qjm-discarded");
+        DFSTestUtil.createFile(fs, discarded, 64, (short) 1, 123L);
+        var previous = fs.getClient().getLocatedBlocks(discarded.toString(), 0).get(0).getBlock();
+        long checkpoint = cluster.getNamesystem().getFSImage().getMostRecentCheckpointTxId();
+
+        cluster.restartNameNode("-rollingUpgrade", "rollback");
+        // START, four allocator records, and END are committed as one QJM segment.
+        String segmentName = NNStorage.getFinalizedEditsFileName(checkpoint + 1, checkpoint + 6);
+        int committedCopies = 0;
+        for (int i = 0; i < NUM_JOURNAL_NODES; i++) {
+          if (new File(journals.getCurrentDir(i, JOURNAL_ID), segmentName).isFile()) {
+            committedCopies++;
+          }
+        }
+        Assertions.assertTrue(committedCopies >= 2);
+
+        cluster.restartNameNode();
+        fs = cluster.getFileSystem();
+        Assertions.assertFalse(fs.exists(discarded));
+        Path retained = new Path("/qjm-retained");
+        DFSTestUtil.createFile(fs, retained, 64, (short) 1, 456L);
+        var current = fs.getClient().getLocatedBlocks(retained.toString(), 0).get(0).getBlock();
+        Assertions.assertTrue(current.getBlockId() > previous.getBlockId());
+        Assertions.assertTrue(current.getGenerationStamp() > previous.getGenerationStamp());
+      }
+    }
+  }
+
   /**
    * Test rollback scenarios where StandbyNameNode does checkpoints during
    * rolling upgrade.
