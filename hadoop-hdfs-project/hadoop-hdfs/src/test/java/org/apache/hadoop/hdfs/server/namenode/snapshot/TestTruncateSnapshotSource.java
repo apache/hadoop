@@ -69,14 +69,13 @@ public class TestTruncateSnapshotSource {
     checkSourceRetention(true, true);
   }
 
-  private void checkSourceRetention(boolean replay) throws Exception {
-    checkSourceRetention(replay, false);
+  @Test
+  public void testCloseReplayRetainsEarlierNestedSnapshotSource() throws Exception {
+    checkSourceRetention(true, true, true);
   }
 
-  private void checkSourceRetention(boolean replay, boolean keepSnapshot)
-      throws Exception {
-    assertTrue(INodeFile.class.desiredAssertionStatus(),
-        "NameNode runtime assertions must be enabled");
+  @Test
+  public void testCloseReplayPreservesInPlaceTruncateBlock() throws Exception {
     Configuration conf = new HdfsConfiguration();
     conf.setBoolean(DFSConfigKeys.DFS_HA_STANDBY_CHECKPOINTS_KEY, false);
     conf.setLong(DFSConfigKeys.DFS_BLOCK_SIZE_KEY, 1024);
@@ -92,11 +91,103 @@ public class TestTruncateSnapshotSource {
       cluster.waitActive();
       cluster.transitionToActive(0);
       cluster.getNamesystem(1).getEditLogTailer().stop();
+      Path file = new Path("/in-place");
+      try (DistributedFileSystem fs = (DistributedFileSystem)
+          FileSystem.newInstance(cluster.getURI(0), conf)) {
+        DFSTestUtil.createFile(fs, file, 1536, (short) 3, 12345L);
+        byte[] original = DFSTestUtil.readFileBuffer(fs, file);
+        ExtendedBlock last = fs.getClient().getLocatedBlocks(file.toString(), 0)
+            .get(1).getBlock();
+        for (DataNode dn : cluster.getDataNodes()) {
+          DataNodeTestUtils.setHeartbeatsDisabledForTests(dn, true);
+        }
+        try {
+          assertFalse(fs.truncate(file, original.length - 1));
+          cluster.getNameNode(0).getRpcServer().rollEditLog();
+          cluster.getNamesystem(1).getEditLogTailer().doTailEdits();
+          cluster.getNamesystem(1).readLock(RwLockMode.GLOBAL);
+          try {
+            INodeFile inode = cluster.getNamesystem(1).getFSDirectory()
+                .getINode(file.toString()).asFile();
+            assertEquals(last.getBlockId(), inode.getLastBlock().getBlockId());
+            assertEquals(last.getBlockId(), inode.getLastBlock()
+                .getUnderConstructionFeature().getTruncateBlock().getBlockId());
+          } finally {
+            cluster.getNamesystem(1).readUnlock(RwLockMode.GLOBAL, "inPlaceTruncate");
+          }
+        } finally {
+          for (DataNode dn : cluster.getDataNodes()) {
+            DataNodeTestUtils.setHeartbeatsDisabledForTests(dn, false);
+          }
+        }
+        GenericTestUtils.waitFor(() -> {
+          try {
+            return fs.isFileClosed(file);
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
+        }, 100, 20000);
+        cluster.getNameNode(0).getRpcServer().rollEditLog();
+        cluster.getNamesystem(1).getEditLogTailer().doTailEdits();
+        assertNotNull(cluster.getNamesystem(1).getBlockManager()
+            .getStoredBlock(last.getLocalBlock()));
+        cluster.transitionToStandby(0);
+        cluster.transitionToActive(1);
+        try (DistributedFileSystem promoted = (DistributedFileSystem)
+            FileSystem.newInstance(cluster.getURI(1), conf)) {
+          assertArrayEquals(Arrays.copyOf(original, original.length - 1),
+              DFSTestUtil.readFileBuffer(promoted, file));
+        }
+      }
+    } finally {
+      qjm.shutdown();
+    }
+  }
+
+  private void checkSourceRetention(boolean replay) throws Exception {
+    checkSourceRetention(replay, false);
+  }
+
+  private void checkSourceRetention(boolean replay, boolean keepSnapshot)
+      throws Exception {
+    checkSourceRetention(replay, keepSnapshot, false);
+  }
+
+  private void checkSourceRetention(boolean replay, boolean keepSnapshot,
+      boolean nestedSnapshot) throws Exception {
+    assertTrue(INodeFile.class.desiredAssertionStatus(),
+        "NameNode runtime assertions must be enabled");
+    Configuration conf = new HdfsConfiguration();
+    if (nestedSnapshot) {
+      conf.setBoolean(DFSConfigKeys.DFS_NAMENODE_SNAPSHOT_CAPTURE_OPENFILES, true);
+    }
+    conf.setBoolean(DFSConfigKeys.DFS_HA_STANDBY_CHECKPOINTS_KEY, false);
+    conf.setLong(DFSConfigKeys.DFS_BLOCK_SIZE_KEY, 1024);
+    conf.setLong("dfs.namenode.fs-limits.min-block-size", 512);
+    conf.setLong(DFSConfigKeys.DFS_HEARTBEAT_INTERVAL_KEY, 1);
+    MiniQJMHACluster.Builder builder = new MiniQJMHACluster.Builder(conf,
+        directory.resolve("dfs").toFile())
+        .baseDir(directory.resolve("journals").toString());
+    builder.getDfsBuilder().numDataNodes(3);
+    MiniQJMHACluster qjm = builder.build();
+    try {
+      MiniDFSCluster cluster = qjm.getDfsCluster();
+      cluster.waitActive();
+      cluster.transitionToActive(0);
+      cluster.getNamesystem(1).getEditLogTailer().stop();
       Path parent = new Path("/snapshots");
-      Path file = new Path(parent, "file");
+      Path fileParent = nestedSnapshot ? new Path(parent, "child") : parent;
+      Path file = new Path(fileParent, "file");
+      Path earlierFile = new Path(parent, nestedSnapshot
+          ? ".snapshot/only/child/file" : ".snapshot/only/file");
+      if (nestedSnapshot) {
+        for (int i = 0; i < 2; i++) {
+          cluster.getNamesystem(i).getSnapshotManager().setAllowNestedSnapshots(true);
+        }
+      }
       try (DistributedFileSystem active = (DistributedFileSystem)
           FileSystem.newInstance(cluster.getURI(0), conf)) {
-        active.mkdirs(parent);
+        active.mkdirs(fileParent);
         DFSTestUtil.createFile(active, file, 1536, (short) 3, 12345L);
         byte[] original = DFSTestUtil.readFileBuffer(active, file);
         active.allowSnapshot(parent);
@@ -106,7 +197,13 @@ public class TestTruncateSnapshotSource {
         for (DataNode dn : cluster.getDataNodes()) {
           DataNodeTestUtils.setHeartbeatsDisabledForTests(dn, true);
         }
+        if (nestedSnapshot) {
+          active.allowSnapshot(fileParent);
+        }
         assertFalse(active.truncate(file, original.length - 1));
+        if (nestedSnapshot) {
+          active.createSnapshot(fileParent, "during-truncate");
+        }
         cluster.getNameNode(0).getRpcServer().rollEditLog();
         cluster.getNamesystem(1).getEditLogTailer().doTailEdits();
         int node = replay ? 1 : 0;
@@ -127,8 +224,7 @@ public class TestTruncateSnapshotSource {
         }
         cluster.getNameNode(0).getRpcServer().rollEditLog();
         cluster.getNamesystem(1).getEditLogTailer().doTailEdits();
-        assertEquals(keepSnapshot,
-            active.exists(new Path(parent, ".snapshot/only/file")));
+        assertEquals(keepSnapshot, active.exists(earlierFile));
         assertNotNull(cluster.getNamesystem(node).getBlockManager()
             .getStoredBlock(source.getLocalBlock()),
             "A pending copy source must survive deletion of its last snapshot"
@@ -166,6 +262,11 @@ public class TestTruncateSnapshotSource {
               }
             }
             if (keepSnapshot) {
+              if (nestedSnapshot) {
+                assertArrayEquals(original, DFSTestUtil.readFileBuffer(promoted, earlierFile));
+                promoted.deleteSnapshot(fileParent, "during-truncate");
+                assertArrayEquals(original, DFSTestUtil.readFileBuffer(promoted, earlierFile));
+              }
               promoted.deleteSnapshot(parent, "only");
               cluster.getNameNode(1).getRpcServer().rollEditLog();
               cluster.getNamesystem(0).getEditLogTailer().doTailEdits();
