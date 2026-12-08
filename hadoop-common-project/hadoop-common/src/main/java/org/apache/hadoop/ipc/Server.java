@@ -1052,6 +1052,7 @@ public abstract class Server {
     private long clientStateId;
     private boolean isCallCoordinated;
     private String rpcMethodName;
+    private boolean clientStateIdPreserved;
     // Serialized RouterFederatedStateProto message to
     // store last seen states for multiple namespaces.
     private ByteString federatedNamespaceState;
@@ -1240,6 +1241,15 @@ public abstract class Server {
      */
     public String getRpcMethodName() {
       return rpcMethodName;
+    }
+
+    /** Returns whether the request supplied the state ID used for alignment. */
+    public boolean isClientStateIdPreserved() {
+      return clientStateIdPreserved;
+    }
+
+    void setClientStateIdPreserved(boolean preserved) {
+      this.clientStateIdPreserved = preserved;
     }
 
     void setRpcMethodName(String methodName) {
@@ -3100,6 +3110,10 @@ public abstract class Server {
               stateId = alignmentContext.receiveRequestState(
                   header, getMaxIdleTime());
               call.setClientStateId(stateId);
+              // An Active endpoint may clamp the state ID. A later role change
+              // must not turn such a queued call into an aligned Standby read.
+              call.setClientStateIdPreserved(
+                  header.hasStateId() && header.getStateId() == stateId);
               if (header.hasRouterFederatedState()) {
                 call.setFederatedNamespaceState(header.getRouterFederatedState());
               }

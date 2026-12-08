@@ -2290,6 +2290,7 @@ public class NameNode extends ReconfigurableBase implements
         // The RPC server must have validated the request's state ID. Direct
         // calls (including HTTP paths) cannot use the coordinated-read opt-in.
         return call != null && call.isCallCoordinated() &&
+            call.isClientStateIdPreserved() &&
             StandbyReadPolicy.isEligible(call.getRpcMethodName());
       }
       return allowStaleStandbyReads;

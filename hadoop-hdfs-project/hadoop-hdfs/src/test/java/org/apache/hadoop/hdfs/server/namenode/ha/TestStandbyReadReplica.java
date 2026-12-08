@@ -38,6 +38,7 @@ import org.apache.hadoop.hdfs.client.HdfsClientConfigKeys;
 import org.apache.hadoop.hdfs.qjournal.MiniQJMHACluster;
 import org.apache.hadoop.hdfs.security.token.delegation.DelegationTokenIdentifier;
 import org.apache.hadoop.hdfs.server.namenode.NameNodeAdapter;
+import org.apache.hadoop.ipc.Server;
 import org.apache.hadoop.ipc.StandbyException;
 import org.apache.hadoop.security.AccessControlException;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -51,6 +52,8 @@ import org.junit.jupiter.api.Timeout;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Real QJM, RPC, namespace and data reads with three electable NameNodes. */
 @Timeout(120)
@@ -188,6 +191,22 @@ public class TestStandbyReadReplica {
   }
 
   @Test
+  public void testStandbyRejectsAQueuedCallWithoutItsOriginalStateId() throws Exception {
+    Server.Call call = mock(Server.Call.class);
+    when(call.isCallCoordinated()).thenReturn(true);
+    when(call.getRpcMethodName()).thenReturn("getFileInfo");
+    // Active may clamp the state ID before the call runs in the new Standby role.
+    when(call.isClientStateIdPreserved()).thenReturn(false);
+    Server.getCurCall().set(call);
+    try {
+      assertThrows(StandbyException.class,
+          () -> cluster.getNameNodeRpc(2).getFileInfo("/"));
+    } finally {
+      Server.getCurCall().remove();
+    }
+  }
+
+  @Test
   public void testServiceRpcRejectsUnalignedClient() throws Exception {
     Path path = new Path("/service-rpc");
     dfs.mkdirs(path);
@@ -225,6 +244,8 @@ public class TestStandbyReadReplica {
     Token<DelegationTokenIdentifier> token = dfs.getDelegationToken(user.getShortUserName());
     cluster.rollEditLogAndTail(0);
     cluster.triggerBlockReports();
+    // nn1 has not caught up. Authentication to it during msync must let
+    // failover reach Active, which alone can authoritatively reject the token.
     user.addToken(token);
     user.doAs((PrivilegedExceptionAction<Void>) () -> {
       try (DistributedFileSystem reader = (DistributedFileSystem) FileSystem.newInstance(conf)) {
