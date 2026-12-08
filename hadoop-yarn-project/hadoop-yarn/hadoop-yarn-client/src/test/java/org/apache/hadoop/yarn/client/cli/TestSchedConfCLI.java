@@ -195,6 +195,7 @@ public class TestSchedConfCLI extends JerseyTest {
 
   @ParameterizedTest
   @CsvSource({"text/html, <configuration/>", "application/xml, <error/>"})
+  @Timeout(value = 10)
   public void testRejectUnexpectedSchedulerResponse(String mediaType, String body) {
     WebTarget resource = target().register((ClientRequestFilter) request ->
         request.abortWith(Response.ok(body, mediaType).build()));
