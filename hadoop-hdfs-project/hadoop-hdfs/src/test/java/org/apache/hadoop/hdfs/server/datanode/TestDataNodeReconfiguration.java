@@ -72,8 +72,10 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.ReconfigurationException;
 import org.apache.hadoop.fs.CachingGetSpaceUsed;
 import org.apache.hadoop.fs.CommonConfigurationKeys;
+import org.apache.hadoop.fs.DU;
 import org.apache.hadoop.fs.FileUtil;
 import org.apache.hadoop.fs.GetSpaceUsed;
+import org.apache.hadoop.fs.WindowsGetSpaceUsed;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.hdfs.MiniDFSCluster;
@@ -81,6 +83,7 @@ import org.apache.hadoop.hdfs.MiniDFSNNTopology;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.BlockPoolSlice;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsVolumeImpl;
 import org.apache.hadoop.test.LambdaTestUtils;
+import org.apache.hadoop.util.Shell;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -865,6 +868,27 @@ public class TestDataNodeReconfiguration {
     lastCounter = counter;
     Thread.sleep(5000);
     assertTrue(counter > lastCounter);
+  }
+
+  @Test
+  public void testDfsUsageKlassRevertToDefault() throws ReconfigurationException {
+    Class<? extends GetSpaceUsed> expected =
+        Shell.WINDOWS ? WindowsGetSpaceUsed.class : DU.class;
+    for (int i = 0; i < NUM_DATA_NODE; i++) {
+      DataNode dn = cluster.getDataNodes().get(i);
+      dn.reconfigureProperty(FS_GETSPACEUSED_CLASSNAME,
+          DummyCachingGetSpaceUsed.class.getName());
+
+      // Revert to default.
+      dn.reconfigureProperty(FS_GETSPACEUSED_CLASSNAME, null);
+      assertNull(dn.getConf().get(FS_GETSPACEUSED_CLASSNAME));
+
+      for (FsVolumeImpl fsVolume : dn.data.getVolumeList()) {
+        for (BlockPoolSlice bps : fsVolume.getBlockPoolSlices().values()) {
+          assertEquals(expected, bps.getDfsUsage().getClass());
+        }
+      }
+    }
   }
 
   @Test
