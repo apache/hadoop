@@ -73,7 +73,7 @@ public class DistributedSchedulingAllocateRequestPBImpl
   @Override
   public void setAllocateRequest(AllocateRequest pAllocateRequest) {
     maybeInitBuilder();
-    if (allocateRequest == null) {
+    if (pAllocateRequest == null) {
       builder.clearAllocateRequest();
     }
     this.allocateRequest = pAllocateRequest;

@@ -70,6 +70,7 @@ import org.apache.hadoop.yarn.api.records.ContainerId;
 import org.apache.hadoop.yarn.api.records.NodeLabel;
 import org.apache.hadoop.yarn.api.records.ReservationId;
 import org.apache.hadoop.yarn.api.records.ReservationDefinition;
+import org.apache.hadoop.yarn.api.records.YarnApplicationState;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.exceptions.YarnException;
 import org.apache.hadoop.yarn.exceptions.YarnRuntimeException;
@@ -167,6 +168,7 @@ import static org.apache.hadoop.yarn.server.router.RouterAuditLogger.AuditConsta
 import static org.apache.hadoop.yarn.server.router.RouterAuditLogger.AuditConstants.GET_NODETOLABELS;
 import static org.apache.hadoop.yarn.server.router.RouterAuditLogger.AuditConstants.GET_RMNODELABELS;
 import static org.apache.hadoop.yarn.server.router.RouterAuditLogger.AuditConstants.GET_LABELSTONODES;
+import static org.apache.hadoop.yarn.server.router.RouterAuditLogger.AuditConstants.FORCE_KILL_APP;
 import static org.apache.hadoop.yarn.server.router.RouterAuditLogger.AuditConstants.UNKNOWN;
 import static org.apache.hadoop.yarn.server.router.RouterAuditLogger.AuditConstants.TARGET_WEB_SERVICE;
 import static org.apache.hadoop.yarn.server.router.RouterAuditLogger.AuditConstants.REPLACE_LABELSONNODES;
@@ -727,12 +729,16 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
       throws AuthorizationException, YarnException, InterruptedException, IOException {
 
     long startTime = clock.getTime();
+    boolean killRequested =
+        targetState != null && YarnApplicationState.KILLED.name().equals(targetState.getState());
 
     ApplicationId applicationId;
     try {
       applicationId = ApplicationId.fromString(appId);
     } catch (IllegalArgumentException e) {
-      routerMetrics.incrAppsFailedKilled();
+      if (killRequested) {
+        routerMetrics.incrAppsFailedKilled();
+      }
       return Response
           .status(Status.BAD_REQUEST)
           .entity(e.getLocalizedMessage())
@@ -746,21 +752,43 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
           federationFacade.getApplicationHomeSubCluster(applicationId);
       subClusterInfo = federationFacade.getSubCluster(subClusterId);
     } catch (YarnException e) {
-      routerMetrics.incrAppsFailedKilled();
+      if (killRequested) {
+        routerMetrics.incrAppsFailedKilled();
+      }
       return Response
           .status(Status.BAD_REQUEST)
           .entity(e.getLocalizedMessage())
           .build();
     }
 
-    Response response = getOrCreateInterceptorForSubCluster(subClusterId,
-        subClusterInfo.getRMWebServiceAddress()).updateAppState(targetState,
-            hsr, appId);
+    Response response;
+    try {
+      response = getOrCreateInterceptorForSubCluster(subClusterId,
+          subClusterInfo.getRMWebServiceAddress()).updateAppState(targetState, hsr, appId);
+    } catch (YarnException | IOException | InterruptedException | RuntimeException e) {
+      if (killRequested) {
+        recordAppKillFailure(applicationId, e.getLocalizedMessage());
+      }
+      throw e;
+    }
 
-    long stopTime = clock.getTime();
-    routerMetrics.succeededAppsRetrieved(stopTime - startTime);
+    if (killRequested) {
+      if (response != null && response.getStatusInfo().getFamily() == Status.Family.SUCCESSFUL) {
+        routerMetrics.succeededAppsKilled(clock.getTime() - startTime);
+      } else {
+        String reason = response == null ? "No response from the ResourceManager"
+            : "ResourceManager returned HTTP status " + response.getStatus();
+        recordAppKillFailure(applicationId, reason);
+      }
+    }
 
     return response;
+  }
+
+  private void recordAppKillFailure(ApplicationId applicationId, String reason) {
+    routerMetrics.incrAppsFailedKilled();
+    RouterAuditLogger.logFailure(getUser().getShortUserName(), FORCE_KILL_APP, UNKNOWN,
+        TARGET_WEB_SERVICE, reason, applicationId);
   }
 
   /**
@@ -2678,6 +2706,8 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
   public Response updateReservation(ReservationUpdateRequestInfo resContext,
       HttpServletRequest hsr) throws AuthorizationException, IOException, InterruptedException {
 
+    long startTime = clock.getTime();
+
     // parameter verification
     if (resContext == null || resContext.getReservationId() == null
         || resContext.getReservationDefinition() == null) {
@@ -2709,8 +2739,17 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
       HttpServletRequest hsrCopy = clone(hsr);
       Response response = interceptor.updateReservation(resContext, hsrCopy);
       if (response != null) {
-        RouterAuditLogger.logSuccess(getUser().getShortUserName(), UPDATE_RESERVATION,
-            TARGET_WEB_SERVICE);
+        if (response.getStatusInfo().getFamily() == Status.Family.SUCCESSFUL) {
+          long stopTime = clock.getTime();
+          routerMetrics.succeededUpdateReservationRetrieved(stopTime - startTime);
+          RouterAuditLogger.logSuccess(getUser().getShortUserName(), UPDATE_RESERVATION,
+              TARGET_WEB_SERVICE);
+        } else {
+          routerMetrics.incrUpdateReservationFailedRetrieved();
+          RouterAuditLogger.logFailure(getUser().getShortUserName(), UPDATE_RESERVATION,
+              UNKNOWN, TARGET_WEB_SERVICE,
+              "updateReservation returned HTTP status " + response.getStatus());
+        }
         return response;
       }
     } catch (Exception e) {
@@ -2731,6 +2770,8 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
   public Response deleteReservation(ReservationDeleteRequestInfo resContext,
       HttpServletRequest hsr)
       throws AuthorizationException, IOException, InterruptedException {
+
+    long startTime = clock.getTime();
 
     // parameter verification
     if (resContext == null || resContext.getReservationId() == null) {
@@ -2761,8 +2802,17 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
       HttpServletRequest hsrCopy = clone(hsr);
       Response response = interceptor.deleteReservation(resContext, hsrCopy);
       if (response != null) {
-        RouterAuditLogger.logSuccess(getUser().getShortUserName(), DELETE_RESERVATION,
-            TARGET_WEB_SERVICE);
+        if (response.getStatusInfo().getFamily() == Status.Family.SUCCESSFUL) {
+          long stopTime = clock.getTime();
+          routerMetrics.succeededDeleteReservationRetrieved(stopTime - startTime);
+          RouterAuditLogger.logSuccess(getUser().getShortUserName(), DELETE_RESERVATION,
+              TARGET_WEB_SERVICE);
+        } else {
+          routerMetrics.incrDeleteReservationFailedRetrieved();
+          RouterAuditLogger.logFailure(getUser().getShortUserName(), DELETE_RESERVATION,
+              UNKNOWN, TARGET_WEB_SERVICE,
+              "deleteReservation returned HTTP status " + response.getStatus());
+        }
         return response;
       }
     } catch (Exception e) {
@@ -2916,7 +2966,7 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
       YarnException, InterruptedException, IOException {
 
     if (appTimeout == null) {
-      routerMetrics.incrUpdateApplicationTimeoutsRetrieved();
+      routerMetrics.incrUpdateApplicationTimeoutsFailedRetrieved();
       RouterAuditLogger.logFailure(getUser().getShortUserName(), UPDATE_APPLICATIONTIMEOUTS,
           UNKNOWN, TARGET_WEB_SERVICE, "Parameter error, the appTimeout is null.");
       throw new IllegalArgumentException("Parameter error, the appTimeout is null.");
@@ -2934,19 +2984,19 @@ public class FederationInterceptorREST extends AbstractRESTRequestInterceptor {
         return response;
       }
     } catch (IllegalArgumentException e) {
-      routerMetrics.incrUpdateApplicationTimeoutsRetrieved();
+      routerMetrics.incrUpdateApplicationTimeoutsFailedRetrieved();
       RouterAuditLogger.logFailure(getUser().getShortUserName(), UPDATE_APPLICATIONTIMEOUTS,
           UNKNOWN, TARGET_WEB_SERVICE, e.getLocalizedMessage());
       RouterServerUtil.logAndThrowRunTimeException(e,
           "Unable to get the updateApplicationTimeout appId: %s.", appId);
     } catch (YarnException e) {
-      routerMetrics.incrUpdateApplicationTimeoutsRetrieved();
+      routerMetrics.incrUpdateApplicationTimeoutsFailedRetrieved();
       RouterAuditLogger.logFailure(getUser().getShortUserName(), UPDATE_APPLICATIONTIMEOUTS,
           UNKNOWN, TARGET_WEB_SERVICE, e.getLocalizedMessage());
       RouterServerUtil.logAndThrowRunTimeException("updateApplicationTimeout error.", e);
     }
 
-    routerMetrics.incrUpdateApplicationTimeoutsRetrieved();
+    routerMetrics.incrUpdateApplicationTimeoutsFailedRetrieved();
     RouterAuditLogger.logFailure(getUser().getShortUserName(), UPDATE_APPLICATIONTIMEOUTS,
         UNKNOWN, TARGET_WEB_SERVICE, "updateApplicationTimeout Failed.");
     throw new RuntimeException("updateApplicationTimeout Failed.");

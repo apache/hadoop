@@ -929,26 +929,6 @@ public class ClientRMService extends AbstractService implements
         }
       }
 
-      if (applicationStates != null && !applicationStates.isEmpty()) {
-        if (!applicationStates.contains(application
-            .createApplicationState())) {
-          continue;
-        }
-      }
-
-      if (users != null && !users.isEmpty() &&
-          !users.contains(application.getUser())) {
-        continue;
-      }
-
-      if (start != null && !start.contains(application.getStartTime())) {
-        continue;
-      }
-
-      if (finish != null && !finish.contains(application.getFinishTime())) {
-        continue;
-      }
-
       if (tags != null && !tags.isEmpty()) {
         Set<String> appTags = application.getApplicationTags();
         if (appTags == null || appTags.isEmpty()) {
@@ -966,6 +946,32 @@ public class ClientRMService extends AbstractService implements
         }
       }
 
+      if (users != null && !users.isEmpty() &&
+          !users.contains(application.getUser())) {
+        continue;
+      }
+
+      if (name != null && !name.equals(application.getName())) {
+        continue;
+      }
+
+      // The state and time filters take the RMApp read lock, so call them
+      // after the lock-free filters above
+      if (applicationStates != null && !applicationStates.isEmpty()) {
+        if (!applicationStates.contains(application
+            .createApplicationState())) {
+          continue;
+        }
+      }
+
+      if (start != null && !start.contains(application.getStartTime())) {
+        continue;
+      }
+
+      if (finish != null && !finish.contains(application.getFinishTime())) {
+        continue;
+      }
+
       // checkAccess can grab the scheduler lock so call it last
       boolean allowAccess = checkAccess(callerUGI, application.getUser(),
           ApplicationAccessType.VIEW_APP, application);
@@ -976,10 +982,6 @@ public class ClientRMService extends AbstractService implements
       // Given RM is configured to display apps per user, skip apps to which
       // this caller doesn't have access to view.
       if (filterAppsByUser && !allowAccess) {
-        continue;
-      }
-
-      if (name != null && !name.equals(application.getName())) {
         continue;
       }
 

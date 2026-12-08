@@ -261,7 +261,7 @@ public class QueueConfigurationsPBImpl extends QueueConfigurations {
   @Override
   public void setConfiguredMaxCapacity(Resource maxResource) {
     maybeInitBuilder();
-    if (configuredMaxResource == null) {
+    if (maxResource == null) {
       builder.clearConfiguredMaxCapacity();
     }
     this.configuredMaxResource = maxResource;
