@@ -17,7 +17,9 @@
  */
 package org.apache.hadoop.hdfs.tools.offlineImageViewer;
 
+import java.io.BufferedOutputStream;
 import java.io.EOFException;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.RandomAccessFile;
@@ -211,7 +213,8 @@ public class OfflineImageViewerPB {
     PrintStream out = null;
     try {
       out = outputFile.equals("-") || "REVERSEXML".equalsIgnoreCase(processor) ?
-        System.out : new PrintStream(outputFile, "UTF-8");
+          System.out : new PrintStream(new BufferedOutputStream(
+              new FileOutputStream(outputFile)), false, "UTF-8");
       switch (StringUtils.toUpperCase(processor)) {
       case "FILEDISTRIBUTION":
         long maxSize = Long.parseLong(cmd.getOptionValue("maxSize", "0"));

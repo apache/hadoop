@@ -805,6 +805,23 @@ public class TestOfflineImageViewer {
   }
 
   @Test
+  public void testJoinPathMatchesHadoopPath() {
+    String[][] cases = {
+        {"/", ""}, {"", ""}, {"/a", ""},
+        {"/", "a"}, {"", "a"}, {"/a", "b"}, {"/a/", "b"}, {"/a/b", "c d"},
+        {"/a", "b%20c"}, {"/a", "b#c"}, {"/a", "b?c"}, {"/a", "\u4e2d\u6587"},
+        {"/a", ".snapshot"}, {"/a", "b c+d=e"}};
+    for (String[] c : cases) {
+      String parent = c[0];
+      String name = c[1];
+      String expected = new Path(parent.isEmpty() ? "/" : parent,
+          name.isEmpty() ? "/" : name).toString();
+      assertEquals("parent=" + parent + ", name=" + name, expected,
+          PBImageTextWriter.joinPath(parent, name));
+    }
+  }
+
+  @Test
   public void testWriterOutputEntryBuilderForFile() throws IOException {
     assertEquals("/path/file,5,2000-01-01 00:00,2000-01-01 00:00," +
                 "1024,3,3072,0,0,-rwx-wx-w-+,user_1,group_1",
