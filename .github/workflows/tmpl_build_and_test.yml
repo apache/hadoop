@@ -35,16 +35,15 @@ on:
         description: Operating system to run the build on
         default: ubuntu_24
       jobs:
-        required: false
+        required: true
         type: string
         description: >-
           Jobs to run, and should be in JSON Array format.
-          Candidates: "build-only", "build-and-test".
-        default: '[ "build-and-test" ]'
+          Candidates are "build-only", "build", "test".
+          `build` is the same as `build-only`, but also saves artifacts for later `test` in the same workflow.
 
 # Default to minimal permissions for workflow.
-permissions:
-  packages: read
+permissions: { }
 
 concurrency:
   group: >-
@@ -58,11 +57,14 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  BRANCH: ${{ inputs.branch }}
+  OS: ${{ inputs.os }}
+  CREATE_CACHE: ${{ contains(fromJSON(inputs.jobs), 'build') }}
+  DOCKER_WORKSPACE: /home/runner/workspace
   # -Daether.connector.http.*: retry transient download failures. Set here, not in
   # MAVEN_OPTS, so as not to replace the build image's MAVEN_OPTS.
   MAVEN_ARGS:
     --batch-mode
-    --no-transfer-progress
     --settings .github/maven/google-mirror-settings.xml
     -Daether.connector.http.connectionMaxTtl=25
     -Daether.connector.http.retryHandler.count=5
@@ -76,26 +78,31 @@ env:
     -Drequire.valgrind
     -Dmaven.test.failure.ignore=false
     -Dsurefire.rerunFailingTestsCount=2
+  MVNW_VERBOSE: true
 
 jobs:
   # TODO: use common composite actions in .github/actions/
   precondition:
-    name: Preparation
+    name: preparation
     runs-on: ubuntu-24.04
     outputs:
       build_image_url: ${{ steps.variables.outputs.build_image_url }}
+      uid: ${{ steps.variables.outputs.uid }}
+      gid: ${{ steps.variables.outputs.gid }}
     steps:
       - name: Set up Outputs
         id: variables
-        # Security: passing inputs.{os, branch} through workflow (above) inputs removes
+        # Security: passing inputs.{os, branch} through variables removes
         # ability to do shell injection below.
         # See: https://securitylab.github.com/resources/github-actions-untrusted-input/
         run: |
           # Convert to lowercase to meet Docker repo name requirement
-          REPO_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          echo "build_image_url=ghcr.io/${REPO_OWNER}/gha-build-${{ inputs.os }}:${{ inputs.branch }}-${{ github.run_id }}" >> $GITHUB_OUTPUT
+          REPO_OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          echo "build_image_url=ghcr.io/${REPO_OWNER}/gha-build-${OS}:${BRANCH}-${GITHUB_RUN_ID}" >> $GITHUB_OUTPUT
+          echo "uid=$(id -u)" >> $GITHUB_OUTPUT
+          echo "gid=$(id -g)" >> $GITHUB_OUTPUT
   build-image:
-    name: Build Image ${{ inputs.os }}-${{ inputs.branch }}
+    if: contains(fromJSON(inputs.jobs), 'build') || contains(fromJSON(inputs.jobs), 'build-only')
     runs-on: ubuntu-24.04
     needs: [ precondition ]
     # Security: this does not leak write access for our image repository to
@@ -117,12 +124,11 @@ jobs:
     #   repositories to write.
     permissions:
       packages: write
-    outputs:
-      uid: ${{ steps.variables.outputs.uid }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Login to GitHub Container Registry
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
@@ -142,15 +148,17 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/apache/hadoop/gha-build-${{ inputs.os }}-image-cache:${{ inputs.branch }}
       - name: User-specific Dockerfile
         run: |
-          USER_ID=$(id -u "${USER}")
-          GROUP_ID=$(id -g "${USER}")
           cat > /tmp/Dockerfile.gha <<UserSpecificDocker
-          FROM ${{ needs.precondition.outputs.build_image_url }}-base
+          FROM ${IMAGE_URL}-base
           RUN rm -f /var/log/faillog /var/log/lastlog
           RUN groupadd --non-unique -g ${GROUP_ID} ${USER}
           RUN useradd -g ${GROUP_ID} -u ${USER_ID} -k /root -m ${USER}
           RUN echo "${USER} ALL=NOPASSWD: ALL" > "/etc/sudoers.d/hadoop-build-${USER_ID}"
           UserSpecificDocker
+        env:
+          IMAGE_URL: ${{ needs.precondition.outputs.build_image_url }}
+          USER_ID: ${{ needs.precondition.outputs.uid }}
+          GROUP_ID: ${{ needs.precondition.outputs.gid }}
       - name: Build and push ${{ inputs.os }} build image for ${{ inputs.branch }}
         id: docker_build_gha
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -159,40 +167,84 @@ jobs:
           file: /tmp/Dockerfile.gha
           push: true
           tags: ${{ needs.precondition.outputs.build_image_url }}
-      - name: Set up Outputs
-        id: variables
-        run: |
-          echo "uid=$(id -u "${USER}")" >> $GITHUB_OUTPUT
-  build-only:
-    name: Build Only (Java ${{ inputs.java }}) ${{ inputs.os }}-${{ inputs.branch }}
-    if: (!cancelled()) && contains(fromJSON(inputs.jobs), 'build-only')
+  build:
+    if: contains(fromJSON(inputs.jobs), 'build') || contains(fromJSON(inputs.jobs), 'build-only')
     runs-on: ubuntu-24.04
     needs: [ precondition, build-image ]
-    container:
-      image: ${{ needs.precondition.outputs.build_image_url }}
-      options: --user ${{ needs.build-image.outputs.uid }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Setup JDK ${{ inputs.java }}
-        uses: actions/setup-java@v5
+        id: setup-java
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
           java-version: ${{ inputs.java }}
           cache: 'maven'
+          cache-read-only: ${{ env.CREATE_CACHE != 'true' }}
+          cache-jdk: false
           check-latest: false
+      - name: Seed cache
+        if: ${{ env.CREATE_CACHE == 'true' && steps.setup-java.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          docker run --rm \
+            -e GITHUB_ACTIONS \
+            -e MVNW_VERBOSE \
+            --user $UID \
+            -v $GITHUB_WORKSPACE:$DOCKER_WORKSPACE \
+            -v $HOME/.m2:/home/runner/.m2 \
+            -w $DOCKER_WORKSPACE \
+            $IMAGE \
+            ./mvnw $MAVEN_ARGS dependency:resolve-plugins
+        env:
+          IMAGE: ${{ needs.precondition.outputs.build_image_url }}
+          UID: ${{ needs.precondition.outputs.uid }}
       - name: Build
         shell: bash
-        run: ./mvnw $MAVEN_ARGS clean install -DskipTests
-  build-and-test:
-    if: (!cancelled()) && contains(fromJSON(inputs.jobs), 'build-and-test')
-    name: Test ${{ matrix.comment }} (Java ${{ inputs.java }}) ${{ inputs.os }}-${{ inputs.branch }}
+        run: |
+          docker run --rm \
+            -e GITHUB_ACTIONS \
+            -e MVNW_VERBOSE \
+            --user $UID \
+            -v $GITHUB_WORKSPACE:$DOCKER_WORKSPACE \
+            -v $HOME/.m2:/home/runner/.m2 \
+            -w $DOCKER_WORKSPACE \
+            $IMAGE \
+            ./mvnw $MAVEN_ARGS clean install -DskipTests
+        env:
+          IMAGE: ${{ needs.precondition.outputs.build_image_url }}
+          UID: ${{ needs.precondition.outputs.uid }}
+      - name: Store own jars for tests
+        if: ${{ env.CREATE_CACHE == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hadoop-repo-java-${{ inputs.java }}-${{ inputs.os }}-${{ inputs.branch }}
+          path: ~/.m2/repository/org/apache/hadoop
+          retention-days: 5
+      - name: Store hadoop-common for tests
+        if: ${{ env.CREATE_CACHE == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hadoop-common-java-${{ inputs.java }}-${{ inputs.os }}-${{ inputs.branch }}
+          path: hadoop-common-project/hadoop-common/target
+          retention-days: 5
+      - name: Delete own jars from repo (except thirdparty)
+        if: ${{ env.CREATE_CACHE == 'true' }}
+        run: |
+          mv -v ~/.m2/repository/org/apache/hadoop/thirdparty ./
+          rm -fr ~/.m2/repository/org/apache/hadoop/*
+          mv -v thirdparty ~/.m2/repository/org/apache/hadoop/
+      - name: List repo contents
+        if: ${{ env.CREATE_CACHE == 'true' && steps.setup-java.outputs.cache-hit != 'true' }}
+        run: find ~/.m2/{repository,wrapper} -type f | sort | xargs ls -lh
+  test:
+    if: contains(fromJSON(inputs.jobs), 'test')
+    name: test ${{ matrix.comment }}
     runs-on: ubuntu-24.04
-    needs: [ precondition, build-image ]
-    container:
-      image: ${{ needs.precondition.outputs.build_image_url }}
-      options: --user ${{ needs.build-image.outputs.uid }}
+    needs: [ precondition ]
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -308,19 +360,46 @@ jobs:
         # In order to fetch changed files
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Setup JDK ${{ inputs.java }}
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: zulu
           java-version: ${{ inputs.java }}
           cache: 'maven'
+          cache-read-only: true
+          cache-jdk: false
           check-latest: false
-      - name: Build (Java ${{ inputs.java }}) ${{ inputs.os }}-${{ inputs.branch }}
+      - name: Restore own jars
+        uses: actions/download-artifact@v8
+        with:
+          name: hadoop-repo-java-${{ inputs.java }}-${{ inputs.os }}-${{ inputs.branch }}
+          path: ~/.m2/repository/org/apache/hadoop
+      - name: Restore hadoop-common
+        uses: actions/download-artifact@v8
+        with:
+          name: hadoop-common-java-${{ inputs.java }}-${{ inputs.os }}-${{ inputs.branch }}
+          path: hadoop-common-project/hadoop-common/target
+      - name: Ensure permissions
         shell: bash
-        run: ./mvnw $MAVEN_ARGS ${{ matrix.modules }} clean install -am -DskipTests
+        run: |
+          chmod -R 755 hadoop-common-project/hadoop-common/target
       - name: Test (Java ${{ inputs.java }}) ${{ inputs.os }}-${{ inputs.branch }}
         shell: bash
-        run: ./mvnw $MAVEN_ARGS ${{ matrix.modules }} test -Dsurefire.excludesFile=$PWD/.github/gha-tests/exclude-tests.txt
+        run: |
+          docker run --rm \
+            -e GITHUB_ACTIONS \
+            -e MAVEN_OPTS \
+            -e MVNW_VERBOSE \
+            --user $UID \
+            -v $GITHUB_WORKSPACE:$DOCKER_WORKSPACE \
+            -v $HOME/.m2:/home/runner/.m2 \
+            -w $DOCKER_WORKSPACE \
+            $IMAGE \
+            ./mvnw $MAVEN_ARGS ${{ matrix.modules }} test -Dsurefire.excludesFile=$DOCKER_WORKSPACE/.github/gha-tests/exclude-tests.txt
+        env:
+          IMAGE: ${{ needs.precondition.outputs.build_image_url }}
+          UID: ${{ needs.precondition.outputs.uid }}
       - name: Upload test logs
         if: failure()
         uses: actions/upload-artifact@v7

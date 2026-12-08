@@ -35,16 +35,31 @@ on:
   workflow_dispatch:
 
 jobs:
-  default:
+  ubuntu_24-java17-build:
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
+    with:
+      java: 17
+      os: ubuntu_24
+      jobs: '[ "build" ]'
 
-  rockylinux-8-java21-build-only:
+  ubuntu_24-java17-test:
+    needs:
+      - ubuntu_24-java17-build
+    permissions:
+      packages: write # not used for "test"-only, but "workflow is not valid" without this
+    uses: ./.github/workflows/tmpl_build_and_test.yml
+    with:
+      java: 17
+      os: ubuntu_24
+      jobs: '[ "test" ]'
+
+  rockylinux-8-java21-build:
+    needs:
+      - ubuntu_24-java17-build
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
     with:
       java: 21
@@ -52,9 +67,10 @@ jobs:
       jobs: '[ "build-only" ]'
 
   debian-13-java25-build-only:
+    needs:
+      - ubuntu_24-java17-build
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
     with:
       java: 25
