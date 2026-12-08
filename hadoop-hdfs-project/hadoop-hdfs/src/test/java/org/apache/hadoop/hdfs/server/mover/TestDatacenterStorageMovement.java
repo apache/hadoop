@@ -124,7 +124,9 @@ public class TestDatacenterStorageMovement {
       builder.nnTopology(org.apache.hadoop.hdfs.MiniDFSNNTopology.simpleHATopology());
     }
     cluster = builder.build();
-    if (ha) { cluster.transitionToActive(0); }
+    if (ha) {
+      cluster.transitionToActive(0);
+    }
     cluster.waitActive();
     fs = cluster.getFileSystem(0);
     DFSTestUtil.createFile(fs, file, fileBytes, (short) 3, 151);
@@ -163,7 +165,9 @@ public class TestDatacenterStorageMovement {
         cluster.triggerBlockReports();
         return block().getLocations().length == 3 && Arrays.stream(block().getStorageTypes())
             .allMatch(type -> type == StorageType.ARCHIVE);
-      } catch (Exception failure) { throw new RuntimeException(failure); }
+      } catch (Exception failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 45000);
     assertBytesAndGeography();
     if (sps != null) {
@@ -173,8 +177,11 @@ public class TestDatacenterStorageMovement {
 
   private void awaitSpsHintRemoved() throws Exception {
     GenericTestUtils.waitFor(() -> {
-      try { return !fs.listXAttrs(file).contains(HdfsServerConstants.XATTR_SATISFY_STORAGE_POLICY); }
-      catch (IOException failure) { throw new RuntimeException(failure); }
+      try {
+        return !fs.listXAttrs(file).contains(HdfsServerConstants.XATTR_SATISFY_STORAGE_POLICY);
+      } catch (IOException failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 15000);
   }
 
@@ -298,7 +305,9 @@ public class TestDatacenterStorageMovement {
         cluster.triggerBlockReports();
         return uuids().size() == 3 && uuids().contains(local.getDatanodeUuid())
             && !uuids().contains(source.getDatanodeUuid());
-      } catch (Exception failure) { throw new RuntimeException(failure); }
+      } catch (Exception failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 45000);
     assertBytesAndGeography();
   }
@@ -402,7 +411,9 @@ public class TestDatacenterStorageMovement {
         new org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerFaultInjector() {
           @Override
           public void beforeDatacenterMovementAdmission() throws IOException {
-            if (!once.compareAndSet(true, false)) { return; }
+            if (!once.compareAndSet(true, false)) {
+              return;
+            }
             entered.countDown();
             try {
               if (!release.await(15, TimeUnit.SECONDS)) {
@@ -431,7 +442,9 @@ public class TestDatacenterStorageMovement {
       cluster.triggerBlockReports();
       assertEquals(before, uuids());
       assertTrue(Arrays.stream(block().getStorageTypes()).allMatch(t -> t == StorageType.DISK));
-      if (!sameDn) { assertFalse(targetDn.getFSDataset().contains(original.getBlock())); }
+      if (!sameDn) {
+        assertFalse(targetDn.getFSDataset().contains(original.getBlock()));
+      }
       release.countDown();
       assertTrue(returned.await(3, TimeUnit.SECONDS));
       GenericTestUtils.waitFor(() -> org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getActiveWorkers() == 0,
@@ -440,7 +453,9 @@ public class TestDatacenterStorageMovement {
       cluster.triggerBlockReports();
       assertEquals(before, uuids());
       assertTrue(Arrays.stream(block().getStorageTypes()).allMatch(t -> t == StorageType.DISK));
-      if (!sameDn) { assertFalse(targetDn.getFSDataset().contains(original.getBlock())); }
+      if (!sameDn) {
+        assertFalse(targetDn.getFSDataset().contains(original.getBlock()));
+      }
       assertEquals(0, org.apache.hadoop.ipc.RpcCallDeadline.getMetrics().getPendingCancellationRegistrations());
       assertBytesAndGeography();
       System.out.println("GUARD_DEADLINE_REJECTED sameDN=" + sameDn + " elapsedMs=" + elapsed);
@@ -464,7 +479,9 @@ public class TestDatacenterStorageMovement {
             }
           }
           return false;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 15000);
       assertEquals(before, uuids());
       assertBytesAndGeography();
@@ -558,7 +575,9 @@ public class TestDatacenterStorageMovement {
 
   private void assertOldGrantAcrossFailover(boolean sameDn, boolean truncate,
       boolean delayedReply, boolean expiredReply, boolean senderConstructed) throws Exception {
-    if (delayedReply) { guardTimeoutMs = expiredReply ? 500 : 30000; }
+    if (delayedReply) {
+      guardTimeoutMs = expiredReply ? 500 : 30000;
+    }
     start(sameDn, false, true);
     fs.setStoragePolicy(file, "COLD");
     LocatedBlock original = block();
@@ -586,8 +605,12 @@ public class TestDatacenterStorageMovement {
           public void afterDatacenterMovementAdmission(ExtendedBlock requested, boolean allowed)
               throws IOException {
             if (!delayedReply || requested.getBlockId() != original.getBlock().getBlockId()
-                || !once.compareAndSet(true, false)) { return; }
-            if (!allowed) { throw new IOException("Test needs an actual positive old-NN reply"); }
+                || !once.compareAndSet(true, false)) {
+              return;
+            }
+            if (!allowed) {
+              throw new IOException("Test needs an actual positive old-NN reply");
+            }
             admitted.countDown();
             awaitMovementRelease(release);
           }
@@ -597,9 +620,13 @@ public class TestDatacenterStorageMovement {
         new org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector() {
           @Override
           public void afterDatacenterMovementAdmission(ExtendedBlock requested) throws IOException {
-            if (requested.getBlockId() != original.getBlock().getBlockId()) { return; }
+            if (requested.getBlockId() != original.getBlock().getBlockId()) {
+              return;
+            }
             received.countDown();
-            if (delayedReply || senderConstructed || !once.compareAndSet(true, false)) { return; }
+            if (delayedReply || senderConstructed || !once.compareAndSet(true, false)) {
+              return;
+            }
             admitted.countDown();
             awaitMovementRelease(release);
           }
@@ -607,7 +634,9 @@ public class TestDatacenterStorageMovement {
           @Override
           public void afterCopyBlockSenderCreated(ExtendedBlock requested) throws IOException {
             if (!senderConstructed || requested.getBlockId() != original.getBlock().getBlockId()
-                || !once.compareAndSet(true, false)) { return; }
+                || !once.compareAndSet(true, false)) {
+              return;
+            }
             admitted.countDown();
             awaitMovementRelease(release);
           }
@@ -618,7 +647,9 @@ public class TestDatacenterStorageMovement {
           replaceUnaware(false, original.getBlock(), source, target, truncate || expiredReply
               ? org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR
               : org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS);
-        } catch (Exception failure) { throw new RuntimeException(failure); }
+        } catch (Exception failure) {
+          throw new RuntimeException(failure);
+        }
       });
       assertTrue(admitted.await(10, TimeUnit.SECONDS));
       assertFalse(pending.isDone());
@@ -632,7 +663,9 @@ public class TestDatacenterStorageMovement {
       }
       assertEquals(before, uuids());
       assertTrue(Arrays.stream(block().getStorageTypes()).allMatch(t -> t == StorageType.DISK));
-      if (!sameDn) { assertFalse(targetDn.getFSDataset().contains(original.getBlock())); }
+      if (!sameDn) {
+        assertFalse(targetDn.getFSDataset().contains(original.getBlock()));
+      }
       org.apache.hadoop.hdfs.server.namenode.ha.HATestUtil.waitForStandbyToCatchUp(
           cluster.getNameNode(0), cluster.getNameNode(1));
       cluster.transitionToStandby(0);
@@ -644,8 +677,11 @@ public class TestDatacenterStorageMovement {
       if (truncate) {
         fs.truncate(file, 512);
         GenericTestUtils.waitFor(() -> {
-          try { return fs.isFileClosed(file) && fs.getFileStatus(file).getLen() == 512; }
-          catch (IOException failure) { throw new RuntimeException(failure); }
+          try {
+            return fs.isFileClosed(file) && fs.getFileStatus(file).getLen() == 512;
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 50, 15000);
         assertEquals(original.getBlock().getBlockId(), block().getBlock().getBlockId());
         assertNotEquals(original.getBlock().getGenerationStamp(), block().getBlock().getGenerationStamp());
@@ -654,7 +690,9 @@ public class TestDatacenterStorageMovement {
           cluster.getNameNodeRpc(0).getHAServiceState());
       assertEquals(org.apache.hadoop.ha.HAServiceProtocol.HAServiceState.ACTIVE,
           cluster.getNameNodeRpc(1).getHAServiceState());
-      if (delayedReply) { assertEquals(1, received.getCount()); }
+      if (delayedReply) {
+        assertEquals(1, received.getCount());
+      }
       release.countDown();
       pending.get(20, TimeUnit.SECONDS);
       assertEquals(expiredReply ? 1 : 0, received.getCount());
@@ -674,7 +712,9 @@ public class TestDatacenterStorageMovement {
           assertArrayEquals(truncate ? Arrays.copyOf(expectedSource, 512) : expectedSource,
               input.readAllBytes());
         }
-        if (!sameDn) { assertFalse(targetDn.getFSDataset().contains(original.getBlock())); }
+        if (!sameDn) {
+          assertFalse(targetDn.getFSDataset().contains(original.getBlock()));
+        }
         // A fresh permission for the new generation must work without restarting any daemon.
         replaceUnaware(false, block().getBlock(), source, target,
             org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS);
@@ -684,7 +724,9 @@ public class TestDatacenterStorageMovement {
           cluster.triggerHeartbeats();
           cluster.triggerBlockReports();
           LocatedBlock current = block();
-          if (current.getLocations().length != 3) { return false; }
+          if (current.getLocations().length != 3) {
+            return false;
+          }
           for (int i = 0; i < current.getLocations().length; i++) {
             if (current.getLocations()[i].getDatanodeUuid().equals(target.getDatanodeUuid())
                 && current.getStorageTypes()[i] == StorageType.ARCHIVE) {
@@ -692,14 +734,18 @@ public class TestDatacenterStorageMovement {
             }
           }
           return false;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       assertEquals(2, Arrays.stream(block().getLocations())
           .filter(node -> node.getNetworkLocation().matches("/rack[12]")).count());
       byte[] expected = DFSTestUtil.calculateFileContentsFromSeed(151, 1024);
       assertArrayEquals(truncate ? Arrays.copyOf(expected, 512) : expected,
           DFSTestUtil.readFileBuffer(fs, file));
-      if (sameDn) { assertEquals(before, uuids()); }
+      if (sameDn) {
+        assertEquals(before, uuids());
+      }
       System.out.println("OLD_GRANT_FAILOVER sameDN=" + sameDn + " truncate=" + truncate
           + " delayedPositiveReply=" + delayedReply + " expiredReply=" + expiredReply
           + " senderConstructed=" + senderConstructed
@@ -758,15 +804,20 @@ public class TestDatacenterStorageMovement {
           @Override
           public void afterDatacenterMovementAdmission(ExtendedBlock requested) throws IOException {
             if (requested.getBlockId() != original.getBlock().getBlockId()
-                || !once.compareAndSet(true, false)) { return; }
+                || !once.compareAndSet(true, false)) {
+              return;
+            }
             admitted.countDown();
             awaitMovementRelease(release);
           }
 
           @Override
           public void delayDeleteReplica() {
-            try { awaitMovementRelease(allowDeletion); }
-            catch (IOException failure) { throw new IllegalStateException(failure); }
+            try {
+              awaitMovementRelease(allowDeletion);
+            } catch (IOException failure) {
+              throw new IllegalStateException(failure);
+            }
           }
         });
     try {
@@ -774,7 +825,9 @@ public class TestDatacenterStorageMovement {
         try {
           replaceUnaware(false, original.getBlock(), source, target,
               org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS);
-        } catch (Exception failure) { throw new RuntimeException(failure); }
+        } catch (Exception failure) {
+          throw new RuntimeException(failure);
+        }
       });
       assertTrue(admitted.await(10, TimeUnit.SECONDS));
       assertFalse(pending.isDone());
@@ -821,7 +874,9 @@ public class TestDatacenterStorageMovement {
           return cluster.getDataNodes().stream()
               .noneMatch(dn -> dn.getFSDataset().contains(original.getBlock()))
               && oldFiles.stream().noneMatch(java.nio.file.Files::exists);
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       assertNull(cluster.getNamesystem(1).getBlockManager().getStoredBlock(original.getBlock().getLocalBlock()));
       assertEquals(newLocations, uuids());
@@ -838,7 +893,9 @@ public class TestDatacenterStorageMovement {
           cluster.triggerHeartbeats();
           cluster.triggerBlockReports();
           LocatedBlock current = block();
-          if (current.getLocations().length != 3) { return false; }
+          if (current.getLocations().length != 3) {
+            return false;
+          }
           for (int i = 0; i < current.getLocations().length; i++) {
             if (current.getLocations()[i].equals(freshTarget)
                 && current.getStorageTypes()[i] == StorageType.ARCHIVE) {
@@ -846,7 +903,9 @@ public class TestDatacenterStorageMovement {
             }
           }
           return false;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       assertEquals(2, Arrays.stream(block().getLocations())
           .filter(node -> node.getNetworkLocation().matches("/rack[12]")).count());
@@ -903,7 +962,9 @@ public class TestDatacenterStorageMovement {
           public void afterGuardedCopyPacketSent(ExtendedBlock requested, long offset) throws IOException {
             // Several packets avoid assuming that one buffered write already reached the receiver.
             if (requested.getBlockId() != original.getBlock().getBlockId() || offset < 65536
-                || !once.compareAndSet(true, false)) { return; }
+                || !once.compareAndSet(true, false)) {
+              return;
+            }
             sentOffset.set(offset);
             sent.countDown();
             awaitMovementRelease(release);
@@ -915,7 +976,9 @@ public class TestDatacenterStorageMovement {
           replaceUnaware(false, original.getBlock(), source, target, truncate
               ? org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR
               : org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS);
-        } catch (Exception failure) { throw new RuntimeException(failure); }
+        } catch (Exception failure) {
+          throw new RuntimeException(failure);
+        }
       });
       assertTrue(sent.await(10, TimeUnit.SECONDS));
       GenericTestUtils.waitFor(() -> {
@@ -947,8 +1010,11 @@ public class TestDatacenterStorageMovement {
       if (truncate) {
         fs.truncate(file, fileBytes / 2);
         GenericTestUtils.waitFor(() -> {
-          try { return fs.isFileClosed(file) && fs.getFileStatus(file).getLen() == fileBytes / 2; }
-          catch (IOException failure) { throw new RuntimeException(failure); }
+          try {
+            return fs.isFileClosed(file) && fs.getFileStatus(file).getLen() == fileBytes / 2;
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 50, 15000);
         assertEquals(original.getBlock().getBlockId(), block().getBlock().getBlockId());
         assertNotEquals(original.getBlock().getGenerationStamp(), block().getBlock().getGenerationStamp());
@@ -978,7 +1044,9 @@ public class TestDatacenterStorageMovement {
           cluster.triggerBlockReports();
           return block().getLocations().length == 3 && uuids().contains(target.getDatanodeUuid())
               && !uuids().contains(source.getDatanodeUuid());
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       assertEquals(2, Arrays.stream(block().getLocations())
           .filter(node -> node.getNetworkLocation().matches("/rack[12]")).count());
@@ -1013,7 +1081,9 @@ public class TestDatacenterStorageMovement {
         LocatedBlock current = block(path);
         return current.getLocations().length == 3 && Arrays.stream(current.getLocations())
             .filter(node -> node.getNetworkLocation().matches("/rack[12]")).count() == 2;
-      } catch (IOException failure) { throw new RuntimeException(failure); }
+      } catch (IOException failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 30000);
     assertTrue(block(path).isProfileMovementRequired());
   }
@@ -1063,7 +1133,9 @@ public class TestDatacenterStorageMovement {
           @Override
           public void afterGuardedCopyPacketSent(ExtendedBlock requested, long offset) throws IOException {
             if (requested.getBlockId() != original.getBlock().getBlockId() || offset < 65536
-                || !once.compareAndSet(true, false)) { return; }
+                || !once.compareAndSet(true, false)) {
+              return;
+            }
             sent.countDown();
             awaitMovementRelease(release);
           }
@@ -1073,7 +1145,9 @@ public class TestDatacenterStorageMovement {
         try {
           replaceUnaware(false, original.getBlock(), source, target,
               org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS);
-        } catch (Exception failure) { throw new RuntimeException(failure); }
+        } catch (Exception failure) {
+          throw new RuntimeException(failure);
+        }
       });
       assertTrue(sent.await(10, TimeUnit.SECONDS));
       GenericTestUtils.waitFor(() -> {
@@ -1100,8 +1174,11 @@ public class TestDatacenterStorageMovement {
       } else {
         fs.truncate(file, fileBytes / 2);
         GenericTestUtils.waitFor(() -> {
-          try { return fs.isFileClosed(file) && fs.getFileStatus(file).getLen() == fileBytes / 2; }
-          catch (IOException failure) { throw new RuntimeException(failure); }
+          try {
+            return fs.isFileClosed(file) && fs.getFileStatus(file).getLen() == fileBytes / 2;
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 50, 15000);
         currentBytes = Arrays.copyOf(originalBytes, fileBytes / 2);
         assertEquals(oldInode, fs.getClient().getFileInfo(file.toString()).getFileId());
@@ -1122,7 +1199,9 @@ public class TestDatacenterStorageMovement {
               .collect(Collectors.toSet());
           return ids.size() == 3 && ids.contains(target.getDatanodeUuid())
               && !ids.contains(source.getDatanodeUuid());
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       awaitProfiledReplicas(last);
       assertArrayEquals(originalBytes, DFSTestUtil.readFileBuffer(fs, first));
@@ -1155,7 +1234,9 @@ public class TestDatacenterStorageMovement {
           cluster.triggerDeletionReports();
           return cluster.getDataNodes().stream().noneMatch(dn -> dn.getFSDataset().contains(original.getBlock()))
               && oldFiles.stream().noneMatch(java.nio.file.Files::exists);
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       assertNull(cluster.getNamesystem(1).getBlockManager().getStoredBlock(original.getBlock().getLocalBlock()));
       assertEquals(currentBlock, block().getBlock());
@@ -1176,7 +1257,9 @@ public class TestDatacenterStorageMovement {
           cluster.triggerBlockReports();
           return uuids().size() == 3 && uuids().contains(target.getDatanodeUuid())
               && !uuids().contains(freshSource.getDatanodeUuid());
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       awaitProfiledReplicas(file);
       assertArrayEquals(currentBytes, DFSTestUtil.readFileBuffer(fs, file));
@@ -1217,7 +1300,9 @@ public class TestDatacenterStorageMovement {
       do {
         response = org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.BlockOpResponseProto
             .parseDelimitedFrom(in);
-        if (response == null) { throw new IOException("Replace stream ended without a final status"); }
+        if (response == null) {
+          throw new IOException("Replace stream ended without a final status");
+        }
       } while (response.getStatus()
           == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.IN_PROGRESS);
       return response.getStatus();
@@ -1238,7 +1323,9 @@ public class TestDatacenterStorageMovement {
       ExtendedBlock requested) throws IOException {
     if (dn.getFSDataset().contains(requested)
         || org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.fetchReplicaInfo(
-            dn.getFSDataset(), requested.getBlockPoolId(), requested.getBlockId()) != null) { return false; }
+            dn.getFSDataset(), requested.getBlockPoolId(), requested.getBlockId()) != null) {
+      return false;
+    }
     String name = requested.getLocalBlock().getBlockName();
     try (org.apache.hadoop.hdfs.server.datanode.fsdataset.FsDatasetSpi.FsVolumeReferences volumes =
         dn.getFSDataset().getFsVolumeReferences()) {
@@ -1246,7 +1333,9 @@ public class TestDatacenterStorageMovement {
         try (java.util.stream.Stream<java.nio.file.Path> paths =
             java.nio.file.Files.walk(java.nio.file.Paths.get(volume.getBaseURI()))) {
           if (paths.anyMatch(path -> path.getFileName().toString().equals(name)
-              || path.getFileName().toString().startsWith(name + "_"))) { return false; }
+              || path.getFileName().toString().startsWith(name + "_"))) {
+            return false;
+          }
         }
       }
     }
@@ -1256,8 +1345,11 @@ public class TestDatacenterStorageMovement {
   private void assertNoReplicaFiles(org.apache.hadoop.hdfs.server.datanode.DataNode dn,
       ExtendedBlock requested) throws Exception {
     GenericTestUtils.waitFor(() -> {
-      try { return noReplicaFiles(dn, requested); }
-      catch (IOException failure) { throw new RuntimeException(failure); }
+      try {
+        return noReplicaFiles(dn, requested);
+      } catch (IOException failure) {
+        throw new RuntimeException(failure);
+      }
     }, 50, 15000);
   }
 
@@ -1298,7 +1390,9 @@ public class TestDatacenterStorageMovement {
           @Override
           public void afterDatacenterMovementAdmission(ExtendedBlock requested) throws IOException {
             if (requested.getBlockId() != original.getBlock().getBlockId()
-                || admissionCount.incrementAndGet() > 2) { return; }
+                || admissionCount.incrementAndGet() > 2) {
+              return;
+            }
             admitted.countDown();
             awaitMovementRelease(release);
           }
@@ -1325,8 +1419,11 @@ public class TestDatacenterStorageMovement {
       if (truncate) {
         fs.truncate(file, 512);
         GenericTestUtils.waitFor(() -> {
-          try { return fs.isFileClosed(file) && fs.getFileStatus(file).getLen() == 512; }
-          catch (IOException failure) { throw new RuntimeException(failure); }
+          try {
+            return fs.isFileClosed(file) && fs.getFileStatus(file).getLen() == 512;
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 50, 15000);
         assertEquals(original.getBlock().getBlockId(), block().getBlock().getBlockId());
         assertNotEquals(original.getBlock().getGenerationStamp(), block().getBlock().getGenerationStamp());
@@ -1366,7 +1463,9 @@ public class TestDatacenterStorageMovement {
             cluster.triggerDeletionReports();
             return uuids().size() == 3 && uuids().contains(firstTarget.getDatanodeUuid())
                 && !uuids().contains(sources.get(0).getDatanodeUuid());
-          } catch (IOException failure) { throw new RuntimeException(failure); }
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 100, 30000);
         awaitProfiledReplicas(file);
         assertEquals(current, block().getBlock());
@@ -1390,7 +1489,9 @@ public class TestDatacenterStorageMovement {
           assertTrue(status == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.SUCCESS
               || status == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR);
         }
-      } else { assertEquals(2, successes); }
+      } else {
+        assertEquals(2, successes);
+      }
       if (sameTarget) {
         assertTrue(firstStatus == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR
             || secondStatus == org.apache.hadoop.hdfs.protocol.proto.DataTransferProtos.Status.ERROR);
@@ -1403,12 +1504,16 @@ public class TestDatacenterStorageMovement {
               cluster.getNamesystem(1).getBlockManager());
           cluster.triggerDeletionReports();
           Set<String> current = uuids();
-          if (current.size() != 3) { return false; }
+          if (current.size() != 3) {
+            return false;
+          }
           boolean targetAccepted = current.contains(firstTarget.getDatanodeUuid());
           if (!sameTarget && (!targetAccepted || !current.contains(secondTarget.getDatanodeUuid()))) {
             return false;
           }
-          if (sameTarget && successes > 0 && !targetAccepted) { return false; }
+          if (sameTarget && successes > 0 && !targetAccepted) {
+            return false;
+          }
           if (targetAccepted != cluster.getDataNodes().get(3).getFSDataset().isValidBlock(original.getBlock())) {
             return false;
           }
@@ -1418,14 +1523,19 @@ public class TestDatacenterStorageMovement {
               .filter(dn -> sources.stream().anyMatch(source -> source.getDatanodeUuid().equals(dn.getDatanodeUuid())))
               .filter(dn -> dn.getFSDataset().isValidBlock(original.getBlock())).count();
           return oldPrimary == expectedSources && physical == expectedSources;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       awaitProfiledReplicas(file);
       assertBytesAndGeography();
       boolean targetInitiallyAccepted = uuids().contains(firstTarget.getDatanodeUuid());
       long retainedOldSources = sources.stream().filter(source -> {
-        try { return uuids().contains(source.getDatanodeUuid()); }
-        catch (IOException failure) { throw new RuntimeException(failure); }
+        try {
+          return uuids().contains(source.getDatanodeUuid());
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }).count();
       assertTrue(cluster.getDataNodes().get(2).getFSDataset().isValidBlock(original.getBlock()));
       if (!targetInitiallyAccepted) {
@@ -1441,7 +1551,9 @@ public class TestDatacenterStorageMovement {
             cluster.triggerHeartbeats();
             return uuids().size() == 3 && uuids().contains(firstTarget.getDatanodeUuid())
                 && !uuids().contains(sources.get(0).getDatanodeUuid());
-          } catch (IOException failure) { throw new RuntimeException(failure); }
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 100, 30000);
         awaitProfiledReplicas(file);
         assertBytesAndGeography();
@@ -1466,7 +1578,9 @@ public class TestDatacenterStorageMovement {
                 cluster.getNamesystem(1).getBlockManager());
             return uuids().size() == 3 && uuids().contains(vacant.getDatanodeUuid())
                 && !uuids().contains(remaining.getDatanodeUuid());
-          } catch (IOException failure) { throw new RuntimeException(failure); }
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 100, 30000);
         awaitProfiledReplicas(file);
         assertBytesAndGeography();
@@ -1575,7 +1689,9 @@ public class TestDatacenterStorageMovement {
         LocatedBlock b = block();
         return b.getLocations().length == 3 && Arrays.stream(b.getStorageTypes())
             .filter(t -> t == StorageType.ARCHIVE).count() == 1;
-      } catch (Exception failure) { throw new RuntimeException(failure); }
+      } catch (Exception failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 30000);
     assertBytesAndGeography();
     assertTrue(fs.listXAttrs(file).contains(HdfsServerConstants.XATTR_SATISFY_STORAGE_POLICY));
@@ -1606,8 +1722,11 @@ public class TestDatacenterStorageMovement {
     ExternalSPSContext context = startSps(false);
     CountDownLatch rejected = new CountDownLatch(1);
     doAnswer(call -> {
-      try { return call.callRealMethod(); }
-      finally { rejected.countDown(); }
+      try {
+        return call.callRealMethod();
+      } finally {
+        rejected.countDown();
+      }
     }).when(context).getMovementConstraint(any(), any());
     sps.start(StoragePolicySatisfierMode.EXTERNAL);
     fs.satisfyStoragePolicy(file);
@@ -1656,7 +1775,9 @@ public class TestDatacenterStorageMovement {
         return fs.getClient().getLocatedBlocks(file.toString(), 0).getLocatedBlocks().stream()
             .allMatch(b -> b.getLocations().length == 3 && Arrays.stream(b.getStorageTypes())
                 .allMatch(type -> type == StorageType.ARCHIVE));
-      } catch (Exception failure) { throw new RuntimeException(failure); }
+      } catch (Exception failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 45000);
     assertFalse(inject.get());
     for (LocatedBlock b : fs.getClient().getLocatedBlocks(file.toString(), 0).getLocatedBlocks()) {
@@ -1721,10 +1842,18 @@ public class TestDatacenterStorageMovement {
 
   @AfterEach
   public void stop() throws Exception {
-    if (sps != null) { sps.stopGracefully(); }
-    if (connector != null) { connector.close(); }
-    if (fs != null) { fs.close(); }
-    if (cluster != null) { cluster.shutdown(); }
+    if (sps != null) {
+      sps.stopGracefully();
+    }
+    if (connector != null) {
+      connector.close();
+    }
+    if (fs != null) {
+      fs.close();
+    }
+    if (cluster != null) {
+      cluster.shutdown();
+    }
     StaticMapping.resetMap();
   }
 }

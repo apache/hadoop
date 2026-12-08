@@ -106,7 +106,9 @@ public class DataNodeTestUtils {
   public static int countPendingDeletionReports(DataNode dn, ExtendedBlock block) {
     int count = 0;
     for (BPOfferService bpos : dn.getAllBpOs()) {
-      if (!bpos.getBlockPoolId().equals(block.getBlockPoolId())) { continue; }
+      if (!bpos.getBlockPoolId().equals(block.getBlockPoolId())) {
+        continue;
+      }
       for (BPServiceActor actor : bpos.getBPServiceActors()) {
         IncrementalBlockReportManager manager = actor.getIbrManager();
         synchronized (manager) {
@@ -120,7 +122,9 @@ public class DataNodeTestUtils {
                   (org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo) value;
               if (info.getStatus() == org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo.
                   BlockStatus.DELETED_BLOCK && info.getBlock().getBlockId() == block.getBlockId()
-                  && info.getBlock().getGenerationStamp() == block.getGenerationStamp()) { count++; }
+                  && info.getBlock().getGenerationStamp() == block.getGenerationStamp()) {
+                count++;
+              }
             }
           }
         }

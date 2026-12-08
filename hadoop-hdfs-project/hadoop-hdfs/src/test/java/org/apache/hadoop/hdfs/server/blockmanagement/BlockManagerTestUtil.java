@@ -489,7 +489,9 @@ public class BlockManagerTestUtil {
     namesystem.readLock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL);
     try {
       BlockInfo stored = namesystem.getBlockManager().getStoredBlock(block.getLocalBlock());
-      if (stored == null || stored.getUnderConstructionFeature() == null) { return false; }
+      if (stored == null || stored.getUnderConstructionFeature() == null) {
+        return false;
+      }
       BlockUnderConstructionFeature uc = stored.getUnderConstructionFeature();
       for (DatanodeStorageInfo storage : uc.getExpectedStorageLocations()) {
         if (storage.getDatanodeDescriptor().getDatanodeUuid().equals(datanodeUuid)

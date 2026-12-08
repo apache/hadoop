@@ -66,7 +66,9 @@ public class TestDatacenterLegacyDatanode {
     // An old binary must not become admitted merely because its config contains the new flag.
     conf.setBoolean(DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_ENABLED_KEY, true);
     java.nio.file.Path file = temporary.resolve("old-dn.xml");
-    try (java.io.OutputStream out = Files.newOutputStream(file)) { conf.writeXml(out); }
+    try (java.io.OutputStream out = Files.newOutputStream(file)) {
+      conf.writeXml(out);
+    }
     return LegacyDatacenterProcess.run(LegacyDatacenterDatanodeProbe.class, temporary,
         Arrays.asList(mode, file.toString(), cluster.getNamesystem(0).getBlockPoolId()), 60);
   }

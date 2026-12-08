@@ -88,7 +88,9 @@ public class TestDatacenterLayoutCompatibility {
 
   private static String messages(Throwable failure) {
     StringBuilder out = new StringBuilder();
-    for (Throwable t = failure; t != null; t = t.getCause()) { out.append(t).append(' '); }
+    for (Throwable t = failure; t != null; t = t.getCause()) {
+      out.append(t).append(' ');
+    }
     return out.toString();
   }
 
@@ -121,8 +123,11 @@ public class TestDatacenterLayoutCompatibility {
       create("/ordinary"); // Disabled recording preserves the old-layout path.
       conf.setBoolean(BlockPlacementPolicyDatacenter.RECORD_FILE_PROFILE_KEY, true);
       ns.writeLock(RwLockMode.BM);
-      try { ns.getBlockManager().refreshBlockPlacementPolicy(conf); }
-      finally { ns.writeUnlock(RwLockMode.BM, "testProfileLayoutPolicy"); }
+      try {
+        ns.getBlockManager().refreshBlockPlacementPolicy(conf);
+      } finally {
+        ns.writeUnlock(RwLockMode.BM, "testProfileLayoutPolicy");
+      }
       Exception failure = assertThrows(Exception.class, () -> create("/existing"));
       assertTrue(messages(failure).contains("DATACENTER_FILE_POLICY"), messages(failure));
       assertEquals(original, ns.getFSDirectory().getINode("/existing").getId());
@@ -163,7 +168,9 @@ public class TestDatacenterLayoutCompatibility {
     byte[] bytes = Files.readAllBytes(image.toPath());
     int length = ByteBuffer.wrap(bytes, bytes.length - 4, 4).getInt();
     FsImageProto.FileSummary summary;
-    try (RandomAccessFile file = new RandomAccessFile(image, "r")) { summary = FSImageUtil.loadSummary(file); }
+    try (RandomAccessFile file = new RandomAccessFile(image, "r")) {
+      summary = FSImageUtil.loadSummary(file);
+    }
     ByteArrayOutputStream suffix = new ByteArrayOutputStream();
     summary.toBuilder().setLayoutVersion(-67).build().writeDelimitedTo(suffix);
     ByteArrayOutputStream rebuilt = new ByteArrayOutputStream();
@@ -185,13 +192,19 @@ public class TestDatacenterLayoutCompatibility {
     cluster.shutdownNameNode(0);
     for (File directory : directories) {
       for (File file : directory.listFiles()) {
-        if (file.getName().matches("fsimage_[0-9]+")) { oldImageHeader(file); }
+        if (file.getName().matches("fsimage_[0-9]+")) {
+          oldImageHeader(file);
+        }
       }
       File version = new File(directory, "VERSION");
       Properties properties = new Properties();
-      try (InputStream in = Files.newInputStream(version.toPath())) { properties.load(in); }
+      try (InputStream in = Files.newInputStream(version.toPath())) {
+        properties.load(in);
+      }
       properties.setProperty("layoutVersion", "-67");
-      try (java.io.OutputStream out = Files.newOutputStream(version.toPath())) { properties.store(out, null); }
+      try (java.io.OutputStream out = Files.newOutputStream(version.toPath())) {
+        properties.store(out, null);
+      }
     }
     org.apache.hadoop.test.GenericTestUtils.LogCapturer capture =
         org.apache.hadoop.test.GenericTestUtils.LogCapturer.captureLogs(
@@ -328,8 +341,11 @@ public class TestDatacenterLayoutCompatibility {
     conf.set(BlockPlacementPolicyDatacenter.REMOTE_SITES_KEY, "dc2");
     conf.set(BlockPlacementPolicyDatacenter.RACK_MAP_KEY, "/rack1=dc1,/rack2=dc2");
     ns.writeLock(RwLockMode.BM);
-    try { ns.getBlockManager().refreshBlockPlacementPolicy(conf); }
-    finally { ns.writeUnlock(RwLockMode.BM, "testRollingProfilePolicy"); }
+    try {
+      ns.getBlockManager().refreshBlockPlacementPolicy(conf);
+    } finally {
+      ns.writeUnlock(RwLockMode.BM, "testRollingProfilePolicy");
+    }
     Exception blocked = assertThrows(Exception.class, () -> create("/profile-too-early"));
     assertTrue(messages(blocked).contains("DATACENTER_FILE_POLICY"), messages(blocked));
     fs.rollingUpgrade(org.apache.hadoop.hdfs.protocol.HdfsConstants.RollingUpgradeAction.FINALIZE);
@@ -348,7 +364,11 @@ public class TestDatacenterLayoutCompatibility {
 
   @AfterEach
   public void stop() throws Exception {
-    if (fs != null) { fs.close(); }
-    if (cluster != null) { cluster.shutdown(); }
+    if (fs != null) {
+      fs.close();
+    }
+    if (cluster != null) {
+      cluster.shutdown();
+    }
   }
 }

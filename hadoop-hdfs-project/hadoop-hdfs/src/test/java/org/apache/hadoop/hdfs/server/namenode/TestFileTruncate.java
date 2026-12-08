@@ -1124,7 +1124,9 @@ public class TestFileTruncate {
       cluster.shutdownNameNode(0);
       for (java.io.File directory : imageDirs) {
         for (java.io.File image : directory.listFiles()) {
-          if (!image.getName().matches("fsimage_[0-9]+")) { continue; }
+          if (!image.getName().matches("fsimage_[0-9]+")) {
+            continue;
+          }
           byte[] bytes = java.nio.file.Files.readAllBytes(image.toPath());
           int lengthBytes = java.nio.ByteBuffer.wrap(bytes, bytes.length - 4, 4).getInt();
           FsImageProto.FileSummary summary;

@@ -84,10 +84,14 @@ public class TestDatacenterWarmJournalRollback {
       org.apache.hadoop.test.GenericTestUtils.waitFor(() -> {
         org.apache.hadoop.hdfs.server.namenode.FSNamesystem ns = dfs.getNamesystem(1);
         ns.readLock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL);
-        try { return ns.getFSDirectory().getINode(path.toString()) != null; }
-        catch (java.io.IOException failure) { throw new RuntimeException(failure); }
-        finally { ns.readUnlock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL,
-            "testNonCheckpointingPrepare"); }
+        try {
+          return ns.getFSDirectory().getINode(path.toString()) != null;
+        } catch (java.io.IOException failure) {
+          throw new RuntimeException(failure);
+        } finally {
+          ns.readUnlock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL,
+              "testNonCheckpointingPrepare");
+        }
       }, 100, 10000);
       assertFalse(dfs.getNamesystem(1).getFSImage().hasRollbackFSImage());
       dfs.transitionToStandby(0);
@@ -98,7 +102,9 @@ public class TestDatacenterWarmJournalRollback {
       }
       System.out.println("ASYNC_PREPARE_NO_CHECKPOINTER tailContinues=true promotionAndWrite=true");
     } finally {
-      if (cluster != null) { cluster.shutdown(); }
+      if (cluster != null) {
+        cluster.shutdown();
+      }
     }
   }
 
@@ -187,7 +193,9 @@ public class TestDatacenterWarmJournalRollback {
           + " discardedEditsAbsent=true beforeBoundaryPreserved=true newWriteSurvivesRestart=true"
           + " finalizedOnlyPrepare=" + finalizedPrepare + " batch=" + batch + " directory=" + directory);
     } finally {
-      if (cluster != null) { cluster.shutdown(); }
+      if (cluster != null) {
+        cluster.shutdown();
+      }
     }
   }
 

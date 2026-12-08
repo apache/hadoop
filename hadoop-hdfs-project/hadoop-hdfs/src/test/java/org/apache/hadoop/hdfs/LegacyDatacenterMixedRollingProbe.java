@@ -190,7 +190,9 @@ public final class LegacyDatacenterMixedRollingProbe {
       dfs.shutdownNameNode(1);
       nn1.setBoolean(DFSConfigKeys.DFS_HA_TAILEDITS_INPROGRESS_KEY, async);
       java.nio.file.Path xml = dir.resolve("current-nn.xml");
-      try (java.io.OutputStream stream = Files.newOutputStream(xml)) { nn1.writeXml(stream); }
+      try (java.io.OutputStream stream = Files.newOutputStream(xml)) {
+        nn1.writeXml(stream);
+      }
       List<String> command = new ArrayList<>();
       command.add(Paths.get(System.getProperty("java.home"), "bin", "java").toString());
       command.add("-Xmx256m");
@@ -203,9 +205,13 @@ public final class LegacyDatacenterMixedRollingProbe {
       final Process child = current;
       GenericTestUtils.waitFor(() -> {
         try {
-          if (!child.isAlive()) { throw new AssertionError(Files.readString(dir.resolve("current-nn.log"))); }
+          if (!child.isAlive()) {
+            throw new AssertionError(Files.readString(dir.resolve("current-nn.log")));
+          }
           return Files.readString(dir.resolve("current-nn.log")).contains("MIXED_CURRENT_READY layout=-70 effective=-67");
-        } catch (java.io.IOException failure) { throw new RuntimeException(failure); }
+        } catch (java.io.IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 20000);
       service = new NNHAServiceTarget(nn1, MiniQJMHACluster.NAMESERVICE, "nn1")
           .getProxy(nn1, 5000);
@@ -238,7 +244,9 @@ public final class LegacyDatacenterMixedRollingProbe {
       if (async) {
         // Unpatched baseline JNs retain discarded RPC edits in memory. This
         // positive qualifies the explicit cold-JN path, not warm async rollback.
-        for (int i = 0; i < 3; i++) { cluster.getJournalCluster().restartJournalNode(i); }
+        for (int i = 0; i < 3; i++) {
+          cluster.getJournalCluster().restartJournalNode(i);
+        }
         // QJM proxies use the login Subject. Isolate same-address connections
         // after a JN restart without retrying a rollback operation.
         UserGroupInformation.setLoginUser(UserGroupInformation.createRemoteUser(
@@ -270,11 +278,15 @@ public final class LegacyDatacenterMixedRollingProbe {
           + " currentLayout=-70 effectiveLayout=-67 journalsChecked=" + journals
           + " beforeBoundaryPreserved=true postBoundaryDiscarded=true oldWriteAfterRollbackSurvivesRestart=true");
     } finally {
-      if (service != null) { RPC.stopProxy(service); }
+      if (service != null) {
+        RPC.stopProxy(service);
+      }
       if (current != null && current.isAlive()) {
         current.destroyForcibly(); current.waitFor(5, TimeUnit.SECONDS);
       }
-      if (cluster != null) { cluster.shutdown(); }
+      if (cluster != null) {
+        cluster.shutdown();
+      }
     }
   }
 }

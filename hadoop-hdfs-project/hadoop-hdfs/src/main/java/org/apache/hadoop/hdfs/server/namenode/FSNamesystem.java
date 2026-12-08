@@ -3584,7 +3584,9 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       //check lease
       final INodeFile file = checkLease(iip, clientName, fileId);
       fileProfile = file.getDatacenterFilePolicy();
-      if (fileProfile != null) { fileProfile.validateReplication(file.getFileReplication()); }
+      if (fileProfile != null) {
+        fileProfile.validateReplication(file.getFileReplication());
+      }
       clientMachine = file.getFileUnderConstructionFeature().getClientMachine();
       clientnode = blockManager.getDatanodeManager().getDatanodeByHost(clientMachine);
       preferredblocksize = file.getPreferredBlockSize();

@@ -283,7 +283,7 @@ final class AutonomousReadSessionRegistry implements Closeable {
     synchronized (this) {
       Now now = now();
       requireEnabled();
-      if (openingGeneration != generation || node == null || node.getTxId() < minimum
+      if (openingGeneration != generation || node.getTxId() < minimum
           || node.getEpoch() < epochFloor || security == null
           || !caller.principal.equals(security.principal) || security.node == null
           || !security.node.sameProof(node) || !validCaller(caller, now)) {

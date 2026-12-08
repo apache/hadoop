@@ -20,6 +20,8 @@ package org.apache.hadoop.hdfs.server.datanode;
 import java.io.IOException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
 import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.hdfs.protocolPB.DatanodeProtocolClientSideTranslatorPB;
 import org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncAuthority;
@@ -52,8 +54,8 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
   String getObservationNonce() {
     return observationNonce;
   }
-  private volatile long failures;
-  private volatile long requests;
+  private final AtomicLong failures = new AtomicLong();
+  private final AtomicLong requests = new AtomicLong();
 
   private final java.util.concurrent.ConcurrentMap<Long, DatacenterAsyncPacketWriteContext>
       writers =
@@ -1075,7 +1077,7 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
   }
 
   long getRequests() {
-    return requests;
+    return requests.get();
   }
 
   DatacenterAsyncAuthorityController(BPOfferService service, DatacenterAsyncEpochGuard guard)
@@ -1110,7 +1112,7 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
   }
 
   long getFailures() {
-    return failures;
+    return failures.get();
   }
 
   boolean isAlive() {
@@ -1205,7 +1207,7 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
       if (active != null && registration != null && needsBootstrap && now - nextAttempt >= 0) {
         try {
           String challenge = guard.getBootstrapChallenge();
-          requests++;
+          requests.incrementAndGet();
           byte[] encoded = active.requestDatacenterAsyncAuthority(registration, challenge,
               Time.now() + 30000, 1);
           if (stopping || service.getActiveNN() != active
@@ -1243,7 +1245,7 @@ final class DatacenterAsyncAuthorityController implements AutoCloseable, Runnabl
           if (stopping) {
             break;
           }
-          failures++;
+          failures.incrementAndGet();
           failuresInRow = Math.min(5, failuresInRow + 1);
           long delay = Math.min(10000L, 250L << failuresInRow);
           delay += ThreadLocalRandom.current().nextLong(Math.max(1, delay / 4));

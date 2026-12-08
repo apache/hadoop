@@ -60,9 +60,13 @@ public final class DeletionReportLossTestUtil implements AutoCloseable {
     suppressFullReports = new java.util.concurrent.atomic.AtomicBoolean(suppressReports);
     try {
       for (BPOfferService bpos : dn.getAllBpOs()) {
-        if (!bpos.getBlockPoolId().equals(old.getBlockPoolId())) { continue; }
+        if (!bpos.getBlockPoolId().equals(old.getBlockPoolId())) {
+          continue;
+        }
         for (BPServiceActor actor : bpos.getBPServiceActors()) {
-          if (actor.bpNamenode == null) { continue; }
+          if (actor.bpNamenode == null) {
+            continue;
+          }
           Route route = new Route(actor);
           doAnswer(call -> {
             DatanodeRegistration registration = call.getArgument(0);
@@ -77,7 +81,9 @@ public final class DeletionReportLossTestUtil implements AutoCloseable {
                     && info.getBlock().getBlockId() == old.getBlockId()
                     && info.getBlock().getGenerationStamp() == old.getGenerationStamp()) {
                   route.dropped.incrementAndGet();
-                } else { entries.add(info); }
+                } else {
+                  entries.add(info);
+                }
               }
               if (!entries.isEmpty()) {
                 retained.add(new StorageReceivedDeletedBlocks(storage.getStorage(),
@@ -107,7 +113,10 @@ public final class DeletionReportLossTestUtil implements AutoCloseable {
           actor.bpNamenode = route.filtered;
         }
       }
-    } catch (Exception | Error failure) { close(); throw failure; }
+    } catch (Exception | Error failure) {
+      close();
+      throw failure;
+    }
   }
 
   /** Fails if reconnect replaced the fault, rather than silently weakening the proof. */
@@ -140,7 +149,9 @@ public final class DeletionReportLossTestUtil implements AutoCloseable {
   @Override
   public void close() {
     for (Route route : routes) {
-      if (route.actor.bpNamenode == route.filtered) { route.actor.bpNamenode = route.original; }
+      if (route.actor.bpNamenode == route.filtered) {
+        route.actor.bpNamenode = route.original;
+      }
     }
   }
 }

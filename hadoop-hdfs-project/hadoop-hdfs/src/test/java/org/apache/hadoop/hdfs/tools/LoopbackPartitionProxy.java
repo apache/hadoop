@@ -62,17 +62,36 @@ final class LoopbackPartitionProxy implements Closeable {
   private volatile int assemblingRpcBytes;
 
   void captureNextHeldRpc(boolean replay) {
-    synchronized (gate) { captureNextRpc = true; capturedRpcCopies = replay ? 2 : 1; }
+    synchronized (gate) {
+      captureNextRpc = true;
+      capturedRpcCopies = replay ? 2 : 1;
+    }
   }
 
-  int capturedCallId() { synchronized (gate) { return capturedCallId; } }
-  int capturedRetryCount() { synchronized (gate) { return capturedRetryCount; } }
-  byte[] capturedClientId() { synchronized (gate) { return capturedClientId.clone(); } }
-  String capturedMethod() { synchronized (gate) { return capturedMethod; } }
-  int forwardedRpcCopies() { synchronized (gate) { return forwardedRpcCopies; } }
-  int assemblingRpcBytes() { return assemblingRpcBytes; }
-  byte[] capturedRpcFrame() { synchronized (gate) { return capturedRpcFrame.clone(); } }
-  int capturedRpcBytes() { synchronized (gate) { return capturedRpcFrame.length; } }
+  int capturedCallId() { synchronized (gate) {
+      return capturedCallId;
+    } }
+  int capturedRetryCount() { synchronized (gate) {
+      return capturedRetryCount;
+    } }
+  byte[] capturedClientId() { synchronized (gate) {
+      return capturedClientId.clone();
+    } }
+  String capturedMethod() { synchronized (gate) {
+      return capturedMethod;
+    } }
+  int forwardedRpcCopies() { synchronized (gate) {
+      return forwardedRpcCopies;
+    } }
+  int assemblingRpcBytes() {
+    return assemblingRpcBytes;
+  }
+  byte[] capturedRpcFrame() { synchronized (gate) {
+      return capturedRpcFrame.clone();
+    } }
+  int capturedRpcBytes() { synchronized (gate) {
+      return capturedRpcFrame.length;
+    } }
 
   private byte[] readRpcFrame(Socket source, byte[] initial, int length) throws IOException {
     java.io.ByteArrayOutputStream frame = new java.io.ByteArrayOutputStream();
@@ -80,7 +99,9 @@ final class LoopbackPartitionProxy implements Closeable {
     assemblingRpcBytes = frame.size();
     while (frame.size() < 4) {
       int value = source.getInputStream().read();
-      if (value < 0) { throw new java.io.EOFException("Partial RPC frame length"); }
+      if (value < 0) {
+        throw new java.io.EOFException("Partial RPC frame length");
+      }
       frame.write(value);
       assemblingRpcBytes = frame.size();
     }
@@ -92,7 +113,9 @@ final class LoopbackPartitionProxy implements Closeable {
     while (frame.size() < payload + 4) {
       int count = source.getInputStream().read(buffer, 0,
           Math.min(buffer.length, payload + 4 - frame.size()));
-      if (count < 0) { throw new java.io.EOFException("Partial RPC frame"); }
+      if (count < 0) {
+        throw new java.io.EOFException("Partial RPC frame");
+      }
       frame.write(buffer, 0, count);
       assemblingRpcBytes = frame.size();
     }
@@ -125,15 +148,21 @@ final class LoopbackPartitionProxy implements Closeable {
   }
 
   long heldRequestBytes() {
-    synchronized (gate) { return heldRequestBytes; }
+    synchronized (gate) {
+      return heldRequestBytes;
+    }
   }
 
   long forwardedHeldRequestBytes() {
-    synchronized (gate) { return forwardedHeldRequestBytes; }
+    synchronized (gate) {
+      return forwardedHeldRequestBytes;
+    }
   }
 
   long acceptedConnections() {
-    synchronized (gate) { return acceptedConnections; }
+    synchronized (gate) {
+      return acceptedConnections;
+    }
   }
 
   void holdResponses(boolean hold) {
@@ -144,11 +173,15 @@ final class LoopbackPartitionProxy implements Closeable {
   }
 
   long heldResponseBytes() {
-    synchronized (gate) { return heldResponseBytes; }
+    synchronized (gate) {
+      return heldResponseBytes;
+    }
   }
 
   long forwardedHeldResponseBytes() {
-    synchronized (gate) { return forwardedHeldResponseBytes; }
+    synchronized (gate) {
+      return forwardedHeldResponseBytes;
+    }
   }
 
   LoopbackPartitionProxy(InetSocketAddress backend) throws IOException {
@@ -170,7 +203,9 @@ final class LoopbackPartitionProxy implements Closeable {
     synchronized (gate) {
       available = next;
       if (!next) {
-        for (Socket socket : sockets) { closeSocket(socket); }
+        for (Socket socket : sockets) {
+          closeSocket(socket);
+        }
         sockets.clear();
         gate.notifyAll();
       }
@@ -178,7 +213,9 @@ final class LoopbackPartitionProxy implements Closeable {
   }
 
   int openSockets() {
-    synchronized (gate) { return sockets.size(); }
+    synchronized (gate) {
+      return sockets.size();
+    }
   }
 
   private void accept() {
@@ -188,7 +225,10 @@ final class LoopbackPartitionProxy implements Closeable {
       try {
         front = listener.accept();
         synchronized (gate) {
-          if (!available || closed) { closeSocket(front); continue; }
+          if (!available || closed) {
+            closeSocket(front);
+            continue;
+          }
           back = new Socket();
           back.connect(backend, 1000);
           sockets.add(front);
@@ -215,31 +255,48 @@ final class LoopbackPartitionProxy implements Closeable {
         boolean capture;
         synchronized (gate) {
           capture = !response && requestsHeld && captureNextRpc;
-          if (capture) { captureNextRpc = false; }
+          if (capture) {
+            captureNextRpc = false;
+          }
         }
         byte[] message = capture ? readRpcFrame(source, buffer, count) : buffer;
-        if (capture) { count = message.length; }
+        if (capture) {
+          count = message.length;
+        }
         synchronized (gate) {
           wasHeld = response && responsesHeld;
           requestWasHeld = !response && requestsHeld;
-          if (wasHeld) { heldResponseBytes += count; }
-          if (!response && requestsHeld) { heldRequestBytes += count; }
+          if (wasHeld) {
+            heldResponseBytes += count;
+          }
+          if (!response && requestsHeld) {
+            heldRequestBytes += count;
+          }
           while ((response ? responsesHeld : requestsHeld)
               && available && !closed && !source.isClosed()) {
             gate.wait();
           }
-          if (!available || closed || source.isClosed()) { return; }
+          if (!available || closed || source.isClosed()) {
+            return;
+          }
         }
         int copies = capture ? capturedRpcCopies : 1;
         for (int copy = 0; copy < copies; copy++) {
           destination.getOutputStream().write(message, 0, count);
-          if (capture) { synchronized (gate) { forwardedRpcCopies++; } }
+          if (capture) { synchronized (gate) {
+              forwardedRpcCopies++;
+            }
+          }
         }
         if (wasHeld) {
-          synchronized (gate) { forwardedHeldResponseBytes += count; }
+          synchronized (gate) {
+            forwardedHeldResponseBytes += count;
+          }
         }
         if (requestWasHeld) {
-          synchronized (gate) { forwardedHeldRequestBytes += (long) count * copies; }
+          synchronized (gate) {
+            forwardedHeldRequestBytes += (long) count * copies;
+          }
         }
       }
     } catch (IOException disconnected) {
@@ -263,7 +320,9 @@ final class LoopbackPartitionProxy implements Closeable {
 
   private static void closeSocket(Socket socket) {
     if (socket != null) {
-      try { socket.close(); } catch (IOException ignored) { }
+      try {
+        socket.close();
+      } catch (IOException ignored) { }
     }
   }
 

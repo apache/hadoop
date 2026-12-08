@@ -310,7 +310,7 @@ class FSEditLogAsync extends FSEditLog implements Runnable {
 
     // return whether edit log wants to sync.
     boolean logEdit() {
-      if (op != null && op.opCode == FSEditLogOpCodes.OP_DATACENTER_ASYNC_STATE) {
+      if (op.opCode == FSEditLogOpCodes.OP_DATACENTER_ASYNC_STATE) {
         DatacenterAsyncEditLogOp.beforeNativeWrite();
       }
       return log.doEditTransaction(op);

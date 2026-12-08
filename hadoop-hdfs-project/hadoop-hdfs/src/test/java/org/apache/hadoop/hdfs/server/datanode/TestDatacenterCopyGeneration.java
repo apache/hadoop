@@ -77,7 +77,11 @@ public class TestDatacenterCopyGeneration {
 
   @AfterEach
   public void stop() throws Exception {
-    if (fs != null) { fs.close(); }
-    if (cluster != null) { cluster.shutdown(); }
+    if (fs != null) {
+      fs.close();
+    }
+    if (cluster != null) {
+      cluster.shutdown();
+    }
   }
 }

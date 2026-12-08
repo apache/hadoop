@@ -741,9 +741,6 @@ public final class DatacenterAsyncReplicaState {
   private void requireSameBinding(DatacenterAsyncProof next, Target own, boolean repair)
       throws IOException {
     Claims a = grant.getClaims();
-    Claims b = next.getClaims();
-    ExtendedBlock x = a.getBlock();
-    ExtendedBlock y = b.getBlock();
     DatacenterAsyncProof.Purpose expected = repair
         ? (a.getPurpose().isIntentBound() ? DatacenterAsyncProof.Purpose.BOUND_REPAIR_GRANT
             : DatacenterAsyncProof.Purpose.LOCAL_PREFIX_REPAIR_GRANT)

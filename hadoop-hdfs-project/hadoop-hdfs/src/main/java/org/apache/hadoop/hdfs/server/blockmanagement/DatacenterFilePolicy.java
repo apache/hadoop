@@ -115,7 +115,9 @@ public final class DatacenterFilePolicy {
 
   @Override
   public boolean equals(Object other) {
-    if (!(other instanceof DatacenterFilePolicy)) { return false; }
+    if (!(other instanceof DatacenterFilePolicy)) {
+      return false;
+    }
     DatacenterFilePolicy p = (DatacenterFilePolicy) other;
     return localMinimum == p.localMinimum && primary.equals(p.primary) && remotes.equals(p.remotes);
   }
@@ -125,7 +127,13 @@ public final class DatacenterFilePolicy {
     return Objects.hash(primary, localMinimum, remotes);
   }
 
-  public String getPrimaryDatacenter() { return primary; }
-  public int getLocalMinimum() { return localMinimum; }
-  public List<String> getRemoteDatacenters() { return remotes; }
+  public String getPrimaryDatacenter() {
+    return primary;
+  }
+  public int getLocalMinimum() {
+    return localMinimum;
+  }
+  public List<String> getRemoteDatacenters() {
+    return remotes;
+  }
 }

@@ -248,7 +248,7 @@ public class Journal implements Closeable {
   /**
    * Format the local storage with the given namespace.
    */
-  void format(NamespaceInfo nsInfo, boolean force) throws IOException {
+  synchronized void format(NamespaceInfo nsInfo, boolean force) throws IOException {
     Preconditions.checkState(nsInfo.getNamespaceID() != 0,
         "can't format with uninitialized namespace info: %s",
         nsInfo);
@@ -1249,7 +1249,7 @@ public class Journal implements Closeable {
   }
 
   @VisibleForTesting
-  JournaledEditsCache getJournaledEditsCache() {
+  synchronized JournaledEditsCache getJournaledEditsCache() {
     return cache;
   }
 

@@ -90,10 +90,15 @@ public class TestDatacenterFilePolicyPersistence {
   @AfterEach
   public void stop() throws Exception {
     try {
-      if (fs != null) { fs.close(); }
+      if (fs != null) {
+        fs.close();
+      }
     } finally {
-      if (qjm != null) { qjm.shutdown(); }
-      else if (cluster != null) { cluster.shutdown(); }
+      if (qjm != null) {
+        qjm.shutdown();
+      } else if (cluster != null) {
+        cluster.shutdown();
+      }
     }
   }
 

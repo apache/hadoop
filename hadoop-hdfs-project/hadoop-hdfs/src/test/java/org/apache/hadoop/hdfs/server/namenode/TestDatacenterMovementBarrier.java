@@ -145,8 +145,11 @@ public class TestDatacenterMovementBarrier {
       ordinary.setBoolean(BlockPlacementPolicyDatacenter.RECORD_FILE_PROFILE_KEY, false);
       FSNamesystem ns = cluster.getNamesystem();
       ns.writeLock(org.apache.hadoop.hdfs.util.RwLockMode.BM);
-      try { ns.getBlockManager().refreshBlockPlacementPolicy(ordinary); }
-      finally { ns.writeUnlock(org.apache.hadoop.hdfs.util.RwLockMode.BM, "testPrototypeSnapshot"); }
+      try {
+        ns.getBlockManager().refreshBlockPlacementPolicy(ordinary);
+      } finally {
+        ns.writeUnlock(org.apache.hadoop.hdfs.util.RwLockMode.BM, "testPrototypeSnapshot");
+      }
       fs.create(file, true, 4096, (short) 3, 1048576).close();
       assertFalse(ns.getFSDirectory().getINode(file.toString()).asFile().hasDatacenterFilePolicy());
       // Construct an invalid prototype image deliberately, bypassing the protected API.

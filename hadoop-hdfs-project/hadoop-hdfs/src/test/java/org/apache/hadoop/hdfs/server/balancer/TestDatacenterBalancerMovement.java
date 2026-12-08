@@ -120,7 +120,9 @@ public class TestDatacenterBalancerMovement {
               .getLocatedBlocks().get(0);
           return b.getLocations().length == 3 && Arrays.stream(b.getLocations())
               .filter(dn -> dn.getNetworkLocation().matches("/rack[12]")).count() == 2;
-        } catch (Exception failure) { throw new RuntimeException(failure); }
+        } catch (Exception failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 25000);
       LocatedBlock original = fs.getClient().getLocatedBlocks("/profiled", 0).getLocatedBlocks().get(0);
       DatanodeInfo source = Arrays.stream(original.getLocations())
@@ -183,7 +185,9 @@ public class TestDatacenterBalancerMovement {
                   .collect(Collectors.toSet());
               return uuids.size() == 3 && uuids.contains(local.getDatanodeUuid())
                   && !uuids.contains(source.getDatanodeUuid());
-            } catch (Exception failure) { throw new RuntimeException(failure); }
+            } catch (Exception failure) {
+              throw new RuntimeException(failure);
+            }
           }, 100, 25000);
           assertEquals(1024, connector.getBytesMoved().get());
           LocatedBlock moved = fs.getClient().getLocatedBlocks("/profiled", 0).getLocatedBlocks().get(0);
@@ -209,7 +213,9 @@ public class TestDatacenterBalancerMovement {
         }
       }
     } finally {
-      if (cluster != null) { cluster.shutdown(); }
+      if (cluster != null) {
+        cluster.shutdown();
+      }
       StaticMapping.resetMap();
     }
   }

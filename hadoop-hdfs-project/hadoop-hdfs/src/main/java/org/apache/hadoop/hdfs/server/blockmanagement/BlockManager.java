@@ -2734,7 +2734,9 @@ public class BlockManager implements BlockStatsMXBean {
         placementPolicies.getPolicy(blockType);
     final BlockPlacementPolicy selectedPolicy = profile == null ? blockplacement
         : blockplacement.forFilePolicy(profile);
-    if (profile != null) { profile.validateReplication(numOfReplicas); }
+    if (profile != null) {
+      profile.validateReplication(numOfReplicas);
+    }
     final DatanodeStorageInfo[] targets = selectedPolicy.chooseTarget(src,
         numOfReplicas, client, excludedNodes, blocksize, 
         favoredDatanodeDescriptors, storagePolicy, flags);
@@ -4436,17 +4438,23 @@ public class BlockManager implements BlockStatsMXBean {
     Map<DatanodeDescriptor, Block> replicas = datacenterRecoveryReplicas.get(block);
     if (replicas != null) {
       replicas.remove(node);
-      if (replicas.isEmpty()) { datacenterRecoveryReplicas.remove(block); }
+      if (replicas.isEmpty()) {
+        datacenterRecoveryReplicas.remove(block);
+      }
     }
   }
 
   private boolean requeueDatacenterRecoveryInvalidations(BlockInfo block) {
     Map<DatanodeDescriptor, Block> replicas = datacenterRecoveryReplicas.get(block);
-    if (replicas == null) { return false; }
+    if (replicas == null) {
+      return false;
+    }
     NumberReplicas count = countNodes(block);
     int usable = count.liveReplicas() + count.decommissioning()
         + count.liveEnteringMaintenanceReplicas();
-    if (!hasMinStorage(block, usable)) { return false; }
+    if (!hasMinStorage(block, usable)) {
+      return false;
+    }
     if (count.replicasOnStaleNodes() > 0 && !deleteCorruptReplicaImmediately) {
       postponeBlock(block);
       return true;
@@ -4454,7 +4462,9 @@ public class BlockManager implements BlockStatsMXBean {
     for (Map.Entry<DatanodeDescriptor, Block> entry : replicas.entrySet()) {
       if (entry.getValue().getGenerationStamp() >= block.getGenerationStamp()
           || block.findStorageInfo(entry.getKey()) == null
-          || !corruptReplicas.isReplicaCorrupt(block, entry.getKey())) { continue; }
+          || !corruptReplicas.isReplicaCorrupt(block, entry.getKey())) {
+        continue;
+      }
       try {
         invalidateBlock(new BlockToMarkCorrupt(entry.getValue(), block,
             "requeued obsolete datacenter recovery generation", Reason.GENSTAMP_MISMATCH),
@@ -4793,7 +4803,9 @@ public class BlockManager implements BlockStatsMXBean {
     blockLog.debug("BLOCK* removeStoredBlock: {} from {}", storedBlock, node);
     assert (namesystem.hasWriteLock(RwLockMode.BM));
     {
-      if (storedBlock != null) { forgetDatacenterRecoveryReplica(storedBlock, node); }
+      if (storedBlock != null) {
+        forgetDatacenterRecoveryReplica(storedBlock, node);
+      }
       if (storedBlock == null || !blocksMap.removeNode(storedBlock, node)) {
         blockLog.debug("BLOCK* removeStoredBlock: {} has already been removed from node {}",
             storedBlock, node);
@@ -5598,14 +5610,21 @@ public class BlockManager implements BlockStatsMXBean {
     }
     for (ReplicaUnderConstruction replica : uc.getStaleReplicas(block.getGenerationStamp())) {
       if ((replica.getState() != ReplicaState.RWR && replica.getState() != ReplicaState.RBW)
-          || replica.getGenerationStamp() >= block.getGenerationStamp()) { continue; }
+          || replica.getGenerationStamp() >= block.getGenerationStamp()) {
+        continue;
+      }
       DatanodeStorageInfo storage = replica.getExpectedStorageLocation();
-      if (storage == null) { continue; }
+      if (storage == null) {
+        continue;
+      }
       boolean selected = false;
       if (participants != null) {
         for (DatanodeStorageInfo participant : participants) {
           if (participant != null && participant.getDatanodeDescriptor()
-              .equals(storage.getDatanodeDescriptor())) { selected = true; break; }
+              .equals(storage.getDatanodeDescriptor())) {
+            selected = true;
+            break;
+          }
         }
       }
       if (!selected) {
@@ -5740,9 +5759,15 @@ public class BlockManager implements BlockStatsMXBean {
 
   private BlockPlacementStatus unsupportedProfileStatus(String reason) {
     return new BlockPlacementStatus() {
-      public boolean isPlacementPolicySatisfied() { return false; }
-      public String getErrorDescription() { return reason; }
-      public int getAdditionalReplicasRequired() { return 0; }
+      public boolean isPlacementPolicySatisfied() {
+        return false;
+      }
+      public String getErrorDescription() {
+        return reason;
+      }
+      public int getAdditionalReplicasRequired() {
+        return 0;
+      }
     };
   }
 

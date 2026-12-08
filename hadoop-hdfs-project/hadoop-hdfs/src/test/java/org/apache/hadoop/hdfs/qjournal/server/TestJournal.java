@@ -549,7 +549,9 @@ public class TestJournal {
     journal.finalizeLogSegment(makeRI(3), 1, 3);
     journal.startLogSegment(makeRI(4), 4, layout);
     journal.journal(makeRI(5), 4, 4, 3, QJMTestUtil.createTxnData(4, 3));
-    if (finalized) { journal.finalizeLogSegment(makeRI(6), 4, 6); }
+    if (finalized) {
+      journal.finalizeLogSegment(makeRI(6), 4, 6);
+    }
     assertJournaledEditsTxnCountAndContents(4, 10, 6, layout);
     journal.discardSegments(4);
     assertEquals(3, journal.getHighestWrittenTxId(), "Discard must rewind RPC visibility");

@@ -189,7 +189,10 @@ public class TestObserverReadLocalityRouting {
     try {
       List<Future<?>> reads = new ArrayList<>();
       for (int i = 0; i < 8; i++) {
-        reads.add(threads.submit(() -> { client.getFileInfo("/file"); return null; }));
+        reads.add(threads.submit(() -> {
+          client.getFileInfo("/file");
+          return null;
+        }));
       }
       for (Future<?> read : reads) {
         read.get(5, TimeUnit.SECONDS);

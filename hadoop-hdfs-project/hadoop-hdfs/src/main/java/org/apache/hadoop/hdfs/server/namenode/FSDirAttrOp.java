@@ -396,7 +396,9 @@ public class FSDirAttrOp {
 
     INodeFile file = inode.asFile();
     DatacenterFilePolicy profile = file.getDatacenterFilePolicy();
-    if (profile != null) { profile.validateReplication(replication); }
+    if (profile != null) {
+      profile.validateReplication(replication);
+    }
     // Make sure the directory has sufficient quotas
     short oldBR = file.getPreferredBlockReplication();
 

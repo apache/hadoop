@@ -143,8 +143,11 @@ public class TestReadableStandbyZKFailover {
           allowed = true;
         } else {
           tracked.destroyForcibly();
-          try { allowed = tracked.waitFor(5, TimeUnit.SECONDS) && !tracked.isAlive(); }
-          catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+          try {
+            allowed = tracked.waitFor(5, TimeUnit.SECONDS) && !tracked.isAlive();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
         }
       }
       ATTEMPTS.add(new Attempt(target.getAddress(), allowed));
@@ -188,7 +191,8 @@ public class TestReadableStandbyZKFailover {
     zkFactory = ServerCnxnFactory.createFactory(new InetSocketAddress("127.0.0.1", 0), 100);
     zkFactory.startup(zk);
     if (test.getTestMethod().orElseThrow().getName().matches(".*LivePartitionZK(Sync)?Process.*")) {
-      zkPath = new LoopbackPartitionProxy(new InetSocketAddress("127.0.0.1", zkFactory.getLocalPort()));
+      zkPath = new LoopbackPartitionProxy(
+          new InetSocketAddress("127.0.0.1", zkFactory.getLocalPort()));
     }
     conf = new Configuration();
     if (test.getTestMethod().orElseThrow().getName().contains("CheckpointAfterCopyReply")) {
@@ -323,7 +327,9 @@ public class TestReadableStandbyZKFailover {
         }
       }
       processAddress = cluster.getNameNode(0).getNameNodeAddress();
-      if (livePartitionFixture) { controlPath = new LoopbackPartitionProxy(processAddress); }
+      if (livePartitionFixture) {
+        controlPath = new LoopbackPartitionProxy(processAddress);
+      }
       processLogDirectory = java.nio.file.Paths.get("target", "readable-standby-process",
           test.getTestMethod().orElseThrow().getName()).toAbsolutePath();
       Files.createDirectories(processLogDirectory);
@@ -792,7 +798,9 @@ public class TestReadableStandbyZKFailover {
       Process original = nameNodeProcess;
       long isolatedAt = Time.monotonicNow();
       controlPath.setAvailable(false); // Client and JN paths stay reachable.
-      if (zkPath != null) { zkPath.setAvailable(false); }
+      if (zkPath != null) {
+        zkPath.setAvailable(false);
+      }
       assertTrue(original.isAlive(), "Fault injection must not kill the old NN");
       GenericTestUtils.waitFor(() -> LiveProcessFencer.ATTEMPTS.stream()
           .anyMatch(attempt -> !attempt.allowed), 20, 20000);
@@ -961,14 +969,22 @@ public class TestReadableStandbyZKFailover {
     assertTrue(fs.mkdirs(full));
     Process original = nameNodeProcess;
     try (DistributedFileSystem old = directOldProcessClient()) {
-      if (requestHoldFixture) { journalPaths.get(0).holdRequests(true); }
-      else if (responseHoldFixture) { journalPaths.get(0).holdResponses(true); }
-      else { journalPaths.get(0).setAvailable(false); }
+      if (requestHoldFixture) {
+        journalPaths.get(0).holdRequests(true);
+      } else if (responseHoldFixture) {
+        journalPaths.get(0).holdResponses(true);
+      } else {
+        journalPaths.get(0).setAvailable(false);
+      }
       assertTrue(old.mkdirs(majority), "Old writer retains two of three journal RPC paths");
       assertTrue(original.isAlive());
-      if (requestHoldFixture) { journalPaths.get(1).holdRequests(true); }
-      else if (responseHoldFixture) { journalPaths.get(1).holdResponses(true); }
-      else { journalPaths.get(1).setAvailable(false); }
+      if (requestHoldFixture) {
+        journalPaths.get(1).holdRequests(true);
+      } else if (responseHoldFixture) {
+        journalPaths.get(1).holdResponses(true);
+      } else {
+        journalPaths.get(1).setAvailable(false);
+      }
       assertTrue(original.isAlive(), "Network cut itself must not terminate the child");
       old.getClient().getNamenode().msync();
       assertTrue(old.getFileStatus(full).isDirectory());
@@ -1046,8 +1062,11 @@ public class TestReadableStandbyZKFailover {
   }
 
   private void holdJournalDirection(LoopbackPartitionProxy path, boolean hold) {
-    if (requestHoldFixture) { path.holdRequests(hold); }
-    else { path.holdResponses(hold); }
+    if (requestHoldFixture) {
+      path.holdRequests(hold);
+    } else {
+      path.holdResponses(hold);
+    }
   }
 
   private long heldJournalBytes(LoopbackPartitionProxy path) {
@@ -1092,7 +1111,9 @@ public class TestReadableStandbyZKFailover {
           + " bytesHeld=true sameConnections=true ackWaited=true sameProcess=true editsAsync="
           + conf.getBoolean(DFSConfigKeys.DFS_NAMENODE_EDITS_ASYNC_LOGGING, true));
     } finally {
-      for (LoopbackPartitionProxy path : journalPaths) { holdJournalDirection(path, false); }
+      for (LoopbackPartitionProxy path : journalPaths) {
+        holdJournalDirection(path, false);
+      }
       writer.shutdownNow();
       assertTrue(writer.awaitTermination(15, TimeUnit.SECONDS));
     }
@@ -1218,7 +1239,9 @@ public class TestReadableStandbyZKFailover {
           }
         }
         return true;
-      } catch (IOException failure) { throw new RuntimeException(failure); }
+      } catch (IOException failure) {
+        throw new RuntimeException(failure);
+      }
     }, 20, 5000);
     long[] oldEpochs = new long[3];
     for (int i = 0; i < 3; i++) {
@@ -1292,7 +1315,9 @@ public class TestReadableStandbyZKFailover {
             }
           }
           return true;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 20, 5000);
       long[] newEpochs = new long[3];
       for (int i = 0; i < 3; i++) {
@@ -1366,8 +1391,11 @@ public class TestReadableStandbyZKFailover {
 
   private static void holdOldJournalDirection(LoopbackPartitionProxy path,
       boolean replies, boolean hold) {
-    if (replies) { path.holdResponses(hold); }
-    else { path.holdRequests(hold); }
+    if (replies) {
+      path.holdResponses(hold);
+    } else {
+      path.holdRequests(hold);
+    }
   }
 
   private static long oldJournalHeldBytes(LoopbackPartitionProxy path, boolean replies) {
@@ -1491,7 +1519,9 @@ public class TestReadableStandbyZKFailover {
         return live.length == count && java.util.Arrays.stream(live)
             .allMatch(dn -> dn.getNetworkLocation().matches("/rack[123]")
                 && dn.getRemaining() > 1024 * 1024);
-      } catch (IOException reconnecting) { return false; }
+      } catch (IOException reconnecting) {
+        return false;
+      }
     }, 100, 30000);
   }
 
@@ -1512,7 +1542,9 @@ public class TestReadableStandbyZKFailover {
                     .filter(dn -> dn.getNetworkLocation().matches("/rack[12]")).count() == 2
                     && java.util.Arrays.stream(b.getLocations())
                         .filter(dn -> dn.getNetworkLocation().equals("/rack3")).count() == 1)));
-      } catch (IOException failure) { throw new RuntimeException(failure); }
+      } catch (IOException failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 20000);
     return client.getClient().getLocatedBlocks(file.toString(), 0).getLocatedBlocks();
   }
@@ -1559,7 +1591,9 @@ public class TestReadableStandbyZKFailover {
           offset + Math.toIntExact(block.getBlockSize()));
       int checked = 0;
       for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
-        if (!uuids.contains(dn.getDatanodeId().getDatanodeUuid())) { continue; }
+        if (!uuids.contains(dn.getDatanodeId().getDatanodeUuid())) {
+          continue;
+        }
         checked++;
         org.apache.hadoop.hdfs.protocol.Block stored = dn.getFSDataset()
             .getStoredBlock(saved.getBlockPoolId(), saved.getBlockId());
@@ -1636,8 +1670,11 @@ public class TestReadableStandbyZKFailover {
             URI.create("hdfs://" + address.getHostString() + ":" + address.getPort()), conf)) {
           assertTrue(recovery.getClient().getLocatedBlocks(file.toString(), 0).isUnderConstruction());
           GenericTestUtils.waitFor(() -> {
-            try { return recovery.recoverLease(file); }
-            catch (IOException failure) { throw new RuntimeException(failure); }
+            try {
+              return recovery.recoverLease(file);
+            } catch (IOException failure) {
+              throw new RuntimeException(failure);
+            }
           }, 100, 30000);
           assertTrue(recovery.isFileClosed(file));
           List<org.apache.hadoop.hdfs.protocol.LocatedBlock> recovered =
@@ -1933,7 +1970,10 @@ public class TestReadableStandbyZKFailover {
               .filter(dn -> dn.getNetworkLocation().matches("/rack[12]")).count();
           long remote = java.util.Arrays.stream(stream.getPipeline())
               .filter(dn -> dn.getNetworkLocation().equals("/rack3")).count();
-          if (readableStandbys) { assertEquals(2, primary); assertEquals(1, remote); }
+          if (readableStandbys) {
+            assertEquals(2, primary);
+            assertEquals(1, remote);
+          }
           output.close();
           byte[] expected = new byte[prefix.length + tail.length];
           System.arraycopy(prefix, 0, expected, 0, prefix.length);
@@ -1968,10 +2008,15 @@ public class TestReadableStandbyZKFailover {
             GenericTestUtils.waitFor(() -> {
               org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil.
                   computeInvalidationWork(cluster.getNamesystem(successor).getBlockManager());
-              try { return noFileDataReplicaFiles(rejoined, saved); }
-              catch (IOException failure) { throw new RuntimeException(failure); }
+              try {
+                return noFileDataReplicaFiles(rejoined, saved);
+              } catch (IOException failure) {
+                throw new RuntimeException(failure);
+              }
             }, 100, 30000);
-            for (java.nio.file.Path stalePath : stalePaths) { assertFalse(Files.exists(stalePath)); }
+            for (java.nio.file.Path stalePath : stalePaths) {
+              assertFalse(Files.exists(stalePath));
+            }
             assertFileDataReplicas(writer, file, expected, recovered, readableStandbys);
             assertEquals(checksum, writer.getFileChecksum(file));
           }
@@ -2032,7 +2077,9 @@ public class TestReadableStandbyZKFailover {
         try (java.util.stream.Stream<java.nio.file.Path> paths =
             Files.walk(java.nio.file.Paths.get(volume.getBaseURI()))) {
           if (paths.anyMatch(path -> path.getFileName().toString().equals(name)
-              || path.getFileName().toString().startsWith(name + "_"))) { return false; }
+              || path.getFileName().toString().startsWith(name + "_"))) {
+            return false;
+          }
         }
       }
     }
@@ -2185,7 +2232,9 @@ public class TestReadableStandbyZKFailover {
       try (java.util.stream.Stream<java.nio.file.Path> files = Files.list(current)) {
         for (java.nio.file.Path image : files.filter(path -> path.getFileName().toString()
             .matches("fsimage_[0-9]+")).collect(java.util.stream.Collectors.toList())) {
-          if (newest == null || imageTxId(image) > imageTxId(newest)) { newest = image; }
+          if (newest == null || imageTxId(image) > imageTxId(newest)) {
+            newest = image;
+          }
         }
       }
     }
@@ -2253,67 +2302,99 @@ public class TestReadableStandbyZKFailover {
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckHeld()
-      throws Exception { assertDeletionAckHeld(false); }
+      throws Exception {
+    assertDeletionAckHeld(false);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckHeld()
-      throws Exception { assertDeletionAckHeld(false); }
+      throws Exception {
+    assertDeletionAckHeld(false);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckHeldFailover()
-      throws Exception { assertDeletionAckHeld(true); }
+      throws Exception {
+    assertDeletionAckHeld(true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckHeldFailover()
-      throws Exception { assertDeletionAckHeld(true); }
+      throws Exception {
+    assertDeletionAckHeld(true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckLost()
-      throws Exception { assertDeletionAckLost(false); }
+      throws Exception {
+    assertDeletionAckLost(false);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckLost()
-      throws Exception { assertDeletionAckLost(false); }
+      throws Exception {
+    assertDeletionAckLost(false);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckLostFailover()
-      throws Exception { assertDeletionAckLost(true); }
+      throws Exception {
+    assertDeletionAckLost(true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckLostFailover()
-      throws Exception { assertDeletionAckLost(true); }
+      throws Exception {
+    assertDeletionAckLost(true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckRestart()
-      throws Exception { assertDeletionAckRestart(false); }
+      throws Exception {
+    assertDeletionAckRestart(false);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckRestart()
-      throws Exception { assertDeletionAckRestart(false); }
+      throws Exception {
+    assertDeletionAckRestart(false);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckRestartFailover()
-      throws Exception { assertDeletionAckRestart(true); }
+      throws Exception {
+    assertDeletionAckRestart(true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckRestartFailover()
-      throws Exception { assertDeletionAckRestart(true); }
+      throws Exception {
+    assertDeletionAckRestart(true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckPeriodic()
-      throws Exception { assertDeletionAckPeriodic(false); }
+      throws Exception {
+    assertDeletionAckPeriodic(false);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckPeriodic()
-      throws Exception { assertDeletionAckPeriodic(false); }
+      throws Exception {
+    assertDeletionAckPeriodic(false);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckPeriodicFailover()
-      throws Exception { assertDeletionAckPeriodic(true); }
+      throws Exception {
+    assertDeletionAckPeriodic(true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDeletionAckPeriodicFailover()
-      throws Exception { assertDeletionAckPeriodic(true); }
+      throws Exception {
+    assertDeletionAckPeriodic(true);
+  }
 
   private void assertDeletionAckPeriodic(boolean failoverAfterDelete) throws Exception {
     RecoveryFaults faults = new RecoveryFaults(true, false, false, false);
@@ -2457,227 +2538,339 @@ public class TestReadableStandbyZKFailover {
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryConcurrentUpdateRace()
-      throws Exception { assertConcurrentRecoveryUpdate(false); }
+      throws Exception {
+    assertConcurrentRecoveryUpdate(false);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryConcurrentUpdateRace()
-      throws Exception { assertConcurrentRecoveryUpdate(false); }
+      throws Exception {
+    assertConcurrentRecoveryUpdate(false);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryConcurrentUpdateRetryWins()
-      throws Exception { assertConcurrentRecoveryUpdate(true); }
+      throws Exception {
+    assertConcurrentRecoveryUpdate(true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryConcurrentUpdateRetryWins()
-      throws Exception { assertConcurrentRecoveryUpdate(true); }
+      throws Exception {
+    assertConcurrentRecoveryUpdate(true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySameCallReplay()
-      throws Exception { assertSameCallReplay(true); }
+      throws Exception {
+    assertSameCallReplay(true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySameCallReplay()
-      throws Exception { assertSameCallReplay(true); }
+      throws Exception {
+    assertSameCallReplay(true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySameCallControl()
-      throws Exception { assertSameCallReplay(false); }
+      throws Exception {
+    assertSameCallReplay(false);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySameCallControl()
-      throws Exception { assertSameCallReplay(false); }
+      throws Exception {
+    assertSameCallReplay(false);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryReplicaLengthOneByte()
-      throws Exception { assertRecoveryReplicaLength(1); }
+      throws Exception {
+    assertRecoveryReplicaLength(1);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryReplicaLengthOneByte()
-      throws Exception { assertRecoveryReplicaLength(1); }
+      throws Exception {
+    assertRecoveryReplicaLength(1);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryReplicaLengthChecksumBoundary()
-      throws Exception { assertRecoveryReplicaLength(512); }
+      throws Exception {
+    assertRecoveryReplicaLength(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryReplicaLengthChecksumBoundary()
-      throws Exception { assertRecoveryReplicaLength(512); }
+      throws Exception {
+    assertRecoveryReplicaLength(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryReplicaLengthBlockMinusOne()
-      throws Exception { assertRecoveryReplicaLength(4095); }
+      throws Exception {
+    assertRecoveryReplicaLength(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryReplicaLengthBlockMinusOne()
-      throws Exception { assertRecoveryReplicaLength(4095); }
+      throws Exception {
+    assertRecoveryReplicaLength(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryReplicaLengthFullBlock()
-      throws Exception { assertRecoveryReplicaLength(4096); }
+      throws Exception {
+    assertRecoveryReplicaLength(4096);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryReplicaLengthFullBlock()
-      throws Exception { assertRecoveryReplicaLength(4096); }
+      throws Exception {
+    assertRecoveryReplicaLength(4096);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDivergentTailChecksumBoundary()
-      throws Exception { assertDivergentReplicaTail(512); }
+      throws Exception {
+    assertDivergentReplicaTail(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDivergentTailChecksumBoundary()
-      throws Exception { assertDivergentReplicaTail(512); }
+      throws Exception {
+    assertDivergentReplicaTail(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoveryDivergentTailBlockMinusOne()
-      throws Exception { assertDivergentReplicaTail(4095); }
+      throws Exception {
+    assertDivergentReplicaTail(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoveryDivergentTailBlockMinusOne()
-      throws Exception { assertDivergentReplicaTail(4095); }
+      throws Exception {
+    assertDivergentReplicaTail(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundary()
-      throws Exception { assertSnapshotDivergentTail(512); }
+      throws Exception {
+    assertSnapshotDivergentTail(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOne()
-      throws Exception { assertSnapshotDivergentTail(4095); }
+      throws Exception {
+    assertSnapshotDivergentTail(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundary()
-      throws Exception { assertSnapshotDivergentTail(512); }
+      throws Exception {
+    assertSnapshotDivergentTail(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOne()
-      throws Exception { assertSnapshotDivergentTail(4095); }
+      throws Exception {
+    assertSnapshotDivergentTail(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncate()
-      throws Exception { assertSnapshotCopyTruncate(512); }
+      throws Exception {
+    assertSnapshotCopyTruncate(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncate()
-      throws Exception { assertSnapshotCopyTruncate(4095); }
+      throws Exception {
+    assertSnapshotCopyTruncate(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncate()
-      throws Exception { assertSnapshotCopyTruncate(512); }
+      throws Exception {
+    assertSnapshotCopyTruncate(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncate()
-      throws Exception { assertSnapshotCopyTruncate(4095); }
+      throws Exception {
+    assertSnapshotCopyTruncate(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightRequest()
-      throws Exception { assertInFlightCopyTruncate(512); }
+      throws Exception {
+    assertInFlightCopyTruncate(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateInFlightRequest()
-      throws Exception { assertInFlightCopyTruncate(4095); }
+      throws Exception {
+    assertInFlightCopyTruncate(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightRequest()
-      throws Exception { assertInFlightCopyTruncate(512); }
+      throws Exception {
+    assertInFlightCopyTruncate(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateInFlightRequest()
-      throws Exception { assertInFlightCopyTruncate(4095); }
+      throws Exception {
+    assertInFlightCopyTruncate(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReply()
-      throws Exception { assertInFlightCopyReply(512); }
+      throws Exception {
+    assertInFlightCopyReply(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateInFlightReply()
-      throws Exception { assertInFlightCopyReply(4095); }
+      throws Exception {
+    assertInFlightCopyReply(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReply()
-      throws Exception { assertInFlightCopyReply(512); }
+      throws Exception {
+    assertInFlightCopyReply(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateInFlightReply()
-      throws Exception { assertInFlightCopyReply(4095); }
+      throws Exception {
+    assertInFlightCopyReply(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiBlock()
-      throws Exception { assertMultiBlockCopyReply(512); }
+      throws Exception {
+    assertMultiBlockCopyReply(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateInFlightReplyMultiBlock()
-      throws Exception { assertMultiBlockCopyReply(4095); }
+      throws Exception {
+    assertMultiBlockCopyReply(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiBlock()
-      throws Exception { assertMultiBlockCopyReply(512); }
+      throws Exception {
+    assertMultiBlockCopyReply(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateInFlightReplyMultiBlock()
-      throws Exception { assertMultiBlockCopyReply(4095); }
+      throws Exception {
+    assertMultiBlockCopyReply(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiSnapshotOldestFirst()
-      throws Exception { assertMultipleSnapshotCopy(false); }
+      throws Exception {
+    assertMultipleSnapshotCopy(false);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiSnapshotNewestFirst()
-      throws Exception { assertMultipleSnapshotCopy(true); }
+      throws Exception {
+    assertMultipleSnapshotCopy(true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiSnapshotOldestFirst()
-      throws Exception { assertMultipleSnapshotCopy(false); }
+      throws Exception {
+    assertMultipleSnapshotCopy(false);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiSnapshotNewestFirst()
-      throws Exception { assertMultipleSnapshotCopy(true); }
+      throws Exception {
+    assertMultipleSnapshotCopy(true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiSnapshotOldestFirstColdImage()
-      throws Exception { assertSnapshotColdImage(false); }
+      throws Exception {
+    assertSnapshotColdImage(false);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiSnapshotNewestFirstColdImage()
-      throws Exception { assertSnapshotColdImage(true); }
+      throws Exception {
+    assertSnapshotColdImage(true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiSnapshotOldestFirstColdImage()
-      throws Exception { assertSnapshotColdImage(false); }
+      throws Exception {
+    assertSnapshotColdImage(false);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateInFlightReplyMultiSnapshotNewestFirstColdImage()
-      throws Exception { assertSnapshotColdImage(true); }
+      throws Exception {
+    assertSnapshotColdImage(true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateCheckpointUncommitted()
-      throws Exception { assertUncommittedCopyImage(512); }
+      throws Exception {
+    assertUncommittedCopyImage(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateCheckpointUncommitted()
-      throws Exception { assertUncommittedCopyImage(4095); }
+      throws Exception {
+    assertUncommittedCopyImage(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateCheckpointUncommitted()
-      throws Exception { assertUncommittedCopyImage(512); }
+      throws Exception {
+    assertUncommittedCopyImage(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateCheckpointUncommitted()
-      throws Exception { assertUncommittedCopyImage(4095); }
+      throws Exception {
+    assertUncommittedCopyImage(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCheckpointAfterCopyReply()
-      throws Exception { assertCheckpointAfterCopyReply(512); }
+      throws Exception {
+    assertCheckpointAfterCopyReply(512);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCheckpointAfterCopyReply()
-      throws Exception { assertCheckpointAfterCopyReply(4095); }
+      throws Exception {
+    assertCheckpointAfterCopyReply(4095);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCheckpointAfterCopyReply()
-      throws Exception { assertCheckpointAfterCopyReply(512); }
+      throws Exception {
+    assertCheckpointAfterCopyReply(512);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCheckpointAfterCopyReply()
-      throws Exception { assertCheckpointAfterCopyReply(4095); }
+      throws Exception {
+    assertCheckpointAfterCopyReply(4095);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCheckpointAfterCopyReplySnapshotDeleted()
@@ -2757,19 +2950,27 @@ public class TestReadableStandbyZKFailover {
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateCheckpointUncommittedSnapshotDeleted()
-      throws Exception { assertUncommittedCopyImage(512, true); }
+      throws Exception {
+    assertUncommittedCopyImage(512, true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateCheckpointUncommittedSnapshotDeleted()
-      throws Exception { assertUncommittedCopyImage(4095, true); }
+      throws Exception {
+    assertUncommittedCopyImage(4095, true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateCheckpointUncommittedSnapshotDeleted()
-      throws Exception { assertUncommittedCopyImage(512, true); }
+      throws Exception {
+    assertUncommittedCopyImage(512, true);
+  }
 
   @Test
   public void testLivePartitionZKSyncProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailBlockMinusOneCopyTruncateCheckpointUncommittedSnapshotDeleted()
-      throws Exception { assertUncommittedCopyImage(4095, true); }
+      throws Exception {
+    assertUncommittedCopyImage(4095, true);
+  }
 
   @Test
   public void testLivePartitionZKProcessJournalQuorumCutFileDataPipelineRecoverySnapshotDivergentTailChecksumBoundaryCopyTruncateCheckpointUncommittedSnapshotDeletedAfterImage()
@@ -3120,7 +3321,9 @@ public class TestReadableStandbyZKFailover {
     }
 
     private void installRecoveryPaths(int activeIndex) throws IOException {
-      if (!holdRecoveryResponse && !holdRecoveryRequest) { return; }
+      if (!holdRecoveryResponse && !holdRecoveryRequest) {
+        return;
+      }
       recoveryLog = GenericTestUtils.LogCapturer.captureLogs(
           org.apache.hadoop.hdfs.server.protocol.InterDatanodeProtocol.LOG);
       if (roleChangeWhileHeld || copyReplyHold) {
@@ -3203,7 +3406,9 @@ public class TestReadableStandbyZKFailover {
         assertNotEquals(copySourceId, copyTargetId);
         copyRequestPath = recoveryPaths.get(copyPeerUuid);
         assertNotNull(copyRequestPath);
-        if (!copyReplyHold) { copyRequestPath.holdRequests(true); }
+        if (!copyReplyHold) {
+          copyRequestPath.holdRequests(true);
+        }
         System.out.println("COPY_INFLIGHT_ARM prefix=" + prefixLength + " sourceId=" + copySourceId
             + " targetId=" + copyTargetId + " oldRecoveryId=" + copyOldRecoveryId
             + " peer=" + copyPeerUuid + " initSucceeded=true");
@@ -3232,16 +3437,22 @@ public class TestReadableStandbyZKFailover {
       if (!holdRecoveryRequest || info == null || !org.apache.hadoop.ipc.Server.isRpcInvocation()
           || info.getOriginalReplicaState() != org.apache.hadoop.hdfs.server.common.
               HdfsServerConstants.ReplicaState.RBW
-          || !requestCaptured.compareAndSet(false, true)) { return; }
+          || !requestCaptured.compareAndSet(false, true)) {
+        return;
+      }
       requestPeerUuid = dn.getDatanodeId().getDatanodeUuid();
       requestOldGeneration = info.getGenerationStamp();
       requestOrigin = new org.apache.hadoop.hdfs.protocol.ExtendedBlock(
           block.getBlock().getBlockPoolId(), new org.apache.hadoop.hdfs.protocol.Block(info));
       requestRecoveryGeneration = block.getNewGenerationStamp();
-      if (roleChangeWhileHeld) { heldRecoveryGeneration = requestRecoveryGeneration; }
+      if (roleChangeWhileHeld) {
+        heldRecoveryGeneration = requestRecoveryGeneration;
+      }
       heldRequestPath = recoveryPaths.get(requestPeerUuid);
       assertNotNull(heldRequestPath);
-      if (sameCallMode) { heldRequestPath.captureNextHeldRpc(duplicateSameCall); }
+      if (sameCallMode) {
+        heldRequestPath.captureNextHeldRpc(duplicateSameCall);
+      }
       heldRequestPath.holdRequests(true); // The init reply is still delivered normally.
       System.out.println("RECOVERY_REQUEST_ARM initSuccess=true uuid=" + requestPeerUuid
           + " oldGeneration=" + requestOldGeneration + " recoveryGeneration=" + requestRecoveryGeneration);
@@ -3266,7 +3477,9 @@ public class TestReadableStandbyZKFailover {
       System.out.println("RECOVERY_REQUEST_HELD updateApplied=false oldGeneration="
           + requestOldGeneration + " intendedGeneration=" + requestRecoveryGeneration
           + " heldBytes=" + heldRequestPath.heldRequestBytes());
-      if (releaseRequestBeforeTimeout) { heldRequestPath.holdRequests(false); }
+      if (releaseRequestBeforeTimeout) {
+        heldRequestPath.holdRequests(false);
+      }
     }
 
     private boolean originalConcurrentRequestRejected() {
@@ -3277,7 +3490,9 @@ public class TestReadableStandbyZKFailover {
     }
 
     private void raceConcurrentRecoveryUpdates(byte[] prefix) throws Exception {
-      if (!concurrentUpdates) { return; }
+      if (!concurrentUpdates) {
+        return;
+      }
       concurrentLength = prefix.length;
       assertNotNull(requestOrigin);
       org.apache.hadoop.hdfs.server.datanode.DataNode peer = cluster.getDataNodes().stream()
@@ -3310,7 +3525,9 @@ public class TestReadableStandbyZKFailover {
                 rejected.incrementAndGet();
               }
               return null;
-            } finally { RPC.stopProxy(retry); }
+            } finally {
+              RPC.stopProxy(retry);
+            }
           }));
         }
         assertTrue(ready.await(5, TimeUnit.SECONDS));
@@ -3352,14 +3569,18 @@ public class TestReadableStandbyZKFailover {
             .distinct().count() >= 2, "Concurrent native handlers must overlap the held winner");
         boolean originalRejected = originalConcurrentRequestRejected();
         releaseConcurrentWinner.countDown();
-        for (java.util.concurrent.Future<?> future : futures) { future.get(10, TimeUnit.SECONDS); }
+        for (java.util.concurrent.Future<?> future : futures) {
+          future.get(10, TimeUnit.SECONDS);
+        }
         Thread oldWorker = oldRecoveryThread.get();
         assertNotNull(oldWorker);
         oldWorker.join(10000);
         assertFalse(oldWorker.isAlive());
         oldWorkerJoined = true;
         assertEquals(1, successes.get() + (originalRejected ? 0 : 1));
-        if (retryFirst) { assertEquals(1, successes.get()); }
+        if (retryFirst) {
+          assertEquals(1, successes.get());
+        }
         assertEquals(1, requestUpdatesApplied.get());
         assertTrue(heldRequestPath.forwardedHeldRequestBytes() > 0);
         assertFalse(recoveryLog.getOutput().contains("SocketTimeoutException"));
@@ -3378,7 +3599,9 @@ public class TestReadableStandbyZKFailover {
     }
 
     private void replayCapturedSameCall(byte[] prefix) throws Exception {
-      if (!sameCallMode) { return; }
+      if (!sameCallMode) {
+        return;
+      }
       concurrentLength = prefix.length;
       assertEquals("updateReplicaUnderRecovery", heldRequestPath.capturedMethod());
       Files.write(processLogDirectory.resolve("same-call-update.frame"),
@@ -3438,7 +3661,9 @@ public class TestReadableStandbyZKFailover {
     }
 
     private void verifyRecoveryRequestOutcome() {
-      if (!holdRecoveryRequest || roleChangeWhileHeld || concurrentUpdates || sameCallMode) { return; }
+      if (!holdRecoveryRequest || roleChangeWhileHeld || concurrentUpdates || sameCallMode) {
+        return;
+      }
       requestHeldBytes = heldRequestPath.heldRequestBytes();
       assertTrue(requestHeldBytes > 0);
       if (releaseRequestBeforeTimeout) {
@@ -3475,7 +3700,9 @@ public class TestReadableStandbyZKFailover {
     }
 
     private void verifyNativeRecoveryTimeout() {
-      if (!holdRecoveryResponse) { return; }
+      if (!holdRecoveryResponse) {
+        return;
+      }
       assertNotNull(heldRecoveryPath);
       heldRecoveryBytes = heldRecoveryPath.heldResponseBytes();
       assertTrue(heldRecoveryBytes > 0, "A real serialized peer reply must have been held");
@@ -3494,7 +3721,9 @@ public class TestReadableStandbyZKFailover {
 
     @Override
     public void delay() {
-      if ((!roleChangeWhileHeld && !concurrentUpdates && !sameCallMode && !copyInFlightArmed) || oldRecoveryThread.get() != null) { return; }
+      if ((!roleChangeWhileHeld && !concurrentUpdates && !sameCallMode && !copyInFlightArmed) || oldRecoveryThread.get() != null) {
+        return;
+      }
       for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
         if (frame.getClassName().contains(".BlockRecoveryWorker$")
             && frame.getMethodName().equals("recover")) {
@@ -3685,7 +3914,9 @@ public class TestReadableStandbyZKFailover {
 
     private void pauseDeletionAcknowledgement(org.apache.hadoop.hdfs.server.datanode.DataNode dn,
         org.apache.hadoop.hdfs.server.datanode.ReplicaInfo replica) throws Exception {
-      if (!holdDeletionAck) { return; }
+      if (!holdDeletionAck) {
+        return;
+      }
       ackPausedDn = dn;
       deletionData = replica.getBlockURI();
       deletionMeta = replica.getMetadataURI();
@@ -3700,7 +3931,9 @@ public class TestReadableStandbyZKFailover {
 
     private int verifyHeldDeletionAcknowledgement(DistributedFileSystem client, Path file,
         org.apache.hadoop.hdfs.protocol.ExtendedBlock old, byte[] prefix, int active) throws Exception {
-      if (!holdDeletionAck) { return active; }
+      if (!holdDeletionAck) {
+        return active;
+      }
       org.apache.hadoop.hdfs.server.datanode.DataNode dn = ackPausedDn;
       String uuid = dn.getDatanodeId().getDatanodeUuid();
       InetSocketAddress firstLiveAddress = cluster.getNameNode(active).getNameNodeAddress();
@@ -3716,7 +3949,9 @@ public class TestReadableStandbyZKFailover {
                   countPendingDeletionReports(dn, old) >= 2
                   || (periodicAckReport && deletionDropper.droppedAt(firstLiveAddress) > 0
                       && deletionDropper.droppedAt(secondLiveAddress) > 0));
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 50, 10000);
       assertTrue(org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil.
           hasRetainedCorruptStorage(cluster.getNamesystem(active), old, uuid));
@@ -3873,7 +4108,9 @@ public class TestReadableStandbyZKFailover {
     @Override
     public void stopSendingPacketDownstream(String mirror) throws IOException {
       if (!dirtyTailArmed || !mirror.endsWith(":" + dirtyMirrorPort)
-          || !dirtyGateCaptured.compareAndSet(false, true)) { return; }
+          || !dirtyGateCaptured.compareAndSet(false, true)) {
+        return;
+      }
       dirtyGateEntered.countDown();
       try {
         if (!releaseDirtyTail.await(30, TimeUnit.SECONDS)) {
@@ -3909,7 +4146,9 @@ public class TestReadableStandbyZKFailover {
               java.util.EnumSet.of(org.apache.hadoop.hdfs.client.HdfsDataOutputStream.
                   SyncFlag.UPDATE_LENGTH));
           return null;
-        } catch (IOException failure) { return failure; }
+        } catch (IOException failure) {
+          return failure;
+        }
       });
       assertTrue(dirtyGateEntered.await(10, TimeUnit.SECONDS));
       GenericTestUtils.waitFor(() -> {
@@ -3923,7 +4162,9 @@ public class TestReadableStandbyZKFailover {
           return first != null && end != null && first.getBytesOnDisk() > prefixLength
               && end.getBytesOnDisk() == prefixLength
               && Files.size(java.nio.file.Paths.get(first.getBlockURI())) >= first.getBytesOnDisk();
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 20, 5000);
       assertFalse(attempt.isDone(), "Tail must still lack a successful ACK");
       org.apache.hadoop.hdfs.server.datanode.ReplicaInfo first =
@@ -3946,13 +4187,15 @@ public class TestReadableStandbyZKFailover {
       dirtyTailArmed = false;
       releaseDirtyTail.countDown();
       if (dirtyStream != null) {
-        try { org.apache.hadoop.hdfs.DFSTestUtil.abortStream(dirtyStream); }
-        catch (IOException ignored) { }
+        try {
+          org.apache.hadoop.hdfs.DFSTestUtil.abortStream(dirtyStream);
+        } catch (IOException ignored) { }
       }
       if (dirtyWriter != null) {
         dirtyWriter.shutdownNow();
-        try { assertTrue(dirtyWriter.awaitTermination(5, TimeUnit.SECONDS)); }
-        catch (InterruptedException interrupted) {
+        try {
+          assertTrue(dirtyWriter.awaitTermination(5, TimeUnit.SECONDS));
+        } catch (InterruptedException interrupted) {
           Thread.currentThread().interrupt();
           throw new AssertionError(interrupted);
         }
@@ -3961,17 +4204,24 @@ public class TestReadableStandbyZKFailover {
 
     private void recordReplicaLengthsBeforeRecovery(
         org.apache.hadoop.hdfs.protocol.ExtendedBlock old) {
-      if (!lengthMatrix) { return; }
+      if (!lengthMatrix) {
+        return;
+      }
       java.util.Set<Long> lengths = new java.util.HashSet<>();
       int replicas = 0;
       for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
         org.apache.hadoop.hdfs.server.datanode.ReplicaInfo replica =
             org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.
                 fetchReplicaInfo(dn.getFSDataset(), old.getBlockPoolId(), old.getBlockId());
-        if (replica == null) { continue; }
+        if (replica == null) {
+          continue;
+        }
         replicas++;
-        if (dirtyTail) { assertTrue(replica.getGenerationStamp() >= old.getGenerationStamp()); }
-        else { assertEquals(old.getGenerationStamp(), replica.getGenerationStamp()); }
+        if (dirtyTail) {
+          assertTrue(replica.getGenerationStamp() >= old.getGenerationStamp());
+        } else {
+          assertEquals(old.getGenerationStamp(), replica.getGenerationStamp());
+        }
         maxInputGeneration = Math.max(maxInputGeneration, replica.getGenerationStamp());
         assertTrue(replica.getBytesOnDisk() >= prefixLength);
         assertTrue(replica.getBytesOnDisk() <= 4096);
@@ -3982,7 +4232,9 @@ public class TestReadableStandbyZKFailover {
             + replica.getBytesOnDisk() + " visible=" + replica.getVisibleLength());
       }
       assertTrue(replicas >= 3);
-      if (dirtyTail) { assertTrue(lengths.size() > 1, "Actual lease-recovery input must remain unequal"); }
+      if (dirtyTail) {
+        assertTrue(lengths.size() > 1, "Actual lease-recovery input must remain unequal");
+      }
       System.out.println("RECOVERY_LENGTH_INPUT prefix=" + prefixLength + " blockSize=4096"
           + " replicas=" + replicas + " distinctDiskLengths=" + lengths.size()
           + " fullBlock=" + (prefixLength == 4096));
@@ -3990,7 +4242,9 @@ public class TestReadableStandbyZKFailover {
 
     private void verifyCapturedSnapshot(DistributedFileSystem client, byte[] expected,
         String stage) throws Exception {
-      if (!snapshotTail) { return; }
+      if (!snapshotTail) {
+        return;
+      }
       assertNotNull(capturedSnapshot);
       if (snapshotDeletedDuringCopy) {
         assertFalse(client.exists(capturedSnapshot));
@@ -4012,14 +4266,18 @@ public class TestReadableStandbyZKFailover {
 
     private void verifyDirtyTailChecksums(
         org.apache.hadoop.hdfs.protocol.ExtendedBlock current, int minimumCopies) throws Exception {
-      if (!dirtyTail) { return; }
+      if (!dirtyTail) {
+        return;
+      }
       int checked = 0;
       for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
         org.apache.hadoop.hdfs.server.datanode.ReplicaInfo replica =
             org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.
                 fetchReplicaInfo(dn.getFSDataset(), current.getBlockPoolId(), current.getBlockId());
         if (replica == null || replica.getState() != org.apache.hadoop.hdfs.server.common.
-            HdfsServerConstants.ReplicaState.FINALIZED) { continue; }
+            HdfsServerConstants.ReplicaState.FINALIZED) {
+          continue;
+        }
         assertEquals(current.getGenerationStamp(), replica.getGenerationStamp());
         byte[] data = Files.readAllBytes(java.nio.file.Paths.get(replica.getBlockURI()));
         assertEquals(current.getNumBytes(), data.length);
@@ -4062,12 +4320,16 @@ public class TestReadableStandbyZKFailover {
 
     private void verifyEarlierBlocks(DistributedFileSystem client, Path file, String stage)
         throws Exception {
-      if (earlierBlockCount == 0) { return; }
+      if (earlierBlockCount == 0) {
+        return;
+      }
       GenericTestUtils.waitFor(() -> {
         try {
           List<org.apache.hadoop.hdfs.protocol.LocatedBlock> blocks = client.getClient()
               .getLocatedBlocks(file.toString(), 0).getLocatedBlocks();
-          if (blocks.size() != earlierBlockCount + 1) { return false; }
+          if (blocks.size() != earlierBlockCount + 1) {
+            return false;
+          }
           for (int i = 0; i < earlierBlockCount; i++) {
             org.apache.hadoop.hdfs.protocol.DatanodeInfo[] locations = blocks.get(i).getLocations();
             if (locations.length != 3 || java.util.Arrays.stream(locations)
@@ -4078,7 +4340,9 @@ public class TestReadableStandbyZKFailover {
             }
           }
           return true;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 20000);
       List<org.apache.hadoop.hdfs.protocol.LocatedBlock> live = client.getClient()
           .getLocatedBlocks(file.toString(), 0).getLocatedBlocks();
@@ -4092,13 +4356,17 @@ public class TestReadableStandbyZKFailover {
         assertEquals(4096, live.get(i).getBlockSize());
         assertEquals(i * 4096L, live.get(i).getStartOffset());
         assertTrue(live.get(i).isProfileMovementRequired());
-        if (snapshot != null) { assertEquals(saved, snapshot.get(i).getBlock()); }
+        if (snapshot != null) {
+          assertEquals(saved, snapshot.get(i).getBlock());
+        }
         int replicas = 0;
         for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
           org.apache.hadoop.hdfs.server.datanode.ReplicaInfo replica =
               org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.
                   fetchReplicaInfo(dn.getFSDataset(), saved.getBlockPoolId(), saved.getBlockId());
-          if (replica == null) { continue; }
+          if (replica == null) {
+            continue;
+          }
           assertEquals(org.apache.hadoop.hdfs.server.common.HdfsServerConstants.ReplicaState.FINALIZED,
               replica.getState());
           assertEquals(saved.getGenerationStamp(), replica.getGenerationStamp());
@@ -4118,7 +4386,9 @@ public class TestReadableStandbyZKFailover {
 
     private void verifyOnlyFixtureBlockFiles(
         org.apache.hadoop.hdfs.protocol.ExtendedBlock current) throws Exception {
-      if (!lengthMatrix) { return; }
+      if (!lengthMatrix) {
+        return;
+      }
       verifyAllowedFixtureBlockFiles(withEarlierBlocks(current));
       if (earlierBlockCount > 0) {
         System.out.println("MULTIBLOCK_VOLUME_SWEEP lastPrefix=" + prefixLength
@@ -4149,13 +4419,17 @@ public class TestReadableStandbyZKFailover {
                   if (paths.anyMatch(path -> Files.isRegularFile(path)
                       && path.getFileName().toString().startsWith("blk_")
                       && !allowed.contains(path.getFileName().toString())
-                      && recordUnexpectedFixtureFile(dn, path, unexpectedSeen))) { return false; }
+                      && recordUnexpectedFixtureFile(dn, path, unexpectedSeen))) {
+                    return false;
+                  }
                 }
               }
             }
           }
           return true;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 20000);
 
     }
@@ -4184,7 +4458,9 @@ public class TestReadableStandbyZKFailover {
         org.apache.hadoop.hdfs.server.datanode.ReplicaInfo replica =
             org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.
                 fetchReplicaInfo(dn.getFSDataset(), block.getBlockPoolId(), block.getBlockId());
-        if (replica == null) { continue; }
+        if (replica == null) {
+          continue;
+        }
         assertEquals(org.apache.hadoop.hdfs.server.common.HdfsServerConstants.ReplicaState.FINALIZED,
             replica.getState());
         assertEquals(block.getGenerationStamp(), replica.getGenerationStamp());
@@ -4245,8 +4521,11 @@ public class TestReadableStandbyZKFailover {
       verifyCapturedSnapshot(client, prefix, "copy-reply-new-active-open");
       verifyEarlierBlocks(client, file, "copy-reply-new-active-open");
       GenericTestUtils.waitFor(() -> {
-        try { return client.recoverLease(file); }
-        catch (IOException failure) { throw new RuntimeException(failure); }
+        try {
+          return client.recoverLease(file);
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 20000);
       assertTrue(client.isFileClosed(file));
       org.apache.hadoop.hdfs.protocol.ExtendedBlock closed = lastFileDataBlock(client, file);
@@ -4338,7 +4617,9 @@ public class TestReadableStandbyZKFailover {
         org.apache.hadoop.hdfs.server.datanode.ReplicaInfo source =
             org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.fetchReplicaInfo(
                 dn.getFSDataset(), retained.getBlockPoolId(), copySourceId);
-        if (source == null) { continue; }
+        if (source == null) {
+          continue;
+        }
         assertTrue(pendingCopySourcePeers.containsKey(uuid));
         assertEquals(retained.getGenerationStamp(), source.getGenerationStamp());
         assertTrue(source.getState() == org.apache.hadoop.hdfs.server.common.HdfsServerConstants.
@@ -4400,10 +4681,14 @@ public class TestReadableStandbyZKFailover {
       GenericTestUtils.waitFor(() -> {
         try {
           for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
-            if (!noFileDataReplicaFiles(dn, retained)) { return false; }
+            if (!noFileDataReplicaFiles(dn, retained)) {
+              return false;
+            }
           }
           return true;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       verifyAllowedFixtureBlockFiles(withEarlierBlocks(current));
       verifyRetainedCopyBlock(current, lastBlockBytes(truncated), "no-snapshot-live-after-gc");
@@ -4467,8 +4752,11 @@ public class TestReadableStandbyZKFailover {
         assertFalse(warm.isFileClosed(file));
         assertTrue(warm.setSafeMode(org.apache.hadoop.hdfs.protocol.HdfsConstants.
             SafeModeAction.SAFEMODE_ENTER));
-        try { warm.saveNamespace(); }
-        finally { warm.setSafeMode(org.apache.hadoop.hdfs.protocol.HdfsConstants.SafeModeAction.SAFEMODE_LEAVE); }
+        try {
+          warm.saveNamespace();
+        } finally {
+          warm.setSafeMode(org.apache.hadoop.hdfs.protocol.HdfsConstants.SafeModeAction.SAFEMODE_LEAVE);
+        }
         java.nio.file.Path image = newestProcessImage();
         txid = imageTxId(image);
         assertTrue(txid > previous);
@@ -4549,8 +4837,11 @@ public class TestReadableStandbyZKFailover {
             + " takeover=" + takeover + " fileStillOpen=true completedCopy=" + completedCopy + " imageLoadSeen=true"
             + " log=" + logPath);
         GenericTestUtils.waitFor(() -> {
-          try { return cold.recoverLease(file); }
-          catch (IOException failure) { throw new RuntimeException(failure); }
+          try {
+            return cold.recoverLease(file);
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 100, 20000);
         assertTrue(cold.isFileClosed(file));
         closed = lastFileDataBlock(cold, file);
@@ -4641,8 +4932,11 @@ public class TestReadableStandbyZKFailover {
       verifyCapturedSnapshot(client, prefix, "copy-new-active-open");
       verifyEarlierBlocks(client, file, "copy-new-active-open");
       GenericTestUtils.waitFor(() -> {
-        try { return client.recoverLease(file); }
-        catch (IOException failure) { throw new RuntimeException(failure); }
+        try {
+          return client.recoverLease(file);
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 20000);
       assertTrue(client.isFileClosed(file));
       org.apache.hadoop.hdfs.protocol.ExtendedBlock closed = lastFileDataBlock(client, file);
@@ -4715,8 +5009,11 @@ public class TestReadableStandbyZKFailover {
             assertEquals(HAServiceState.ACTIVE,
                 warm.getClient().getNamenode().getHAServiceState());
             GenericTestUtils.waitFor(() -> {
-              try { return !warm.isInSafeMode(); }
-              catch (IOException failure) { throw new RuntimeException(failure); }
+              try {
+                return !warm.isInSafeMode();
+              } catch (IOException failure) {
+                throw new RuntimeException(failure);
+              }
             }, 100, 20000);
             assertFileDataReplicas(warm, file, extended,
                 awaitFileDataReplicas(warm, file, true));
@@ -4737,8 +5034,11 @@ public class TestReadableStandbyZKFailover {
         activeIndex = finishInFlightCopyTruncate(client, file, prefix, retained, activeIndex);
       }
       GenericTestUtils.waitFor(() -> {
-        try { return client.isFileClosed(file); }
-        catch (IOException failure) { throw new RuntimeException(failure); }
+        try {
+          return client.isFileClosed(file);
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 20000);
       List<org.apache.hadoop.hdfs.protocol.LocatedBlock> after =
           awaitFileDataReplicas(client, file, true);
@@ -4783,10 +5083,14 @@ public class TestReadableStandbyZKFailover {
       GenericTestUtils.waitFor(() -> {
         try {
           for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
-            if (!noFileDataReplicaFiles(dn, retained)) { return false; }
+            if (!noFileDataReplicaFiles(dn, retained)) {
+              return false;
+            }
           }
           return true;
-        } catch (IOException failure) { throw new RuntimeException(failure); }
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 30000);
       verifyAllowedFixtureBlockFiles(withEarlierBlocks(current));
       assertFileDataReplicas(client, file, truncated, awaitFileDataReplicas(client, file, true));
@@ -4816,7 +5120,9 @@ public class TestReadableStandbyZKFailover {
       if (snapshotColdImage && state(0) == HAServiceState.ACTIVE) {
         int present = 0;
         for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
-          if (!noFileDataReplicaFiles(dn, block)) { present++; }
+          if (!noFileDataReplicaFiles(dn, block)) {
+            present++;
+          }
         }
         System.out.println("MULTISNAPSHOT_GC_EXTERNAL point=" + point + " blockId="
             + block.getBlockId() + " datanodesWithFiles=" + present
@@ -4832,11 +5138,15 @@ public class TestReadableStandbyZKFailover {
         known = ns.getBlockManager().getStoredBlock(block.getLocalBlock()) != null;
         pending = ns.getBlockManager().getPendingDeletionBlocksCount();
       }
-      finally { ns.readUnlock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL, "observeSnapshotGc"); }
+      finally {
+        ns.readUnlock(org.apache.hadoop.hdfs.util.RwLockMode.GLOBAL, "observeSnapshotGc");
+      }
       int present = 0;
       long reports = 0;
       for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
-        if (!noFileDataReplicaFiles(dn, block)) { present++; }
+        if (!noFileDataReplicaFiles(dn, block)) {
+          present++;
+        }
         reports += org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil.
             storageBlockReportCount(ns, dn.getDatanodeId().getDatanodeUuid());
       }
@@ -4852,10 +5162,14 @@ public class TestReadableStandbyZKFailover {
         GenericTestUtils.waitFor(() -> {
           try {
             for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
-              if (!noFileDataReplicaFiles(dn, block)) { return false; }
+              if (!noFileDataReplicaFiles(dn, block)) {
+                return false;
+              }
             }
             return true;
-          } catch (IOException failure) { throw new RuntimeException(failure); }
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 100, 30000);
       } catch (java.util.concurrent.TimeoutException timeout) {
         observeSnapshotGc(block, "timeout");
@@ -4878,7 +5192,9 @@ public class TestReadableStandbyZKFailover {
       required.add(versions[2].getBlockId());
       for (int i = 0; i < paths.length; i++) {
         assertEquals(alive[i], client.exists(paths[i]));
-        if (!alive[i]) { continue; }
+        if (!alive[i]) {
+          continue;
+        }
         assertEquals(contents[i].length, client.getFileStatus(paths[i]).getLen());
         assertArrayEquals(contents[i],
             org.apache.hadoop.hdfs.DFSTestUtil.readFileBuffer(client, paths[i]));
@@ -4944,8 +5260,9 @@ public class TestReadableStandbyZKFailover {
             checksums, alive, versions, physical, liveBytes);
         assertTrue(warm.setSafeMode(org.apache.hadoop.hdfs.protocol.HdfsConstants.
             SafeModeAction.SAFEMODE_ENTER));
-        try { warm.saveNamespace(); }
-        finally {
+        try {
+          warm.saveNamespace();
+        } finally {
           warm.setSafeMode(org.apache.hadoop.hdfs.protocol.HdfsConstants.SafeModeAction.SAFEMODE_LEAVE);
         }
         java.nio.file.Path imagePath = newestProcessImage();
@@ -5041,8 +5358,11 @@ public class TestReadableStandbyZKFailover {
       byte[] secondTruncated = java.util.Arrays.copyOf(firstTruncated, prefix.length - 2);
       assertFalse(client.truncate(file, secondTruncated.length));
       GenericTestUtils.waitFor(() -> {
-        try { return client.isFileClosed(file); }
-        catch (IOException failure) { throw new RuntimeException(failure); }
+        try {
+          return client.isFileClosed(file);
+        } catch (IOException failure) {
+          throw new RuntimeException(failure);
+        }
       }, 100, 20000);
       org.apache.hadoop.hdfs.protocol.ExtendedBlock finalTarget = lastFileDataBlock(
           awaitFileDataReplicas(client, file, true)).getBlock();
@@ -5119,7 +5439,9 @@ public class TestReadableStandbyZKFailover {
     }
 
     private void verifyDuplicateRecoveryUpdate() throws Exception {
-      if (!duplicateUpdate) { return; }
+      if (!duplicateUpdate) {
+        return;
+      }
       assertTrue(nativeTimeoutConfirmed, "First successful reply must have really timed out");
       assertEquals(1, duplicateSuccessfulUpdates.get());
       org.apache.hadoop.hdfs.protocol.ExtendedBlock original = duplicateOrigins.get(failedReplyUuid);
@@ -5151,7 +5473,9 @@ public class TestReadableStandbyZKFailover {
       try {
         failure = assertThrows(IOException.class, () -> retry.updateReplicaUnderRecovery(
             original, current.getGenerationStamp(), current.getBlockId(), current.getNumBytes()));
-      } finally { RPC.stopProxy(retry); }
+      } finally {
+        RPC.stopProxy(retry);
+      }
       assertTrue(failure.toString().contains("replica.getState() != RUR"), failure.toString());
       assertFalse(failure.toString().contains("SocketTimeoutException"), failure.toString());
       String server = datasetLog.getOutput();
@@ -5180,7 +5504,9 @@ public class TestReadableStandbyZKFailover {
 
     private void awaitAllRecoveryReplicasCurrent(
         org.apache.hadoop.hdfs.protocol.ExtendedBlock current) throws Exception {
-      if (!roleChangeWhileHeld && !holdRecoveryRequest && !duplicateUpdate && !holdDeletionAck && !lengthMatrix) { return; }
+      if (!roleChangeWhileHeld && !holdRecoveryRequest && !duplicateUpdate && !holdDeletionAck && !lengthMatrix) {
+        return;
+      }
       try {
         GenericTestUtils.waitFor(() -> {
           try {
@@ -5189,10 +5515,14 @@ public class TestReadableStandbyZKFailover {
                   org.apache.hadoop.hdfs.server.datanode.fsdataset.impl.FsDatasetTestUtil.
                       fetchReplicaInfo(dn.getFSDataset(), current.getBlockPoolId(), current.getBlockId());
               if (replica == null) {
-                if (!noFileDataReplicaFiles(dn, current)) { return false; }
+                if (!noFileDataReplicaFiles(dn, current)) {
+                  return false;
+                }
                 continue;
               }
-              if (replica.getGenerationStamp() != current.getGenerationStamp()) { return false; }
+              if (replica.getGenerationStamp() != current.getGenerationStamp()) {
+                return false;
+              }
               java.nio.file.Path data = java.nio.file.Paths.get(replica.getBlockURI()).normalize();
               java.nio.file.Path meta = java.nio.file.Paths.get(replica.getMetadataURI()).normalize();
               String name = current.getLocalBlock().getBlockName();
@@ -5211,7 +5541,9 @@ public class TestReadableStandbyZKFailover {
               }
             }
             return true;
-          } catch (IOException failure) { throw new RuntimeException(failure); }
+          } catch (IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 100, 20000);
       } catch (java.util.concurrent.TimeoutException timeout) {
         for (org.apache.hadoop.hdfs.server.datanode.DataNode dn : cluster.getDataNodes()) {
@@ -5234,7 +5566,9 @@ public class TestReadableStandbyZKFailover {
 
     private void closeRecoveryPaths() throws IOException {
       releaseCopyInit.countDown();
-      if (deletionDropper != null) { deletionDropper.close(); }
+      if (deletionDropper != null) {
+        deletionDropper.close();
+      }
       releaseConcurrentWinner.countDown();
       releaseNewRecoveryInit.countDown();
       if (recoveryNamesystem != null) {
@@ -5250,11 +5584,19 @@ public class TestReadableStandbyZKFailover {
         }
       }
       try {
-        for (LoopbackPartitionProxy path : recoveryPaths.values()) { path.close(); }
+        for (LoopbackPartitionProxy path : recoveryPaths.values()) {
+          path.close();
+        }
       } finally {
-        if (recoveryLog != null) { recoveryLog.stopCapturing(); }
-        if (namesystemLog != null) { namesystemLog.stopCapturing(); }
-        if (datasetLog != null) { datasetLog.stopCapturing(); }
+        if (recoveryLog != null) {
+          recoveryLog.stopCapturing();
+        }
+        if (namesystemLog != null) {
+          namesystemLog.stopCapturing();
+        }
+        if (datasetLog != null) {
+          datasetLog.stopCapturing();
+        }
       }
     }
 
@@ -5272,7 +5614,9 @@ public class TestReadableStandbyZKFailover {
 
     @Override
     public void delayDeleteReplica() {
-      if (!holdDeletion.get()) { return; }
+      if (!holdDeletion.get()) {
+        return;
+      }
       deletionEntered.countDown();
       try {
         if (!releaseDeletion.await(checkpointBeforeCrash ? 120 : crashDuringCleanup ? 90 : 45,
@@ -5323,13 +5667,17 @@ public class TestReadableStandbyZKFailover {
             Thread.currentThread().interrupt();
             throw new IOException(interrupted);
           } finally {
-            if (sameCallMode) { sameCallHookExited.countDown(); }
+            if (sameCallMode) {
+              sameCallHookExited.countDown();
+            }
           }
         }
       }
       // Capture a peer IPC handler, not the recovery coordinator's local invocation.
       if (!loseReply || !org.apache.hadoop.ipc.Server.isRpcInvocation()
-          || !replyCaptured.compareAndSet(false, true)) { return; }
+          || !replyCaptured.compareAndSet(false, true)) {
+        return;
+      }
       failedReplyUuid = dn.getDatanodeId().getDatanodeUuid();
       if (duplicateUpdate) {
         duplicateUpdatedBlock = new org.apache.hadoop.hdfs.protocol.ExtendedBlock(block);
@@ -5358,7 +5706,9 @@ public class TestReadableStandbyZKFailover {
             if (state(index) == HAServiceState.ACTIVE
                 && org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil.
                     hasReportedRecoveryGeneration(cluster.getNamesystem(index), block,
-                        failedReplyUuid)) { return true; }
+                        failedReplyUuid)) {
+              return true;
+            }
           }
           return false;
         }, 20, 10000);
@@ -5568,8 +5918,11 @@ public class TestReadableStandbyZKFailover {
             }
             if (readableStandbys) {
               GenericTestUtils.waitFor(() -> {
-                try { return recoveryClient.recoverLease(file); }
-                catch (IOException failure) { throw new RuntimeException(failure); }
+                try {
+                  return recoveryClient.recoverLease(file);
+                } catch (IOException failure) {
+                  throw new RuntimeException(failure);
+                }
               }, 100, 30000);
             }
             assertTrue(recoveryClient.isFileClosed(file));
@@ -5606,8 +5959,11 @@ public class TestReadableStandbyZKFailover {
                 finalActive = 3 - successor;
                 ZKFCProtocol admin = controllers[finalActive].controller.getLocalTarget()
                     .getZKFCProxy(conf, 15000);
-                try { admin.gracefulFailover(); }
-                finally { RPC.stopProxy(admin); }
+                try {
+                  admin.gracefulFailover();
+                } finally {
+                  RPC.stopProxy(admin);
+                }
                 waitForActive(finalActive);
                 assertEquals(HAServiceState.STANDBY, state(successor));
                 assertTrue(writer.isFileClosed(file));
@@ -5651,8 +6007,9 @@ public class TestReadableStandbyZKFailover {
                     long previousImage = imageTxId(newestProcessImage());
                     assertTrue(child.setSafeMode(org.apache.hadoop.hdfs.protocol.HdfsConstants.
                         SafeModeAction.SAFEMODE_ENTER));
-                    try { child.saveNamespace(); }
-                    finally {
+                    try {
+                      child.saveNamespace();
+                    } finally {
                       child.setSafeMode(org.apache.hadoop.hdfs.protocol.HdfsConstants.
                           SafeModeAction.SAFEMODE_LEAVE);
                     }
@@ -5714,8 +6071,11 @@ public class TestReadableStandbyZKFailover {
                 finalActive = 3 - successor; // The other live in-process NN, nn1 or nn2.
                 ZKFCProtocol admin = controllers[finalActive].controller.getLocalTarget()
                     .getZKFCProxy(conf, 15000);
-                try { admin.gracefulFailover(); }
-                finally { RPC.stopProxy(admin); }
+                try {
+                  admin.gracefulFailover();
+                } finally {
+                  RPC.stopProxy(admin);
+                }
                 waitForActive(finalActive);
                 assertEquals(HAServiceState.STANDBY, state(successor));
                 assertTrue(writer.isFileClosed(file));
@@ -5738,15 +6098,20 @@ public class TestReadableStandbyZKFailover {
             assertEquals(faults.earlierBlockCount + 1, restored.size());
             if (faults.loseReply) {
               assertTrue(faults.replyCaptured.get());
-              if (faults.lateReport) { assertTrue(faults.reportsResumedAfterClose); }
-              else { assertTrue(faults.reportObserved); }
+              if (faults.lateReport) {
+                assertTrue(faults.reportsResumedAfterClose);
+              } else {
+                assertTrue(faults.reportObserved);
+              }
               assertTrue(java.util.Arrays.stream(restored.get(0).getLocations())
                   .anyMatch(dn -> dn.getDatanodeUuid().equals(faults.failedReplyUuid)),
                   "Updated replica with a failed success reply must remain a healthy location");
             }
             byte[] recovered = org.apache.hadoop.hdfs.DFSTestUtil.readFileBuffer(recoveredActive, file);
             assertSubmittedPrefix(recovered, submitted, prefix.length);
-            if (!readableStandbys) { assertArrayEquals(submitted, recovered); }
+            if (!readableStandbys) {
+              assertArrayEquals(submitted, recovered);
+            }
             org.apache.hadoop.hdfs.protocol.ExtendedBlock current = lastFileDataBlock(restored).getBlock();
             assertEquals(saved.getBlockPoolId(), current.getBlockPoolId());
             assertEquals(saved.getBlockId(), current.getBlockId());
@@ -6182,7 +6547,9 @@ public class TestReadableStandbyZKFailover {
               assertTrue(nameNodeProcess.waitFor(10, TimeUnit.SECONDS));
             }
           }
-          if (controlPath != null) { controlPath.close(); }
+          if (controlPath != null) {
+            controlPath.close();
+          }
           LiveProcessFencer.child = null;
           LiveProcessFencer.address = null;
           ControlledFencer.requiredDeadProcess = null;
@@ -6200,8 +6567,12 @@ public class TestReadableStandbyZKFailover {
           if (zk != null) {
             zk.shutdown();
           }
-          if (zkPath != null) { zkPath.close(); }
-          for (LoopbackPartitionProxy path : journalPaths) { path.close(); }
+          if (zkPath != null) {
+            zkPath.close();
+          }
+          for (LoopbackPartitionProxy path : journalPaths) {
+            path.close();
+          }
         }
       }
     }

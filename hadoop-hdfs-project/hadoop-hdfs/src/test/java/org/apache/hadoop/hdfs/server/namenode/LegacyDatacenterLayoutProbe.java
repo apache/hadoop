@@ -84,7 +84,9 @@ public final class LegacyDatacenterLayoutProbe {
           System.out.println("OLD_NN_ACCEPTED_OWN_LAYOUT");
         }
       } finally {
-        if (node != null) { node.stop(); }
+        if (node != null) {
+          node.stop();
+        }
       }
       return;
     }
@@ -104,7 +106,9 @@ public final class LegacyDatacenterLayoutProbe {
         }
         System.out.println("OLD_NN_ACCEPTED_COMPATIBLE_ROLLING_NAMESPACE");
       } finally {
-        if (node != null) { node.stop(); }
+        if (node != null) {
+          node.stop();
+        }
       }
       return;
     }
@@ -113,10 +117,14 @@ public final class LegacyDatacenterLayoutProbe {
       throw new AssertionError("Old NameNode accepted the future namespace");
     } catch (IOException expected) {
       String message = expected.toString();
-      if (!message.contains(args[2])) { throw expected; }
+      if (!message.contains(args[2])) {
+        throw expected;
+      }
       System.out.println("OLD_NN_REJECTED_FUTURE_LAYOUT: " + message);
     } finally {
-      if (node != null) { node.stop(); }
+      if (node != null) {
+        node.stop();
+      }
     }
   }
 }

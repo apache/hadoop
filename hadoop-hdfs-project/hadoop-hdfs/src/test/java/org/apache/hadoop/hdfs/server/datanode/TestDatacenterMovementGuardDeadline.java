@@ -54,7 +54,9 @@ public class TestDatacenterMovementGuardDeadline {
         () -> DatacenterMovementGuard.requireAdmission(2000, () -> false));
     IOException failure = new IOException("unavailable NN");
     assertSame(failure, assertThrows(IOException.class,
-        () -> DatacenterMovementGuard.requireAdmission(2000, () -> { throw failure; })));
+        () -> DatacenterMovementGuard.requireAdmission(2000, () -> {
+          throw failure;
+        })));
     assertNull(RpcCallDeadline.current());
   }
 

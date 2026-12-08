@@ -143,7 +143,9 @@ public class TestAsyncPrepareRollbackBoundary {
           + " discardedEditsAbsent=true beforeBoundaryPreserved=true newWriteSurvivesRestart=true"
           + " finalizedOnlyPrepare=" + finalizedPrepare + " batch=" + batch + " directory=" + directory);
     } finally {
-      if (cluster != null) { cluster.shutdown(); }
+      if (cluster != null) {
+        cluster.shutdown();
+      }
     }
   }
 

@@ -70,7 +70,9 @@ public final class LegacyDatacenterDatanodeProbe {
     DataNode node = null;
     try {
       node = DataNode.createDataNode(new String[0], conf);
-      if (node == null) { throw new AssertionError("Old DataNode did not instantiate"); }
+      if (node == null) {
+        throw new AssertionError("Old DataNode did not instantiate");
+      }
       final DataNode started = node;
       if (args[0].equals("reject")) {
         GenericTestUtils.waitFor(() -> capture.getOutput().contains(
@@ -79,29 +81,44 @@ public final class LegacyDatacenterDatanodeProbe {
         System.out.println("OLD_DATANODE_REJECTED_BY_MOVEMENT_GUARD");
         return;
       }
-      if (!args[0].equals("accept")) { throw new AssertionError("Unknown mode"); }
+      if (!args[0].equals("accept")) {
+        throw new AssertionError("Unknown mode");
+      }
       GenericTestUtils.waitFor(started::isDatanodeFullyStarted, 50, 15000);
       try (DistributedFileSystem fs = (DistributedFileSystem) FileSystem.newInstance(conf)) {
         GenericTestUtils.waitFor(() -> {
-          try { return fs.getDataNodeStats(DatanodeReportType.LIVE).length == 1; }
-          catch (java.io.IOException failure) { throw new RuntimeException(failure); }
+          try {
+            return fs.getDataNodeStats(DatanodeReportType.LIVE).length == 1;
+          } catch (java.io.IOException failure) {
+            throw new RuntimeException(failure);
+          }
         }, 50, 15000);
         byte[] bytes = new byte[4096];
-        for (int i = 0; i < bytes.length; i++) { bytes[i] = (byte) (i * 31 + 7); }
+        for (int i = 0; i < bytes.length; i++) {
+          bytes[i] = (byte) (i * 31 + 7);
+        }
         Path file = new Path("/old-datanode-positive");
         try (FSDataOutputStream stream = fs.create(file, true, 4096, (short) 1, 1048576)) {
           stream.write(bytes);
           stream.hsync();
         }
         byte[] actual = new byte[bytes.length];
-        try (FSDataInputStream stream = fs.open(file)) { stream.readFully(actual); }
-        if (!Arrays.equals(bytes, actual)) { throw new AssertionError("Old DN byte mismatch"); }
+        try (FSDataInputStream stream = fs.open(file)) {
+          stream.readFully(actual);
+        }
+        if (!Arrays.equals(bytes, actual)) {
+          throw new AssertionError("Old DN byte mismatch");
+        }
         if (fs.getClient().getLocatedBlocks(file.toString(), 0).getLocatedBlocks().get(0)
-            .getLocations().length != 1) { throw new AssertionError("Expected RF=1 positive control"); }
+            .getLocations().length != 1) {
+          throw new AssertionError("Expected RF=1 positive control");
+        }
         System.out.println("OLD_DATANODE_ACCEPTED_AND_BYTES_VERIFIED=4096");
       }
     } finally {
-      if (node != null) { node.shutdown(); }
+      if (node != null) {
+        node.shutdown();
+      }
       capture.stopCapturing();
     }
   }

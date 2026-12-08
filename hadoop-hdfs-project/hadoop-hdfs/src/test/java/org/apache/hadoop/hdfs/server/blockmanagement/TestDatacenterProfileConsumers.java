@@ -72,9 +72,14 @@ public class TestDatacenterProfileConsumers {
 
   @AfterEach
   public void stop() throws Exception {
-    try { if (fs != null) { fs.close(); } }
-    finally {
-      if (cluster != null) { cluster.shutdown(); }
+    try {
+      if (fs != null) {
+        fs.close();
+      }
+    } finally {
+      if (cluster != null) {
+        cluster.shutdown();
+      }
       StaticMapping.resetMap();
     }
   }
@@ -129,7 +134,9 @@ public class TestDatacenterProfileConsumers {
     reversePrimary(true);
     byte[] extra = new byte[1024];
     Arrays.fill(extra, (byte) 7);
-    try (FSDataOutputStream out = fs.append(new Path("/renamed"))) { out.write(extra); }
+    try (FSDataOutputStream out = fs.append(new Path("/renamed"))) {
+      out.write(extra);
+    }
     cluster.triggerBlockReports();
     assertEquals(2, blocks("/renamed").size());
     assertSavedPlacement("/renamed");
@@ -189,8 +196,11 @@ public class TestDatacenterProfileConsumers {
     reversePrimary(true);
     fs.truncate(new Path("/truncate"), 1536);
     GenericTestUtils.waitFor(() -> {
-      try { return fs.isFileClosed(new Path("/truncate")); }
-      catch (IOException failure) { throw new RuntimeException(failure); }
+      try {
+        return fs.isFileClosed(new Path("/truncate"));
+      } catch (IOException failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 25000);
     cluster.triggerBlockReports();
     assertSavedPlacement("/truncate");
@@ -206,7 +216,9 @@ public class TestDatacenterProfileConsumers {
         .filter(dn -> dn.getNetworkLocation().matches("/rack[12]")).findFirst().orElseThrow();
     int index = -1;
     for (int i = 0; i < cluster.getDataNodes().size(); i++) {
-      if (cluster.getDataNodes().get(i).getDatanodeUuid().equals(lost.getDatanodeUuid())) { index = i; }
+      if (cluster.getDataNodes().get(i).getDatanodeUuid().equals(lost.getDatanodeUuid())) {
+        index = i;
+      }
     }
     assertTrue(index >= 0);
     removedUuid = lost.getDatanodeUuid();
@@ -232,7 +244,9 @@ public class TestDatacenterProfileConsumers {
         return blocks.stream().allMatch(b -> b.getLocations().length == expected
             && oldPrimaryCopies(b) >= 2
             && Arrays.stream(b.getLocations()).noneMatch(dn -> dn.getDatanodeUuid().equals(removedUuid)));
-      } catch (IOException failure) { throw new RuntimeException(failure); }
+      } catch (IOException failure) {
+        throw new RuntimeException(failure);
+      }
     }, 100, 25000);
   }
 
@@ -281,7 +295,9 @@ public class TestDatacenterProfileConsumers {
     Set<String> seen = new HashSet<>();
     int offered = 0;
     for (DatanodeInfo dn : datanodes) {
-      if (!seen.add(dn.getDatanodeUuid())) { continue; }
+      if (!seen.add(dn.getDatanodeUuid())) {
+        continue;
+      }
       for (BlockWithLocations b : cluster.getNameNodeRpc().getBlocks(dn, Long.MAX_VALUE, 0, 0, null)
           .getBlocks()) {
         assertFalse(protectedIds.contains(b.getBlock().getBlockId()));

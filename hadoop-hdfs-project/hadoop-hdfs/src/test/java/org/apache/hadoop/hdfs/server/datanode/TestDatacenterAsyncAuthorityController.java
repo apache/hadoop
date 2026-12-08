@@ -24,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
+import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.hdfs.protocolPB.DatanodeProtocolClientSideTranslatorPB;
 import org.apache.hadoop.hdfs.security.token.block.BlockPoolTokenSecretManager;
 import org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager;
@@ -62,6 +63,7 @@ public class TestDatacenterAsyncAuthorityController {
         Collections.singletonList(temp.resolve("ack-guard")), "BP-controller", "dn-one", 1);
     BPOfferService service = mock(BPOfferService.class);
     DataNode dn = mock(DataNode.class);
+    when(dn.getConf()).thenReturn(new HdfsConfiguration());
     var wire = mock(DatanodeProtocolClientSideTranslatorPB.class);
     when(service.getActiveNN()).thenReturn(wire);
     when(service.getDataNode()).thenReturn(dn);
@@ -125,6 +127,7 @@ public class TestDatacenterAsyncAuthorityController {
         Collections.singletonList(temp.resolve("hint-guard")), "BP-controller", "dn-one", 3);
     BPOfferService service = mock(BPOfferService.class);
     DataNode dn = mock(DataNode.class);
+    when(dn.getConf()).thenReturn(new HdfsConfiguration());
     DatanodeProtocolClientSideTranslatorPB wire =
         mock(DatanodeProtocolClientSideTranslatorPB.class);
     when(service.getActiveNN()).thenReturn(wire);
@@ -179,6 +182,7 @@ public class TestDatacenterAsyncAuthorityController {
       String nonce = guard.getBootstrapChallenge();
       BPOfferService service = mock(BPOfferService.class);
       DataNode dn = mock(DataNode.class);
+      when(dn.getConf()).thenReturn(new HdfsConfiguration());
       DatanodeProtocolClientSideTranslatorPB wire =
           mock(DatanodeProtocolClientSideTranslatorPB.class);
       AtomicReference<DatanodeProtocolClientSideTranslatorPB> active = new AtomicReference<>(wire);

@@ -96,12 +96,16 @@ public class TestDatacenterRecoveryCleanup {
     block.convertToBlockUnderConstruction(BlockUCState.UNDER_RECOVERY, storages);
     block.getUnderConstructionFeature().addReplicaIfNotPresent(storages[2], old, ReplicaState.RWR);
     block.setGenerationStamp(2);
-    for (int i = 0; i < 2; i++) { storages[i].addBlock(block, block); }
+    for (int i = 0; i < 2; i++) {
+      storages[i].addBlock(block, block);
+    }
   }
 
   @AfterEach
   public void stop() throws Exception {
-    if (manager != null) { manager.close(); }
+    if (manager != null) {
+      manager.close();
+    }
   }
 
   private DatanodeStorageInfo[] participants() {
