@@ -6782,4 +6782,54 @@
       The host address that the NFS and mountd server will bind to.
     </description>
   </property>
+
+<property>
+  <name>dfs.namenode.standby.reads.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental: permit state-aligned reads while retaining the Standby HA role.
+    Requires HA, dfs.namenode.state.context.enabled=true and
+    dfs.ha.allow.stale.reads=false. Clients must explicitly opt in through
+    ObserverReadProxyProvider. Does not allow disconnected stale reads.
+  </description>
+</property>
+
+<property>
+  <name>dfs.namenode.standby.reads.catchup.timeout</name>
+  <value>1000ms</value>
+  <description>
+    Positive maximum queue wait for a coordinated read on a read-enabled
+    Standby to reach the client's state ID. On expiry the server returns
+    RetriableException so the client can try another replica or the active.
+    Does not impose a timeout on active or ordinary Observer operation.
+  </description>
+</property>
+
+<property>
+  <name>dfs.client.failover.standby.reads.timeout</name>
+  <value>0ms</value>
+  <description>
+    Experimental synchronous logical read RPC deadline for ObserverReadProxyProvider
+    with standby reads enabled. Zero disables it; a positive duration includes
+    active msync, HA probes and all retry/fallback attempts for one ClientProtocol
+    ReadOnly invocation (excluding explicit msync). A nameservice suffix overrides
+    the global value. Writes and DataNode byte reads are not covered. The prototype
+    uses at most 64 shared deadline workers and fails fast when that capacity is
+    exhausted. Shared connection setup or server work can outlive a timed-out caller;
+    cancellation removes its pending RPC without closing another caller's connection.
+    Async IPC mode is unsupported when this deadline is enabled.
+  </description>
+</property>
+
+<property>
+  <name>dfs.client.failover.standby.reads.enabled</name>
+  <value>false</value>
+  <description>
+    Experimental: allow ObserverReadProxyProvider to try Standby endpoints
+    for reads. An optional nameservice suffix overrides this default.
+    The server must also enable standby reads. Standard role reporting,
+    write routing to active, msync and state alignment are retained.
+  </description>
+</property>
+
 </configuration>

@@ -63,6 +63,7 @@ import org.apache.hadoop.hdfs.server.namenode.ha.BootstrapStandby;
 import org.apache.hadoop.hdfs.server.namenode.ha.HAContext;
 import org.apache.hadoop.hdfs.server.namenode.ha.HAState;
 import org.apache.hadoop.hdfs.server.namenode.ha.StandbyState;
+import org.apache.hadoop.hdfs.server.namenode.ha.StandbyReadPolicy;
 import org.apache.hadoop.hdfs.server.namenode.metrics.NameNodeMetrics;
 import org.apache.hadoop.hdfs.server.namenode.startupprogress.StartupProgress;
 import org.apache.hadoop.hdfs.server.namenode.startupprogress.StartupProgressMetrics;
@@ -75,6 +76,7 @@ import org.apache.hadoop.hdfs.server.protocol.NamespaceInfo;
 import org.apache.hadoop.hdfs.util.RwLockMode;
 import org.apache.hadoop.http.HttpServer2;
 import org.apache.hadoop.ipc.ExternalCall;
+import org.apache.hadoop.ipc.ObserverRetryOnActiveException;
 import org.apache.hadoop.ipc.RefreshCallQueueProtocol;
 import org.apache.hadoop.ipc.RetriableException;
 import org.apache.hadoop.ipc.Server;
@@ -463,6 +465,7 @@ public class NameNode extends ReconfigurableBase implements
   private final boolean haEnabled;
   private final HAContext haContext;
   protected final boolean allowStaleStandbyReads;
+  private final boolean standbyReadsEnabled;
   private AtomicBoolean started = new AtomicBoolean(false);
   private final boolean notBecomeActiveInSafemode;
 
@@ -1156,6 +1159,15 @@ public class NameNode extends ReconfigurableBase implements
     this.haEnabled = HAUtil.isHAEnabled(conf, nsId);
     state = createHAState(conf);
     this.allowStaleStandbyReads = HAUtil.shouldAllowStandbyReads(conf);
+    this.standbyReadsEnabled = conf.getBoolean(
+        DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_ENABLED_KEY,
+        DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_ENABLED_DEFAULT);
+    if (standbyReadsEnabled && (!haEnabled || allowStaleStandbyReads ||
+        !conf.getBoolean(DFSConfigKeys.DFS_NAMENODE_STATE_CONTEXT_ENABLED_KEY,
+            DFSConfigKeys.DFS_NAMENODE_STATE_CONTEXT_ENABLED_DEFAULT))) {
+      throw new HadoopIllegalArgumentException("Standby reads require HA, "
+          + "state context, and dfs.ha.allow.stale.reads=false");
+    }
     this.haContext = createHAContext();
     try {
       initializeGenericKeys(conf, nsId, namenodeId);
@@ -2258,6 +2270,13 @@ public class NameNode extends ReconfigurableBase implements
     @Override
     public void checkOperation(final OperationCategory op)
         throws StandbyException {
+      if (standbyReadsEnabled && state == STANDBY_STATE &&
+          op == OperationCategory.WRITE && allowStaleReads()) {
+        // A coordinated read can discover it must update atime. Skip the
+        // remaining replicas and retry on Active, without allowing a write.
+        throw new ObserverRetryOnActiveException(
+            "Read requires a write operation; retry on Active NameNode");
+      }
       state.checkOperation(haContext, op);
     }
     
@@ -2266,11 +2285,22 @@ public class NameNode extends ReconfigurableBase implements
       if (state == OBSERVER_STATE) {
         return true;
       }
+      if (standbyReadsEnabled && state == STANDBY_STATE) {
+        Server.Call call = Server.getCurCall().get();
+        // The RPC server must have validated the request's state ID. Direct
+        // calls (including HTTP paths) cannot use the coordinated-read opt-in.
+        return call != null && call.isCallCoordinated() &&
+            StandbyReadPolicy.isEligible(call.getRpcMethodName());
+      }
       return allowStaleStandbyReads;
     }
 
   }
   
+  boolean isStandbyReadEnabled() {
+    return standbyReadsEnabled;
+  }
+
   public boolean isStandbyState() {
     return (state.equals(STANDBY_STATE));
   }
