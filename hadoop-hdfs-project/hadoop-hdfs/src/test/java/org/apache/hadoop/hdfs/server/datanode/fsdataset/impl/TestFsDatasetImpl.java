@@ -1794,10 +1794,10 @@ public class TestFsDatasetImpl {
   }
 
   /**
-   * DirectoryScanner#reconcile must not notify the NameNode about more than
-   * dfs.datanode.directoryscan.max.notify.count blocks per block report
-   * interval, for both missing blocks and new blocks found on disk, and the
-   * limit must be reset once the interval has elapsed.
+   * FsDatasetImpl#checkAndUpdate must not notify the NameNode about more than
+   * dfs.datanode.directoryscan.max.notify.count new blocks found on disk per
+   * block report interval, and the limit must be reset once the interval has
+   * elapsed.
    */
   @Test
   @Timeout(value = 60)
@@ -1820,7 +1820,6 @@ public class TestFsDatasetImpl {
       FsDatasetImpl fsdataset = (FsDatasetImpl) dn.getFSDataset();
       List<ReplicaInfo> replicaInfos = fsdataset.getFinalizedBlocks(bpid);
       assertEquals(numBlocks, replicaInfos.size());
-      assertEquals(maxNotifyCount, fsdataset.getMaxDirScannerNotifyCount());
 
       // Report all but the last replica as new blocks found on disk within
       // one block report interval.
@@ -1828,9 +1827,8 @@ public class TestFsDatasetImpl {
         reportAsNewBlockOnDisk(fsdataset, bpid, replicaInfos.get(i));
       }
 
-      // The configured limit must not be modified, and only maxNotifyCount
-      // notifications are sent within one block report interval.
-      assertEquals(maxNotifyCount, fsdataset.getMaxDirScannerNotifyCount());
+      // Only maxNotifyCount notifications are sent within one block report
+      // interval.
       assertEquals(maxNotifyCount, fsdataset.getCurDirScannerNotifyCount());
 
       // Once the block report interval has elapsed, the limit is reset and

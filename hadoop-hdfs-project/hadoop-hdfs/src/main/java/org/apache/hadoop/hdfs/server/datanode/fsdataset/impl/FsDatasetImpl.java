@@ -290,7 +290,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   private static String blockPoolId = "";
 
   // Make limited notify times from DirectoryScanner to NameNode.
-  private long maxDirScannerNotifyCount;
+  private final long maxDirScannerNotifyCount;
   private long curDirScannerNotifyCount;
   private long lastDirScannerNotifyTime;
   private volatile long lastDirScannerFinishTime;
@@ -3930,11 +3930,6 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override
   public void setLastDirScannerFinishTime(long time) {
     this.lastDirScannerFinishTime = time;
-  }
-
-  @VisibleForTesting
-  long getMaxDirScannerNotifyCount() {
-    return maxDirScannerNotifyCount;
   }
 
   @VisibleForTesting
