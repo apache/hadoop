@@ -54,6 +54,8 @@ public final class KerberosTicketExpiry {
   }
 
   /**
+   * Returns the end time of the ticket from the authenticated SASL exchange.
+   *
    * @param initialToken initial token of the completed SASL exchange
    * @param authenticatedPrincipal full principal authenticated by SASL
    * @param servicePrincipal expected Kerberos service principal

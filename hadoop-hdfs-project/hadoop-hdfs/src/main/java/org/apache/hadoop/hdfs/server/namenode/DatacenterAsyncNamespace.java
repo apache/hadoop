@@ -7952,9 +7952,7 @@ final class DatacenterAsyncNamespace {
   }
 
   void validateAll(boolean asyncMetadataSeen) throws IOException {
-    requireCommittedGraph();
-    boolean seal = sealed();
-    if (!seal) {
+    if (!sealed()) {
       if (asyncMetadataSeen || !graph.isEmpty() || !blockReleases.isEmpty() || !deliveries.isEmpty()
           || !prefixDeliveries.isEmpty() || !retirements.isEmpty()
           || !retirementAuthorizations.isEmpty() || !retirementRecoveries.isEmpty()
@@ -7965,6 +7963,7 @@ final class DatacenterAsyncNamespace {
       }
       return;
     }
+    requireCommittedGraph();
     DatacenterAsyncEditLogOp.requireLayout(ns.getFSImage().getStorage().getLayoutVersion());
     Iterator<INodeWithAdditionalFields> nodes = ns.getFSDirectory().getINodeMap().getMapIterator();
     while (nodes.hasNext()) {
@@ -8615,8 +8614,9 @@ final class DatacenterAsyncNamespace {
   }
 
   boolean isGraphCommitted() {
-    return !ns.getEditLog().isOpenForWrite()
-        || lastMutationTx <= ns.getEditLog().getSyncTxId();
+    FSEditLog editLog = ns.getEditLog();
+    return editLog != null
+        && (!editLog.isOpenForWrite() || lastMutationTx <= editLog.getSyncTxId());
   }
 
   private void requireCommittedGraph() throws IOException {
