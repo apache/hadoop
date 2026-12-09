@@ -42,6 +42,7 @@ class SFTPInputStream extends FSInputStream {
   private long pos;
   private long nextPos;
   private long contentLength;
+  private final byte[] oneByte = new byte[1];
 
   SFTPInputStream(ChannelSftp channel, Path path, FileSystem.Statistics stats)
       throws IOException {
@@ -107,20 +108,8 @@ class SFTPInputStream extends FSInputStream {
 
   @Override
   public synchronized int read() throws IOException {
-    checkNotClosed();
-    if (this.contentLength == 0 || (nextPos >= contentLength)) {
-      return -1;
-    }
-    seekInternal();
-    int byteRead = wrappedStream.read();
-    if (byteRead >= 0) {
-      pos++;
-      nextPos++;
-    }
-    if (stats != null & byteRead >= 0) {
-      stats.incrementBytesRead(1);
-    }
-    return byteRead;
+    int bytesRead = read(oneByte, 0, 1);
+    return (bytesRead <= 0) ? -1 : (oneByte[0] & 0xff);
   }
 
   @Override
@@ -131,11 +120,16 @@ class SFTPInputStream extends FSInputStream {
     if (len == 0) {
       return 0;
     }
-    if (this.contentLength == 0 || (nextPos >= contentLength)) {
+    if (nextPos >= contentLength) {
       return -1;
     }
+    len = (int) Math.min(len, contentLength - nextPos);
     seekInternal();
-    int bytesRead = wrappedStream.read(buf, off, len);
+    int bytesRead;
+    do {
+      // JSch returns 0 on out-of-order or empty DATA replies
+      bytesRead = wrappedStream.read(buf, off, len);
+    } while (bytesRead == 0);
     if (bytesRead > 0) {
       pos += bytesRead;
       nextPos += bytesRead;
