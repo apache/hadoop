@@ -124,9 +124,10 @@ public class GetSubClustersResponsePBImpl extends GetSubClustersResponse {
 
   @Override
   public void setFederationSubClusters(List<FederationSubCluster> pFederationSubClusters) {
-    if (federationSubClusters == null) {
-      federationSubClusters = new ArrayList<>();
-    }
-    ProtoUtils.replaceContents(federationSubClusters, pFederationSubClusters);
+    // Assign only after the replacement succeeds, so a null input keeps the proto.
+    List<FederationSubCluster> target =
+        federationSubClusters == null ? new ArrayList<>() : federationSubClusters;
+    ProtoUtils.replaceContents(target, pFederationSubClusters);
+    federationSubClusters = target;
   }
 }

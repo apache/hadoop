@@ -83,11 +83,11 @@ public class NodesToAttributesMappingRequestPBImpl
 
   @Override
   public void setNodesToAttributes(List<NodeToAttributes> nodesToAttributes) {
-    if (nodeAttributesMapping == null) {
-      nodeAttributesMapping = new ArrayList<>();
-    }
     if(nodesToAttributes == null) {
       throw new IllegalArgumentException("nodesToAttributes cannot be null");
+    }
+    if (nodeAttributesMapping == null) {
+      nodeAttributesMapping = new ArrayList<>();
     }
     ProtoUtils.replaceContents(nodeAttributesMapping, nodesToAttributes);
   }

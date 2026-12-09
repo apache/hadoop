@@ -121,10 +121,10 @@ public class NodeToAttributesPBImpl extends NodeToAttributes {
 
   @Override
   public void setNodeAttributes(List<NodeAttribute> attributes) {
-    if (nodeAttributes == null) {
-      nodeAttributes = new ArrayList<>();
-    }
-    ProtoUtils.replaceContents(nodeAttributes, attributes);
+    // Assign only after the replacement succeeds, so a null input keeps the proto.
+    List<NodeAttribute> target = nodeAttributes == null ? new ArrayList<>() : nodeAttributes;
+    ProtoUtils.replaceContents(target, attributes);
+    nodeAttributes = target;
   }
 
   @Override

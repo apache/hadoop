@@ -19,6 +19,7 @@ package org.apache.hadoop.yarn.api;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -153,6 +154,7 @@ import org.apache.hadoop.yarn.api.records.NMToken;
 import org.apache.hadoop.yarn.api.records.NodeAttribute;
 import org.apache.hadoop.yarn.api.records.NodeAttributeInfo;
 import org.apache.hadoop.yarn.api.records.NodeAttributeKey;
+import org.apache.hadoop.yarn.api.records.NodeAttributeType;
 import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.api.records.NodeLabel;
 import org.apache.hadoop.yarn.api.records.NodeReport;
@@ -367,12 +369,22 @@ import org.apache.hadoop.yarn.proto.YarnServiceProtos.StopContainersResponseProt
 import org.apache.hadoop.yarn.proto.YarnServiceProtos.SubmitApplicationRequestProto;
 import org.apache.hadoop.yarn.proto.YarnServiceProtos.SubmitApplicationResponseProto;
 import org.apache.hadoop.yarn.security.client.YARNDelegationTokenIdentifier;
+import org.apache.hadoop.yarn.server.api.protocolrecords.AttributeMappingOperationType;
+import org.apache.hadoop.yarn.server.api.protocolrecords.BatchSaveFederationQueuePoliciesRequest;
+import org.apache.hadoop.yarn.server.api.protocolrecords.DeregisterSubClusterResponse;
+import org.apache.hadoop.yarn.server.api.protocolrecords.DeregisterSubClusters;
+import org.apache.hadoop.yarn.server.api.protocolrecords.FederationQueueWeight;
+import org.apache.hadoop.yarn.server.api.protocolrecords.FederationSubCluster;
+import org.apache.hadoop.yarn.server.api.protocolrecords.GetSubClustersResponse;
 import org.apache.hadoop.yarn.server.api.protocolrecords.NodeToAttributes;
 import org.apache.hadoop.yarn.server.api.protocolrecords.NodesToAttributesMappingRequest;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.AddToClusterNodeLabelsRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.AddToClusterNodeLabelsResponsePBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.BatchSaveFederationQueuePoliciesRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.CheckForDecommissioningNodesRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.CheckForDecommissioningNodesResponsePBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.DeregisterSubClusterResponsePBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.GetSubClustersResponsePBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.NodeToAttributesPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.NodesToAttributesMappingRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.RefreshAdminAclsRequestPBImpl;
@@ -1738,6 +1750,77 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
     assertEquals(Map.of(key, List.of()), restoredAttributes.getAttributesToNodes());
     restoredAttributes.setAttributeToNodes(restoredAttributes.getAttributesToNodes());
     assertEquals(1, restoredAttributes.getProto().getAttributesToNodesCount());
+  }
+
+  @Test
+  void testRejectedSetterKeepsRestoredEntries() {
+    NodeAttribute gpu = NodeAttribute.newInstance("gpu", NodeAttributeType.STRING, "true");
+    NodeToAttributesPBImpl node =
+        (NodeToAttributesPBImpl) NodeToAttributes.newInstance("host1", List.of(gpu));
+    NodeToAttributesPBImpl restoredNode = new NodeToAttributesPBImpl(node.getProto());
+    assertThrows(NullPointerException.class, () -> restoredNode.setNodeAttributes(null));
+    assertEquals(1, restoredNode.getProto().getNodeAttributesCount());
+
+    NodesToAttributesMappingRequestPBImpl request = (NodesToAttributesMappingRequestPBImpl)
+        NodesToAttributesMappingRequest.newInstance(
+            AttributeMappingOperationType.REPLACE, List.of(node), false);
+    NodesToAttributesMappingRequestPBImpl restoredRequest =
+        new NodesToAttributesMappingRequestPBImpl(request.getProto());
+    assertThrows(IllegalArgumentException.class, () -> restoredRequest.setNodesToAttributes(null));
+    assertEquals(1, restoredRequest.getProto().getNodeToAttributesCount());
+
+    GetSubClustersResponsePBImpl subClusters = new GetSubClustersResponsePBImpl(
+        ((GetSubClustersResponsePBImpl) GetSubClustersResponse.newInstance(
+            List.of(FederationSubCluster.newInstance("sc1", "RUNNING", "1")))).getProto());
+    assertThrows(NullPointerException.class, () -> subClusters.setFederationSubClusters(null));
+    assertEquals(1, subClusters.getProto().getSubClustersCount());
+
+    DeregisterSubClusterResponsePBImpl deregister = new DeregisterSubClusterResponsePBImpl(
+        ((DeregisterSubClusterResponsePBImpl) DeregisterSubClusterResponse.newInstance(List.of(
+            DeregisterSubClusters.newInstance("sc1", "SUCCESS", "1", "", "SC_LOST")))).getProto());
+    assertThrows(IllegalArgumentException.class, () -> deregister.setDeregisterSubClusters(null));
+    assertEquals(1, deregister.getProto().getDeregisterSubClustersCount());
+
+    ApplicationSubmissionContextPBImpl context = new ApplicationSubmissionContextPBImpl();
+    context.setApplicationTags(Set.of("a"));
+    ApplicationSubmissionContextPBImpl restoredContext =
+        new ApplicationSubmissionContextPBImpl(context.getProto());
+    Set<String> withNull = new HashSet<>(Arrays.asList("b", null));
+    assertThrows(NullPointerException.class, () -> restoredContext.setApplicationTags(withNull));
+    assertEquals(List.of("a"), restoredContext.getProto().getApplicationTagsList());
+  }
+
+  @Test
+  void testRepeatedGetProtoKeepsListEntries() {
+    NodeAttribute gpu = NodeAttribute.newInstance("gpu", NodeAttributeType.STRING, "true");
+    NodeToAttributesPBImpl node =
+        (NodeToAttributesPBImpl) NodeToAttributes.newInstance("host1", List.of(gpu));
+    node.getProto();
+    assertEquals(1, node.getProto().getNodeAttributesCount());
+
+    NodesToAttributesMappingRequestPBImpl request = (NodesToAttributesMappingRequestPBImpl)
+        NodesToAttributesMappingRequest.newInstance(
+            AttributeMappingOperationType.REPLACE, List.of(node), false);
+    request.getProto();
+    assertEquals(1, request.getProto().getNodeToAttributesCount());
+
+    GetSubClustersResponsePBImpl subClusters = (GetSubClustersResponsePBImpl)
+        GetSubClustersResponse.newInstance(
+            List.of(FederationSubCluster.newInstance("sc1", "RUNNING", "1")));
+    subClusters.getProto();
+    assertEquals(1, subClusters.getProto().getSubClustersCount());
+
+    DeregisterSubClusterResponsePBImpl deregister = (DeregisterSubClusterResponsePBImpl)
+        DeregisterSubClusterResponse.newInstance(List.of(
+            DeregisterSubClusters.newInstance("sc1", "SUCCESS", "1", "", "SC_LOST")));
+    deregister.getProto();
+    assertEquals(1, deregister.getProto().getDeregisterSubClustersCount());
+
+    BatchSaveFederationQueuePoliciesRequestPBImpl batch =
+        (BatchSaveFederationQueuePoliciesRequestPBImpl) BatchSaveFederationQueuePoliciesRequest
+            .newInstance(List.of(FederationQueueWeight.newInstance("1", "1", "1")));
+    batch.getProto();
+    assertEquals(1, batch.getProto().getFederationQueueWeightsCount());
   }
 
   @Test
