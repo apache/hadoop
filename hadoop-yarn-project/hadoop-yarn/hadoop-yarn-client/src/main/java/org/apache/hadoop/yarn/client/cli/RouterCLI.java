@@ -791,6 +791,7 @@ public class RouterCLI extends Configured implements Tool {
             adminProtocol.batchSaveFederationQueuePolicies(request);
         System.out.println("page <" + (i + 1) + "> : " + response.getMessage());
       }
+      return EXIT_SUCCESS;
     } catch (Exception e) {
       LOG.error("BatchSaveFederationQueuePolicies error", e);
     }

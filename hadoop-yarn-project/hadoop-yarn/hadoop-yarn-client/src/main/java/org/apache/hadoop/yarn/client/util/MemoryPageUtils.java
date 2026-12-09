@@ -53,6 +53,7 @@ public class MemoryPageUtils<T> {
   }
 
   public int getPages() {
-    return (dataList.size() / pageSize + 1);
+    return dataList.size() / pageSize
+        + (dataList.size() % pageSize == 0 ? 0 : 1);
   }
 }
