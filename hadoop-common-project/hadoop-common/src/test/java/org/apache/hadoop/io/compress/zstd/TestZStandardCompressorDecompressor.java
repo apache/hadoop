@@ -15,6 +15,9 @@
  */
 package org.apache.hadoop.io.compress.zstd;
 
+import com.github.luben.zstd.EndDirective;
+import com.github.luben.zstd.Zstd;
+import com.github.luben.zstd.ZstdCompressCtx;
 import com.github.luben.zstd.ZstdException;
 import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.conf.Configuration;
@@ -42,6 +45,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Random;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.IO_FILE_BUFFER_SIZE_DEFAULT;
@@ -49,9 +53,9 @@ import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.IO_FILE_BUFFER_
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class TestZStandardCompressorDecompressor {
   private final static char[] HEX_ARRAY = "0123456789ABCDEF".toCharArray();
@@ -560,22 +564,10 @@ public class TestZStandardCompressorDecompressor {
   }
 
   /**
-   * Verify that {@code setInput()} does not throw {@code BufferOverflowException}
-   * after a previous {@code decompress()} call threw an exception.
-   *
-   * <p>When {@code decompress()} processes compressed data, it sets
-   * {@code compressedDirectBuf.limit(bytesInCompressedBuffer)} — a value that
-   * may be smaller than {@code directBufferSize}. If {@code decompressDirectByteBufferStream}
-   * throws (e.g. on corrupted input), the limit is never restored. A subsequent
-   * {@code reset()} also does not restore {@code compressedDirectBuf.limit}.
-   * So the next {@code setInput()} call will hit {@code BufferOverflowException}
-   * because {@code setInputFromSavedData()} tries to {@code put()} more bytes
-   * than the current limit allows.</p>
-   *
-   * <p>This scenario occurs in practice when reading multiple zstd-compressed
-   * files from a directory: a corrupted file causes an exception mid-decompress,
-   * the decompressor is returned to the pool and reset, but the limit stays
-   * small. The next file's {@code setInput()} then fails.</p>
+   * After {@code decompress()} fails on corrupt input, the decompressor
+   * rejects further calls until {@code reset()}. After {@code reset()} it
+   * takes larger input and decompresses it correctly, as when the codec pool
+   * hands it to the next file.
    */
   @Test
   public void testSetInputAfterDecompressThrowsOnCorruptedData() throws Exception {
@@ -596,26 +588,158 @@ public class TestZStandardCompressorDecompressor {
     ZStandardDecompressor decompressor = new ZStandardDecompressor(bufSize);
     byte[] out = new byte[bufSize];
 
-    // Feed corrupted data — decompress() sets limit to corrupted.length, then throws.
     decompressor.setInput(corrupted, 0, corrupted.length);
-    try {
-      decompressor.decompress(out, 0, out.length);
-      fail("decompress should throw exception on corrupted data");
-    } catch (ZstdException e) {
-      // Expected: corrupted data causes an exception.
-    }
+    assertThrows(IOException.class,
+        () -> decompressor.decompress(out, 0, out.length));
+    // Without reset(), fail again instead of returning stale output.
+    IOException e = assertThrows(IOException.class,
+        () -> decompressor.decompress(out, 0, out.length));
+    assertTrue(e.getMessage().contains("reset()"), e.getMessage());
 
-    // Reset the decompressor (as the codec pool would).
+    // Reset the decompressor (as the codec pool would) and reuse it.
     decompressor.reset();
-
-    // Feed valid data — this must NOT throw BufferOverflowException.
     decompressor.setInput(compressed, 0, compressed.length);
-    int n = decompressor.decompress(out, 0, out.length);
-    assertTrue(n >= 0, "decompress should return >= 0 after reset");
-
-    while (!decompressor.finished()) {
-      decompressor.decompress(out, 0, out.length);
+    ByteArrayOutputStream result = new ByteArrayOutputStream();
+    for (int i = 0; i < 100 && !decompressor.finished(); i++) {
+      result.write(out, 0, decompressor.decompress(out, 0, out.length));
     }
+    assertTrue(decompressor.finished(), "decompressor did not finish");
+    assertArrayEquals(rawData, result.toByteArray());
+  }
+
+  /**
+   * A block flushed without ending the frame decodes to more than the output
+   * buffer holds, so zstd keeps the rest after consuming all input. The
+   * decompressor returns it all before it asks for more input; here the
+   * stream ends after the flushed block, so asking early fails, and on a pipe
+   * or socket it would block.
+   */
+  @Test
+  public void testDecompressDrainsPendingOutputBeforeNeedingInput()
+      throws Exception {
+    int bufSize = IO_FILE_BUFFER_SIZE_DEFAULT;
+    byte[] rawData = new byte[16 * bufSize];
+    Arrays.fill(rawData, (byte) 'a');
+
+    byte[] flushed;
+    try (ZstdCompressCtx ctx = new ZstdCompressCtx()) {
+      flushed = compressStream(ctx, rawData, EndDirective.FLUSH);
+    }
+
+    byte[] result = new byte[rawData.length];
+    try (DecompressorStream in = new DecompressorStream(
+        new ByteArrayInputStream(flushed), new ZStandardDecompressor(bufSize),
+        bufSize)) {
+      IOUtils.readFully(in, result, 0, result.length);
+    }
+    assertArrayEquals(rawData, result);
+  }
+
+  /**
+   * Same flushed block, for a caller that checks {@code needsInput()} before
+   * each {@code decompress()}: it gets every decoded byte before it is asked
+   * for the frame trailer.
+   */
+  @Test
+  public void testNeedsInputFalseWhileOutputPending() throws Exception {
+    int bufSize = IO_FILE_BUFFER_SIZE_DEFAULT;
+    byte[] rawData = new byte[16 * bufSize];
+    Arrays.fill(rawData, (byte) 'a');
+
+    byte[] flushed;
+    byte[] trailer;
+    try (ZstdCompressCtx ctx = new ZstdCompressCtx()) {
+      flushed = compressStream(ctx, rawData, EndDirective.FLUSH);
+      trailer = compressStream(ctx, new byte[0], EndDirective.END);
+    }
+
+    ZStandardDecompressor decompressor = new ZStandardDecompressor(bufSize);
+    decompressor.setInput(flushed, 0, flushed.length);
+    ByteArrayOutputStream result = new ByteArrayOutputStream();
+    byte[] out = new byte[bufSize];
+    for (int i = 0; i < 100 && !decompressor.needsInput(); i++) {
+      result.write(out, 0, decompressor.decompress(out, 0, out.length));
+    }
+    assertArrayEquals(rawData, result.toByteArray());
+    assertTrue(decompressor.needsInput(), "decompressor did not ask for input");
+
+    decompressor.setInput(trailer, 0, trailer.length);
+    for (int i = 0; i < 100 && !decompressor.finished(); i++) {
+      assertEquals(0, decompressor.decompress(out, 0, out.length));
+    }
+    assertTrue(decompressor.finished(), "decompressor did not finish");
+  }
+
+  /**
+   * The direct decompressor reports corrupt input as an IOException and
+   * rejects further calls until {@code reset()}, then decompresses valid input.
+   */
+  @Test
+  public void testDirectDecompressThrowsOnCorruptedData() throws Exception {
+    byte[] rawData = generate(400);
+    byte[] compressed = Zstd.compress(rawData);
+    ZStandardDecompressor.ZStandardDirectDecompressor decompressor =
+        new ZStandardDecompressor.ZStandardDirectDecompressor(4096);
+    ByteBuffer src = ByteBuffer.allocateDirect(compressed.length);
+    ByteBuffer dst = ByteBuffer.allocateDirect(4096);
+
+    // Corrupt the compressed data by dropping the first 10 bytes.
+    src.put(compressed, 10, compressed.length - 10).flip();
+    IOException e = assertThrows(IOException.class,
+        () -> decompressor.decompress(src, dst));
+    assertInstanceOf(ZstdException.class, e.getCause());
+    // Without reset(), fail again instead of using the broken zstd context.
+    e = assertThrows(IOException.class, () -> decompressor.decompress(src, dst));
+    assertTrue(e.getMessage().contains("reset()"), e.getMessage());
+
+    decompressor.reset();
+    src.clear();
+    src.put(compressed).flip();
+    dst.clear();
+    for (int i = 0; i < 100 && !decompressor.finished(); i++) {
+      decompressor.decompress(src, dst);
+    }
+    assertTrue(decompressor.finished(), "decompressor did not finish");
+    dst.flip();
+    byte[] result = new byte[dst.remaining()];
+    dst.get(result);
+    assertArrayEquals(rawData, result);
+  }
+
+  private static byte[] compressStream(ZstdCompressCtx ctx, byte[] data,
+      EndDirective directive) {
+    ByteBuffer src = ByteBuffer.allocateDirect(data.length);
+    src.put(data).flip();
+    ByteBuffer dst = ByteBuffer.allocateDirect(
+        (int) Zstd.compressBound(data.length));
+    assertTrue(ctx.compressDirectByteBufferStream(dst, src, directive));
+    dst.flip();
+    byte[] out = new byte[dst.remaining()];
+    dst.get(out);
+    return out;
+  }
+
+  /**
+   * {@code finish()} with user input larger than the direct buffer, as
+   * BlockCompressorStream does: setInput(), finish(), then compress() until
+   * finished(), without needsInput() in between.
+   */
+  @Test
+  public void testFinishWithInputLargerThanBuffer() throws Exception {
+    ZStandardCompressor compressor = new ZStandardCompressor();
+    byte[] rawData = generate(2 * IO_FILE_BUFFER_SIZE_DEFAULT);
+    compressor.setInput(rawData, 0, rawData.length);
+    compressor.finish();
+
+    ByteArrayOutputStream result = new ByteArrayOutputStream();
+    byte[] out = new byte[IO_FILE_BUFFER_SIZE_DEFAULT];
+    for (int i = 0; i < 100 && !compressor.finished(); i++) {
+      result.write(out, 0, compressor.compress(out, 0, out.length));
+    }
+    assertTrue(compressor.finished(), "compressor did not finish");
+    assertEquals(rawData.length, compressor.getBytesRead());
+    assertArrayEquals(rawData,
+        Zstd.decompress(result.toByteArray(), rawData.length));
   }
 
   // workers > 0 should produce data that round-trips correctly through the
