@@ -16,7 +16,8 @@
    limitations under the License.
 -->
 <!--
-  Resolve dependencies and plugins from Maven Central via Google's mirror of it.
+  Resolve dependencies and plugins from Maven Central via Google's mirror of it, and block
+  all other repositories.
 -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -28,6 +29,14 @@
       <mirrorOf>central</mirrorOf>
       <name>GCS Maven Central mirror</name>
       <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+    </mirror>
+    <mirror>
+      <!-- Block access to dependencies' broken repos. -->
+      <id>block-non-central</id>
+      <mirrorOf>external:*,!central</mirrorOf>
+      <name>Block access to repositories other than Maven Central</name>
+      <url>http://0.0.0.0/</url>
+      <blocked>true</blocked>
     </mirror>
   </mirrors>
 </settings>
