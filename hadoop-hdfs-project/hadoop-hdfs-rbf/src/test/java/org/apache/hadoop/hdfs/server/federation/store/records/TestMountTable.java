@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.hadoop.fs.StorageType;
+import org.apache.hadoop.hdfs.federation.protocol.proto.HdfsServerFederationProtos.MountTableRecordProto;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
 import org.apache.hadoop.hdfs.server.federation.resolver.RemoteLocation;
 import org.apache.hadoop.hdfs.server.federation.resolver.order.DestinationOrder;
@@ -155,8 +156,13 @@ public class TestMountTable {
         serializer.serialize(record), MountTable.class);
     MountTablePBImpl fromText = (MountTablePBImpl) serializer.deserialize(
         storedText, MountTable.class);
+    MountTablePBImpl fromProtoBytes = (MountTablePBImpl) serializer.deserialize(
+        protoBytes, MountTable.class);
     assertEquals(record.getProto(), fromBytes.getProto());
     assertEquals(record.getProto(), fromText.getProto());
+    assertEquals(record.getProto(), fromProtoBytes.getProto());
+    byte[] rootOnly = MountTableRecordProto.newBuilder().setSrcPath("/").build().toByteArray();
+    assertEquals("/", serializer.deserialize(rootOnly, MountTable.class).getSourcePath());
   }
 
   @Test

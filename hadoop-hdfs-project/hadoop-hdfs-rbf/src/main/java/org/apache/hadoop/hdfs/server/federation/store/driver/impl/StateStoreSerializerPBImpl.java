@@ -85,10 +85,30 @@ public final class StateStoreSerializerPBImpl extends StateStoreSerializer {
     return null;
   }
 
+  /**
+   * Accepts the padded Base64 text from {@link #serialize(BaseRecord)} and
+   * raw protobuf bytes.
+   */
   @Override
   public <T extends BaseRecord> T deserialize(
       byte[] byteArray, Class<T> clazz) throws IOException {
-    return deserialize(new String(byteArray, StandardCharsets.UTF_8), clazz);
+    if (isBase64Text(byteArray)) {
+      return deserialize(new String(byteArray, StandardCharsets.UTF_8), clazz);
+    }
+    return deserialize(Base64.encodeBase64String(byteArray), clazz);
+  }
+
+  private static boolean isBase64Text(byte[] bytes) {
+    if (bytes.length % 4 != 0) {
+      return false;
+    }
+    for (byte b : bytes) {
+      if (!(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
+          || b == '+' || b == '/' || b == '=')) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @Override
