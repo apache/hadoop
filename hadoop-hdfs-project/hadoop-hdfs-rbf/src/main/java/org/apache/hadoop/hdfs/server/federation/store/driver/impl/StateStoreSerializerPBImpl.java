@@ -18,6 +18,7 @@
 package org.apache.hadoop.hdfs.server.federation.store.driver.impl;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 import org.apache.commons.codec.binary.Base64;
 import org.apache.hadoop.conf.Configuration;
@@ -72,21 +73,22 @@ public final class StateStoreSerializerPBImpl extends StateStoreSerializer {
 
   @Override
   public byte[] serialize(BaseRecord record) {
+    String data = serializeString(record);
+    return data == null ? null : data.getBytes(StandardCharsets.UTF_8);
+  }
+
+  @Override
+  public String serializeString(BaseRecord record) {
     if (record instanceof PBRecord) {
-      return ((PBRecord) record).getProto().toByteArray();
+      return Base64.encodeBase64String(((PBRecord) record).getProto().toByteArray());
     }
     return null;
   }
 
   @Override
-  public String serializeString(BaseRecord record) {
-    return Base64.encodeBase64String(serialize(record));
-  }
-
-  @Override
   public <T extends BaseRecord> T deserialize(
       byte[] byteArray, Class<T> clazz) throws IOException {
-    return deserialize(Base64.encodeBase64String(byteArray), clazz);
+    return deserialize(new String(byteArray, StandardCharsets.UTF_8), clazz);
   }
 
   @Override

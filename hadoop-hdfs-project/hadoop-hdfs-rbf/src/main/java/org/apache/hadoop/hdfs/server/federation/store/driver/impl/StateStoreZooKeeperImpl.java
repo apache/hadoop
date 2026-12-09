@@ -23,7 +23,6 @@ import static org.apache.hadoop.util.curator.ZKCuratorManager.getNodePath;
 import static org.apache.hadoop.util.Time.monotonicNow;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -260,7 +259,7 @@ public class StateStoreZooKeeperImpl extends StateStoreSerializableImpl {
             () -> {
               String primaryKey = getPrimaryKey(record);
               String recordZNode = getNodePath(znode, primaryKey);
-              byte[] data = serializeString(record).getBytes(StandardCharsets.UTF_8);
+              byte[] data = serialize(record);
               if (!writeNode(recordZNode, data, update, error)) {
                 failedRecordsKeys.add(getOriginalPrimaryKey(primaryKey));
                 status.set(false);

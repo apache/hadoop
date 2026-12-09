@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -148,7 +149,7 @@ public class TestMountTable {
     byte[] protoBytes = record.getProto().toByteArray();
     String storedText = Base64.getEncoder().encodeToString(protoBytes);
 
-    assertArrayEquals(protoBytes, serializer.serialize(record));
+    assertArrayEquals(storedText.getBytes(StandardCharsets.UTF_8), serializer.serialize(record));
     assertEquals(storedText, serializer.serializeString(record));
     MountTablePBImpl fromBytes = (MountTablePBImpl) serializer.deserialize(
         serializer.serialize(record), MountTable.class);
