@@ -20,12 +20,20 @@ package org.apache.hadoop.fs;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 
 import org.apache.hadoop.conf.Configuration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 import static org.apache.hadoop.test.LambdaTestUtils.intercept;
+import static org.apache.hadoop.test.PlatformAssumptions.assumeWindows;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -98,6 +106,50 @@ public class TestFileContextCopyDependencies {
     verify(otherFs).mkdir(eq(dst), any(), eq(true));
   }
 
+  @ParameterizedTest
+  @CsvSource({
+      "abfs://raw@account.example, abfs://curated@account.example",
+      "viewfs://cluster_a, viewfs://cluster_b",
+      "viewfs://cluster, viewfs://CLUSTER",
+      "hdfs://nn:8020, hdfs://nn:9000"
+  })
+  public void testCopyToSamePathOnDifferentFileSystems(
+      String sourceUri, String destinationUri) throws Exception {
+    Path src = new Path(sourceUri + "/data");
+    Path dst = new Path(destinationUri + "/data");
+    AbstractFileSystem defaultFs = mockFileSystem("hdfs://default:8020");
+    AbstractFileSystem sourceFs = mockFileSystem(sourceUri, src);
+    AbstractFileSystem destinationFs = mockFileSystem(destinationUri);
+    try (MockedStatic<AbstractFileSystem> factory =
+        mockStatic(AbstractFileSystem.class)) {
+      factory.when(() -> AbstractFileSystem.get(any(URI.class),
+          any(Configuration.class))).thenAnswer(invocation -> {
+            URI requested = invocation.getArgument(0);
+            // URI.equals ignores host case, but ViewFS table names keep it.
+            if (src.toString().equals(requested.toString())) {
+              return sourceFs;
+            }
+            assertEquals(dst.toString(), requested.toString());
+            return destinationFs;
+          });
+      assertTrue(newFileContext(defaultFs).util().copy(src, dst));
+    }
+    verify(destinationFs).mkdir(eq(dst), any(), eq(true));
+    verify(sourceFs, never()).mkdir(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyToSamePathRoutedToDefaultFileSystem() throws Exception {
+    Path src = new Path("viewfs://cluster_a/data");
+    Path dst = new Path("viewfs://cluster_b/data");
+    AbstractFileSystem afs = mockFileSystem("viewfs://cluster_a", src);
+    // Both paths pass the default file system's checkPath.
+    intercept(IOException.class, "to itself",
+        () -> newFileContext(afs).util().copy(src, dst, true, true));
+    verify(afs, never()).mkdir(any(), any(), anyBoolean());
+    verify(afs, never()).delete(any(), anyBoolean());
+  }
+
   @Test
   public void testCopyToSubdirectoryWithoutAuthority() throws Exception {
     Path src = new Path("file:///a");
@@ -110,9 +162,21 @@ public class TestFileContextCopyDependencies {
   @Test
   public void testCopyFilesystemRootToSubdirectory() throws Exception {
     Path root = new Path("file:/");
-    AbstractFileSystem afs = mockFileSystem("file:///", root);
+    Path dst = new Path("file:/a");
+    AbstractFileSystem afs = mockFileSystem("file:///", root, dst);
     intercept(IOException.class, "to its subdirectory",
-        () -> newFileContext(afs).util().copy(root, new Path("file:/a")));
+        () -> newFileContext(afs).util().copy(root, dst));
+    verify(afs, never()).mkdir(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyWindowsDriveRootToSubdirectory() throws Exception {
+    assumeWindows();
+    Path root = new Path(URI.create("file:/C:/"));
+    Path dst = new Path("file:/C:/a");
+    AbstractFileSystem afs = mockFileSystem("file:///", root, dst);
+    intercept(IOException.class, "to its subdirectory",
+        () -> newFileContext(afs).util().copy(root, dst));
     verify(afs, never()).mkdir(any(), any(), anyBoolean());
   }
 
@@ -151,6 +215,34 @@ public class TestFileContextCopyDependencies {
     doReturn(new FileStatus(1, false, 1, 0, 0, src)).when(afs).getFileStatus(src);
     intercept(IOException.class, "to itself",
         () -> newFileContext(afs).util().copy(src, dst, false, true));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testCopyFileToItselfWithDeleteSourceAndOverwrite(
+      boolean trailingSeparator, @TempDir java.nio.file.Path tmp)
+      throws Exception {
+    FileContext fc = FileContext.getLocalFSFileContext();
+    Path file = fc.makeQualified(new Path(tmp.toString(), "file"));
+    Path dst = trailingSeparator
+        ? new Path(URI.create(file.toUri() + Path.SEPARATOR)) : file;
+    byte[] data = "some data".getBytes(StandardCharsets.UTF_8);
+    FileContextTestHelper.writeFile(fc, file, data);
+    intercept(IOException.class, "to itself",
+        () -> fc.util().copy(file, dst, true, true));
+    assertEquals(data.length, fc.getFileStatus(file).getLen());
+    assertArrayEquals(data,
+        FileContextTestHelper.readFile(fc, file, data.length));
+  }
+
+  @Test
+  public void testCopyDirectoryToItselfWithDeleteSourceAndOverwrite()
+      throws Exception {
+    AbstractFileSystem afs = mockFileSystem("hdfs://nn:8020", SRC);
+    intercept(IOException.class, "to itself",
+        () -> newFileContext(afs).util().copy(SRC, SRC, true, true));
+    verify(afs, never()).mkdir(any(), any(), anyBoolean());
+    verify(afs, never()).delete(any(), anyBoolean());
   }
 
   @Test
