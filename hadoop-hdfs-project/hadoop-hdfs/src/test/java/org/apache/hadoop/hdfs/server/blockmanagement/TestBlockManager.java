@@ -815,6 +815,100 @@ public class TestBlockManager {
             + " the correct redundant Internal Blocks.");
   }
 
+  private BlockInfoStriped addUnsafeOverReplicatedEcGroup() {
+    addNodes(nodes);
+    DatanodeStorageInfo[] ds = new DatanodeStorageInfo[6];
+    for (int i = 0; i < ds.length; i++) {
+      ds[i] = nodes.get(i).getStorageInfos()[0];
+      ds[i].setBlockContentsStale(false);
+    }
+    DatanodeStorageInfo spare = DFSTestUtil.createDatanodeStorageInfo(
+        "rack-c-spare", "7.7.7.7", "/rackC", "rack-c-spare");
+    bm.getDatanodeManager().getNetworkTopology().add(spare.getDatanodeDescriptor());
+    Configuration conf = new HdfsConfiguration();
+    conf.setClass(DFSConfigKeys.DFS_BLOCK_PLACEMENT_EC_CLASSNAME_KEY,
+        BlockPlacementPolicyErasureCoding.class, BlockPlacementPolicy.class);
+    bm.refreshBlockPlacementPolicy(conf);
+
+    ErasureCodingPolicy policy = SystemErasureCodingPolicies.getByID(
+        SystemErasureCodingPolicies.RS_3_2_POLICY_ID);
+    long blockId = Long.MIN_VALUE + 32;
+    BlockInfoStriped block = new BlockInfoStriped(new Block(blockId,
+        (long) policy.getCellSize() * policy.getNumDataUnits(), 0), policy);
+    int[] indices = {0, 1, 2, 3, 4, 3};
+    for (int i = 0; i < ds.length; i++) {
+      ds[i].addBlock(block, new Block(blockId + indices[i], 0, 0));
+    }
+    long inodeId = ++mockINodeId;
+    INodeFile file = TestINodeFile.createINodeFile(inodeId);
+    bm.blocksMap.addBlockCollection(block, file);
+    block.setBlockCollectionId(inodeId);
+    doReturn(file).when(fsn).getBlockCollection(inodeId);
+    assertTrue(bm.isEcRackFaultToleranceEnabled(block));
+    return block;
+  }
+
+  @Test
+  public void testReclaimNonProtectiveDuplicateWhenEcGroupUnsafe() throws Exception {
+    BlockInfoStriped block = addUnsafeOverReplicatedEcGroup();
+    assertEquals(1, bm.countNodes(block).redundantInternalBlocks());
+    assertEquals(0, bm.countNodes(block).excessReplicas());
+    bm.setInitializedReplQueues(true);
+    try {
+      bm.processExtraRedundancyBlocksOnInService(nodes.get(5));
+    } finally {
+      bm.setInitializedReplQueues(false);
+    }
+    assertEquals(1, bm.countNodes(block).excessReplicas(),
+        "Rejoining nodes must release useless duplicates even during placement repair");
+  }
+
+  @Test
+  public void testMisReplicationScanReclaimsDuplicateOnUnsafeEcGroup() throws Exception {
+    BlockInfoStriped block = addUnsafeOverReplicatedEcGroup();
+    assertTrue(bm.isNeededReconstruction(block, bm.countNodes(block)));
+    assertEquals(1, bm.countNodes(block).redundantInternalBlocks());
+    bm.setInitializedReplQueues(true);
+    try {
+      bm.processMisReplicatedBlock(block);
+    } finally {
+      bm.setInitializedReplQueues(false);
+    }
+    assertEquals(1, bm.countNodes(block).excessReplicas(),
+        "Queueing reconstruction must not prevent excess-copy reclamation");
+  }
+
+  @Test
+  public void testMaintenanceOverlapDoesNotHideMissingIndex() {
+    ErasureCodingPolicy policy = StripedFileTestUtil.getDefaultECPolicy();
+    BlockInfoStriped block = new BlockInfoStriped(new Block(Long.MIN_VALUE,
+        (long) policy.getCellSize() * policy.getNumDataUnits(), 0), policy);
+    int[] indices = {0, 1, 2, 3, 4, 5, 0, 7, 8, 6};
+    for (int i = 0; i < indices.length; i++) {
+      DatanodeStorageInfo storage = DFSTestUtil.createDatanodeStorageInfo(
+          "maintenance-" + i, "10.0.1." + (i + 1), "/rack" + (i % 3), "h" + i);
+      storage.getDatanodeDescriptor().setAlive(true);
+      storage.addBlock(block, new Block(block.getBlockId() + indices[i], 0, 0));
+      if (i >= 6 && i <= 8) {
+        storage.getDatanodeDescriptor().setInMaintenance();
+      } else if (i == 9) {
+        storage.getDatanodeDescriptor().startDecommission();
+      }
+    }
+    NumberReplicas counts = bm.countNodes(block);
+    assertEquals(6, counts.liveReplicas());
+    assertEquals(3, counts.maintenanceReplicas());
+    assertEquals(2, counts.maintenanceOnlyReplicas());
+    assertEquals(1, counts.decommissioning());
+    assertEquals(7, bm.getExpectedLiveRedundancyNum(block, counts));
+    assertFalse(counts.liveReplicas() >= bm.getExpectedLiveRedundancyNum(block, counts));
+    assertFalse(bm.getPlacementStorages(block).stream()
+        .anyMatch(storage -> block.getStorageBlockIndex(storage) == 6),
+        "Index 6 is available only from a departing node and must still be repaired");
+    assertEquals(8, bm.getPlacementStorages(block).stream()
+        .map(block::getStorageBlockIndex).distinct().count());
+  }
+
   @Test
   public void testChooseSrcDNWithDupECInDecommissioningNode() throws Exception {
     long blockId = -9223372036854775776L; // real ec block id

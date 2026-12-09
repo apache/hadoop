@@ -4471,8 +4471,14 @@
   <name>dfs.block.placement.ec.classname</name>
   <value>org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyRackFaultTolerant</value>
   <description>
-    Placement policy class for striped files.
-    Defaults to BlockPlacementPolicyRackFaultTolerant.class
+    Block placement policy for striped files. Select
+    org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyErasureCoding
+    to enable index-aware rack-loss detection and repair on clusters meeting the
+    EC policy's minimum rack count: (data units + parity units) / parity units,
+    rounded up. On smaller topologies it retains location-only checks and does
+    not require extra copies to provide rack tolerance. Enabling the policy may
+    trigger placement repair of existing groups and consume bandwidth and space.
+    Custom policies remain supported.
   </description>
 </property>
 

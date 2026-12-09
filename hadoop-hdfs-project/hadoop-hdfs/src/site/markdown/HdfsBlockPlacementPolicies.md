@@ -185,3 +185,37 @@ amongst maximum number of racks possible and at the same time will try to choose
 ```
 
 For more details check [HDFS-15288](https://issues.apache.org/jira/browse/HDFS-15288)
+
+## BlockPlacementPolicyErasureCoding
+
+Erasure-coded block groups can be governed by a different policy that replicated blocks.
+
+`BlockPlacementPolicyErasureCoding` is an opt-in policy for erasure-coded block
+groups, which use `BlockPlacementPolicyRackFaultTolerant` by default. To enable it:
+
+```xml
+<property>
+  <name>dfs.block.placement.ec.classname</name>
+  <value>org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyErasureCoding</value>
+</property>
+```
+
+On eligible topologies, placement is checked using each location's internal-block index: a rack must
+not hold more distinct internal blocks whose copies are confined to that rack
+than the erasure coding policy's parity count. Merely spreading a group across
+enough racks does not establish this protection. The NameNode copies suitable
+indices onto other racks and reclaims originals only when deletion does not
+weaken the observed placement. Both deletion hints and successive deletions
+are checked against the copies that will remain.
+
+Index-aware repair applies only when the cluster has at least
+`ceil((data units + parity units) / parity units)` nonempty racks, using the
+configured EC schema even for shortened groups.
+This policy does not add rack tolerance to undersized clusters by requiring permanent extra copies.
+Existing rack-spreading checks still apply.
+
+When switching to `BlockPlacementPolicyErasureCoding`, be aware that previously accepted
+EC layouts can require additional copies after enabling the policy.
+Allow capacity and bandwidth for that repair. The `fsck` unsatisfactory-placement
+count includes groups with excessive rack-loss exposure, even when all internal
+blocks are available.

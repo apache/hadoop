@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.apache.hadoop.hdfs.DFSTestUtil;
+import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
@@ -41,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
@@ -108,8 +110,18 @@ public class TestErasureCodingWorkTargets {
 
   private BlockManager newBlockManager(ErasureCodingWork work)
       throws IOException {
+    return newBlockManager(work, false);
+  }
+
+  private BlockManager newBlockManager(ErasureCodingWork work, boolean enhanced)
+      throws IOException {
+    HdfsConfiguration conf = new HdfsConfiguration();
+    if (enhanced) {
+      conf.setClass(DFSConfigKeys.DFS_BLOCK_PLACEMENT_EC_CLASSNAME_KEY,
+          BlockPlacementPolicyErasureCoding.class, BlockPlacementPolicy.class);
+    }
     BlockManager manager = new BlockManager(mock(FSNamesystem.class), false,
-        new HdfsConfiguration());
+        conf);
     NetworkTopology topology = manager.getDatanodeManager().getNetworkTopology();
     for (DatanodeDescriptor source : work.getSrcNodes()) {
       topology.add(source);
@@ -205,6 +217,55 @@ public class TestErasureCodingWorkTargets {
       for (DatanodeStorageInfo target : chosen) {
         assertEquals(0, target.getDatanodeDescriptor().getBlocksScheduled());
       }
+    }
+  }
+
+  @Test
+  public void testIndexAwareRepairAwaitsOnlyUsefulTargets() throws IOException {
+    ErasureCodingWork work = newWork(false);
+    DatanodeDescriptor[] sources = work.getSrcNodes();
+    for (int i = 0; i < sources.length; i++) {
+      sources[i].setNetworkLocation(i < 4 ? "/rack1"
+          : i < 7 ? "/rack2" : "/rack3");
+    }
+    DatanodeStorageInfo[] targets = work.getTargets().clone();
+    for (DatanodeStorageInfo target : targets) {
+      target.getDatanodeDescriptor().setNetworkLocation("/rack3");
+    }
+    BlockManager manager = newBlockManager(work, true);
+    assertFalse(manager.isPlacementPolicySatisfied(work.getBlock()));
+    assertTrue(manager.validateReconstructionWork(work));
+    assertArrayEquals(new DatanodeStorageInfo[]{targets[0]}, work.getTargets());
+    assertEquals(Arrays.asList(targets[0]),
+        manager.pendingReconstruction.getTargets(work.getBlock()));
+    assertEquals(1, targets[0].getDatanodeDescriptor().getBlocksScheduled());
+    assertEquals(0, targets[1].getDatanodeDescriptor().getBlocksScheduled());
+    assertEquals(0, targets[2].getDatanodeDescriptor().getBlocksScheduled());
+  }
+
+  @Test
+  public void testUnverifiablePlacementSkipsRepairAndPendingAccounting()
+      throws IOException {
+    ErasureCodingWork work = newWork(false);
+    DatanodeDescriptor[] sources = work.getSrcNodes();
+    for (int i = 0; i < sources.length; i++) {
+      sources[i].setNetworkLocation(i < 4 ? "/rack1"
+          : i < 7 ? "/rack2" : "/rack3");
+    }
+    BlockManager manager = spy(newBlockManager(work, true));
+    DatanodeStorageInfo[] targets = work.getTargets().clone();
+    BlockPlacementStatus status = manager.getBlockPlacementStatus(work.getBlock(), targets);
+    assertFalse(status.isPlacementPolicySatisfied());
+    assertEquals(0, status.getAdditionalReplicasRequired());
+    doReturn(status).when(manager).getBlockPlacementStatus(work.getBlock());
+    assertFalse(manager.validateReconstructionWork(work));
+    assertNull(work.getTargets());
+    assertEquals(0, manager.pendingReconstruction.getNumReplicas(work.getBlock()));
+    for (DatanodeStorageInfo target : targets) {
+      assertEquals(0, target.getDatanodeDescriptor().getBlocksScheduled());
+    }
+    for (DatanodeDescriptor source : sources) {
+      assertNull(source.getECReplicatedCommand(10));
     }
   }
 }
