@@ -26,6 +26,7 @@ import org.apache.hadoop.security.SecurityUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import org.apache.curator.test.InstanceSpec;
 import org.apache.curator.test.TestingServer;
@@ -50,9 +51,10 @@ public class TestSecureZKCuratorManager {
   private TestingServer server;
   private ZKCuratorManager curator;
   private Configuration hadoopConf;
-  static final int SECURE_CLIENT_PORT = 2281;
+  private String secureConnectString;
   static final int JUTE_MAXBUFFER = 400000000;
-  static final File ZK_DATA_DIR = new File("testZkSSLClientConnectionDataDir");
+  @TempDir
+  private File testDir;
   private static final int SERVER_ID = 1;
   private static final int TICK_TIME = 100;
   private static final int MAX_CLIENT_CNXNS = 10;
@@ -63,17 +65,18 @@ public class TestSecureZKCuratorManager {
   public void setup() throws Exception {
     // inject values to the ZK configuration file for secure connection
     Map<String, Object> customConfiguration = new HashMap<>();
-    customConfiguration.put("secureClientPort", String.valueOf(SECURE_CLIENT_PORT));
-    customConfiguration.put("audit.enable", true);
+    int securePort = InstanceSpec.getRandomPort();
+    secureConnectString = "localhost:" + securePort;
+    customConfiguration.put("secureClientPort", Integer.toString(securePort));
+    customConfiguration.put("audit.enable", "true");
     this.hadoopConf = setUpSecureConfig();
     InstanceSpec spec =
-        new InstanceSpec(ZK_DATA_DIR, SECURE_CLIENT_PORT, ELECTION_PORT, QUORUM_PORT,
+        new InstanceSpec(new File(testDir, "data"), 0, ELECTION_PORT, QUORUM_PORT,
             DELETE_DATA_DIRECTORY_ON_CLOSE, SERVER_ID, TICK_TIME, MAX_CLIENT_CNXNS,
             customConfiguration);
     this.server = new TestingServer(spec, true);
-    String zkHostPort = this.server.getConnectString();
     this.curator = new ZKCuratorManager(this.hadoopConf);
-    this.curator.start(new ArrayList<>(), true, zkHostPort);
+    this.curator.start(new ArrayList<>(), true, secureConnectString);
   }
 
   /**
@@ -111,9 +114,9 @@ public class TestSecureZKCuratorManager {
     System.setProperty("zookeeper.serverCnxnFactory",
         NettyServerCnxnFactory.class.getCanonicalName());
 
-    System.setProperty("zookeeper.ssl.keyStore.location", testDataPath + "keystore.jks");
+    System.setProperty("zookeeper.ssl.keyStore.location", testDataPath + "/ssl/keystore.jks");
     System.setProperty("zookeeper.ssl.keyStore.password", "password");
-    System.setProperty("zookeeper.ssl.trustStore.location", testDataPath + "truststore.jks");
+    System.setProperty("zookeeper.ssl.trustStore.location", testDataPath + "/ssl/truststore.jks");
     System.setProperty("zookeeper.ssl.trustStore.password", "password");
     System.setProperty("zookeeper.request.timeout", "12345");
 
@@ -134,7 +137,9 @@ public class TestSecureZKCuratorManager {
 
   @AfterEach
   public void teardown() throws Exception {
-    this.curator.close();
+    if (this.curator != null) {
+      this.curator.close();
+    }
     if (this.server != null) {
       this.server.close();
       this.server = null;
@@ -148,11 +153,13 @@ public class TestSecureZKCuratorManager {
     ZKCuratorManager.HadoopZookeeperFactory factory =
         new ZKCuratorManager.HadoopZookeeperFactory(null, null, null, true,
             new SecurityUtil.TruststoreKeystore(hadoopConf));
-    ZooKeeper zk = factory.newZooKeeper(this.server.getConnectString(), 1000, null, false);
-    validateSSLConfiguration(this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_LOCATION),
-        this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_PASSWORD),
-        this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_LOCATION),
-        this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_PASSWORD), zk);
+    try (ZooKeeper zk = factory.newZooKeeper(secureConnectString, 1000, null, false)) {
+      validateSSLConfiguration(
+          this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_LOCATION),
+          this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_PASSWORD),
+          this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_LOCATION),
+          this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_PASSWORD), zk);
+    }
   }
 
   private void validateSSLConfiguration(String keystoreLocation, String keystorePassword,
