@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class TestRMStateStoreUtils {
 
@@ -129,6 +130,25 @@ public class TestRMStateStoreUtils {
         new ApplicationAttemptStateDataPBImpl(restored.getProto());
     assertEquals(3L, updated.getResourceSecondsMap().get("gpu"));
     assertEquals(0, restored.getProto().getPreemptedResourceUsageMapCount());
+  }
+
+  @Test
+  public void testRetrySerializeAfterInvalidUsageEntry() {
+    ApplicationAttemptStateDataPBImpl attempt = new ApplicationAttemptStateDataPBImpl();
+    attempt.setResourceSecondsMap(Map.of("gpu", 2L));
+    attempt.setPreemptedResourceSecondsMap(Map.of("gpu", 1L));
+    ApplicationAttemptStateDataPBImpl restored =
+        new ApplicationAttemptStateDataPBImpl(attempt.getProto());
+    restored.getResourceSecondsMap().put("bad", null);
+    assertThrows(NullPointerException.class, restored::getProto);
+    restored.getResourceSecondsMap().remove("bad");
+    restored.getPreemptedResourceSecondsMap().put("bad", null);
+    assertThrows(NullPointerException.class, restored::getProto);
+    restored.getPreemptedResourceSecondsMap().remove("bad");
+    ApplicationAttemptStateDataPBImpl retried =
+        new ApplicationAttemptStateDataPBImpl(restored.getProto());
+    assertEquals(2L, retried.getResourceSecondsMap().get("gpu"));
+    assertEquals(1L, retried.getPreemptedResourceSecondsMap().get("gpu"));
   }
 
 }

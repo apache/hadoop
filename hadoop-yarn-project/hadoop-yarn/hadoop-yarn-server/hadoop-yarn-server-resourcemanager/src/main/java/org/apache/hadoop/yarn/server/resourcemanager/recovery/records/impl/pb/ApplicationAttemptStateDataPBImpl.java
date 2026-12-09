@@ -21,6 +21,7 @@ package org.apache.hadoop.yarn.server.resourcemanager.recovery.records.impl.pb;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.slf4j.Logger;
@@ -36,6 +37,7 @@ import org.apache.hadoop.yarn.api.records.impl.pb.ApplicationAttemptIdPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ContainerPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.FinalApplicationStatusProto;
+import org.apache.hadoop.yarn.proto.YarnProtos.StringLongMapProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerRecoveryProtos.ApplicationAttemptStateDataProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerRecoveryProtos.ApplicationAttemptStateDataProtoOrBuilder;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerRecoveryProtos.RMAppAttemptStateProto;
@@ -92,18 +94,21 @@ public class ApplicationAttemptStateDataPBImpl extends
       builder.setAppAttemptTokens(ProtoUtils.convertToProtoFormat(
           this.appAttemptTokens));
     }
+    // Convert before clearing: a failed conversion must leave the field matching its snapshot.
     if (resourceSecondsMap != null
         && !resourceSecondsMap.equals(serializedResourceSeconds)) {
+      List<StringLongMapProto> usage =
+          ProtoUtils.convertMapToStringLongMapProtoList(resourceSecondsMap);
       builder.clearApplicationResourceUsageMap();
-      builder.addAllApplicationResourceUsageMap(
-          ProtoUtils.convertMapToStringLongMapProtoList(resourceSecondsMap));
+      builder.addAllApplicationResourceUsageMap(usage);
       serializedResourceSeconds = new HashMap<>(resourceSecondsMap);
     }
     if (preemptedResourceSecondsMap != null
         && !preemptedResourceSecondsMap.equals(serializedPreemptedResourceSeconds)) {
+      List<StringLongMapProto> preemptedUsage =
+          ProtoUtils.convertMapToStringLongMapProtoList(preemptedResourceSecondsMap);
       builder.clearPreemptedResourceUsageMap();
-      builder.addAllPreemptedResourceUsageMap(
-          ProtoUtils.convertMapToStringLongMapProtoList(preemptedResourceSecondsMap));
+      builder.addAllPreemptedResourceUsageMap(preemptedUsage);
       serializedPreemptedResourceSeconds = new HashMap<>(preemptedResourceSecondsMap);
     }
   }
