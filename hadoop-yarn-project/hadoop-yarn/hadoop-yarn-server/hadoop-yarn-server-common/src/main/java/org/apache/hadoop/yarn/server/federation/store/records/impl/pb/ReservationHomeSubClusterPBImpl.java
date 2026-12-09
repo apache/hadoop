@@ -120,12 +120,12 @@ public class ReservationHomeSubClusterPBImpl extends ReservationHomeSubCluster {
   @Override
   public void setReservationId(ReservationId resId) {
     maybeInitBuilder();
+    this.reservationId = resId;
     if (resId == null) {
       builder.clearReservationId();
       return;
     }
     builder.setReservationId(convertToProtoFormat(resId));
-    this.reservationId = resId;
   }
 
   @Override
@@ -144,11 +144,10 @@ public class ReservationHomeSubClusterPBImpl extends ReservationHomeSubCluster {
   @Override
   public void setHomeSubCluster(SubClusterId subClusterId) {
     maybeInitBuilder();
+    this.homeSubCluster = subClusterId;
     if (subClusterId == null) {
       builder.clearHomeSubCluster();
-      return;
     }
-    this.homeSubCluster = subClusterId;
   }
 
   private SubClusterId convertFromProtoFormat(SubClusterIdProto subClusterId) {

@@ -156,8 +156,7 @@ public class StartContainersResponsePBImpl extends StartContainersResponse {
       return;
     }
     initServicesMetaData();
-    this.servicesMetaData.clear();
-    this.servicesMetaData.putAll(servicesMetaData);
+    ProtoUtils.replaceContents(this.servicesMetaData, servicesMetaData);
   }
 
   private void initServicesMetaData() {

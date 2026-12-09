@@ -668,12 +668,10 @@ public class NodeHeartbeatResponsePBImpl extends NodeHeartbeatResponse {
   @Override
   public void setAppCollectors(
       Map<ApplicationId, AppCollectorData> appCollectors) {
-    if (appCollectors == null || appCollectors.isEmpty()) {
-      return;
+    if (appCollectors != null) {
+      maybeInitBuilder();
+      this.appCollectorsMap = new HashMap<>(appCollectors);
     }
-    maybeInitBuilder();
-    this.appCollectorsMap = new HashMap<>();
-    this.appCollectorsMap.putAll(appCollectors);
   }
 
   @Override

@@ -21,6 +21,7 @@ import org.apache.commons.lang3.builder.EqualsBuilder;
 import org.apache.hadoop.classification.InterfaceAudience.Private;
 import org.apache.hadoop.classification.InterfaceStability.Unstable;
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.DeregisterSubClustersProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.DeregisterSubClusterResponseProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.DeregisterSubClusterResponseProtoOrBuilder;
@@ -60,6 +61,7 @@ public class DeregisterSubClusterResponsePBImpl extends DeregisterSubClusterResp
       maybeInitBuilder();
     }
     if (this.deregisterSubClustersMapping != null) {
+      builder.clearDeregisterSubClusters();
       for (DeregisterSubClusters deregisterSubClusters : deregisterSubClustersMapping) {
         DeregisterSubClustersPBImpl deregisterSubClustersPBImpl =
             (DeregisterSubClustersPBImpl) deregisterSubClusters;
@@ -106,8 +108,7 @@ public class DeregisterSubClusterResponsePBImpl extends DeregisterSubClusterResp
     if(deregisterSubClusters == null) {
       throw new IllegalArgumentException("deregisterSubClusters cannot be null");
     }
-    deregisterSubClustersMapping.clear();
-    deregisterSubClustersMapping.addAll(deregisterSubClusters);
+    ProtoUtils.replaceContents(deregisterSubClustersMapping, deregisterSubClusters);
   }
 
   private void initDeregisterSubClustersMapping() {

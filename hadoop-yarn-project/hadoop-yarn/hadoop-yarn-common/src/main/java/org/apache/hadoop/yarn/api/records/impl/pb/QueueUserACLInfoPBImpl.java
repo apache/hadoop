@@ -75,6 +75,7 @@ public class QueueUserACLInfoPBImpl extends QueueUserACLInfo {
 
   @Override
   public void setUserAcls(List<QueueACL> userAclsList) {
+    maybeInitBuilder();
     if (userAclsList == null) {
       builder.clearUserAcls();
     }

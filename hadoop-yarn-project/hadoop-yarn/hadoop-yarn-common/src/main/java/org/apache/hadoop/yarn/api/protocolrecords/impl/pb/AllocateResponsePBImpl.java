@@ -314,8 +314,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
     if (containers == null)
       return;
     initLocalNewContainerList();
-    allocatedContainers.clear();
-    allocatedContainers.addAll(containers);
+    ProtoUtils.replaceContents(allocatedContainers, containers);
   }
 
   @Override
@@ -330,8 +329,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
     if (containers == null)
       return;
     initLocalUpdatedContainerList();
-    updatedContainers.clear();
-    updatedContainers.addAll(containers);
+    ProtoUtils.replaceContents(updatedContainers, containers);
   }
 
   //// Finished containers
@@ -347,8 +345,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
     if (containers == null)
       return;
     initLocalFinishedContainerList();
-    completedContainersStatuses.clear();
-    completedContainersStatuses.addAll(containers);
+    ProtoUtils.replaceContents(completedContainersStatuses, containers);
   }
 
   @Override
@@ -507,8 +504,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
       return;
     }
     initContainersFromPreviousAttemptsList();
-    containersFromPreviousAttempts.clear();
-    containersFromPreviousAttempts.addAll(containers);
+    ProtoUtils.replaceContents(containersFromPreviousAttempts, containers);
   }
 
   @Override
@@ -525,8 +521,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
       return;
     }
     initRejectedRequestsList();
-    this.rejectedRequests.clear();
-    this.rejectedRequests.addAll(rejectedReqs);
+    ProtoUtils.replaceContents(this.rejectedRequests, rejectedReqs);
   }
 
   private synchronized void initLocalUpdatedContainerList() {

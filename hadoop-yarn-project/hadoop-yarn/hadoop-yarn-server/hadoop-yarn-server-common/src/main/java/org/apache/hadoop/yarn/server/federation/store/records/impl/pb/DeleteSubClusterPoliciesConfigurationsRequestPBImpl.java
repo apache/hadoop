@@ -19,6 +19,7 @@ package org.apache.hadoop.yarn.server.federation.store.records.impl.pb;
 import org.apache.hadoop.classification.InterfaceAudience.Private;
 import org.apache.hadoop.classification.InterfaceStability.Unstable;
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.federation.proto.YarnServerFederationProtos.DeleteSubClusterPoliciesConfigurationsRequestProtoOrBuilder;
 import org.apache.hadoop.yarn.federation.proto.YarnServerFederationProtos.DeleteSubClusterPoliciesConfigurationsRequestProto;
 import org.apache.hadoop.yarn.server.federation.store.records.DeleteSubClusterPoliciesConfigurationsRequest;
@@ -120,6 +121,7 @@ public class DeleteSubClusterPoliciesConfigurationsRequestPBImpl extends
   public void setQueues(List<String> pQueues) {
     if (pQueues == null || pQueues.isEmpty()) {
       maybeInitBuilder();
+      builder.clearQueues();
       if (this.queues != null) {
         this.queues.clear();
       }
@@ -128,8 +130,7 @@ public class DeleteSubClusterPoliciesConfigurationsRequestPBImpl extends
     if (this.queues == null) {
       this.queues = new ArrayList<>();
     }
-    this.queues.clear();
-    this.queues.addAll(pQueues);
+    ProtoUtils.replaceContents(this.queues, pQueues);
   }
 
   private synchronized void maybeInitBuilder() {

@@ -97,16 +97,16 @@ public class GetApplicationsRequestPBImpl extends GetApplicationsRequest {
   }
 
   private void mergeLocalToBuilder() {
-    if (applicationTypes != null && !applicationTypes.isEmpty()) {
+    if (applicationTypes != null) {
       builder.clearApplicationTypes();
       builder.addAllApplicationTypes(applicationTypes);
     }
-    if (applicationStates != null && !applicationStates.isEmpty()) {
+    if (applicationStates != null) {
       builder.clearApplicationStates();
       applicationStates.forEach(input ->
           builder.addApplicationStates(ProtoUtils.convertToProtoFormat(input)));
     }
-    if (applicationTags != null && !applicationTags.isEmpty()) {
+    if (applicationTags != null) {
       builder.clearApplicationTags();
       builder.addAllApplicationTags(this.applicationTags);
     }
@@ -124,11 +124,11 @@ public class GetApplicationsRequestPBImpl extends GetApplicationsRequest {
     if (limit != Long.MAX_VALUE) {
       builder.setLimit(limit);
     }
-    if (users != null && !users.isEmpty()) {
+    if (users != null) {
       builder.clearUsers();
       builder.addAllUsers(users);
     }
-    if (queues != null && !queues.isEmpty()) {
+    if (queues != null) {
       builder.clearQueues();
       builder.addAllQueues(queues);
     }
@@ -327,6 +327,9 @@ public class GetApplicationsRequestPBImpl extends GetApplicationsRequest {
   @Override
   public synchronized void setLimit(long limit) {
     maybeInitBuilder();
+    if (limit == Long.MAX_VALUE) {
+      builder.clearLimit();
+    }
     this.limit = limit;
   }
 
@@ -345,6 +348,11 @@ public class GetApplicationsRequestPBImpl extends GetApplicationsRequest {
 
   @Override
   public synchronized void setStartRange(Range<Long> range) {
+    if (range == null) {
+      maybeInitBuilder();
+      builder.clearStartBegin();
+      builder.clearStartEnd();
+    }
     this.start = range;
   }
 
@@ -373,6 +381,11 @@ public class GetApplicationsRequestPBImpl extends GetApplicationsRequest {
 
   @Override
   public synchronized void setFinishRange(Range<Long> range) {
+    if (range == null) {
+      maybeInitBuilder();
+      builder.clearFinishBegin();
+      builder.clearFinishEnd();
+    }
     this.finish = range;
   }
 

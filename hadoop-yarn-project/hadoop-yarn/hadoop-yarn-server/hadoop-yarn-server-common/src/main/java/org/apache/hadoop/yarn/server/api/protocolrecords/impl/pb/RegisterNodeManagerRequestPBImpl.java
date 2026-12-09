@@ -280,7 +280,7 @@ public class RegisterNodeManagerRequestPBImpl extends RegisterNodeManagerRequest
       return;
     }
     initRunningApplications();
-    this.runningApplications.addAll(apps);
+    ProtoUtils.replaceContents(this.runningApplications, apps);
   }
   
   private synchronized void addRunningApplicationsToProto() {
@@ -341,7 +341,7 @@ public class RegisterNodeManagerRequestPBImpl extends RegisterNodeManagerRequest
       return;
     }
     initContainerRecoveryReports();
-    this.containerStatuses.addAll(containerReports);
+    ProtoUtils.replaceContents(this.containerStatuses, containerReports);
   }
 
   @Override
@@ -557,6 +557,7 @@ public class RegisterNodeManagerRequestPBImpl extends RegisterNodeManagerRequest
   @Override
   public synchronized void setLogAggregationReportsForApps(
       List<LogAggregationReport> logAggregationStatusForApps) {
+    maybeInitBuilder();
     if(logAggregationStatusForApps == null) {
       builder.clearLogAggregationReportsForApps();
     }

@@ -21,9 +21,11 @@ package org.apache.hadoop.yarn.api.records.impl.pb;
 import org.apache.hadoop.classification.InterfaceAudience.Private;
 import org.apache.hadoop.classification.InterfaceStability.Unstable;
 import org.apache.hadoop.yarn.proto.YarnProtos.ResourceUtilizationProto;
+import org.apache.hadoop.yarn.proto.YarnProtos.StringFloatMapProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.ResourceUtilizationProtoOrBuilder;
 import org.apache.hadoop.yarn.api.records.ResourceUtilization;
 
+import java.util.List;
 import java.util.Map;
 
 @Private
@@ -94,7 +96,7 @@ public class ResourceUtilizationPBImpl extends ResourceUtilization {
 
   @Override
   public float getCustomResource(String resourceName) {
-    return getCustomResources().get(resourceName);
+    return getCustomResources().getOrDefault(resourceName, 0f);
   }
 
   @Override
@@ -109,8 +111,19 @@ public class ResourceUtilizationPBImpl extends ResourceUtilization {
   public void setCustomResources(Map<String, Float> customResources) {
     if (customResources != null) {
       maybeInitBuilder();
-      builder.addAllCustomResources(ProtoUtils.
-          convertMapToStringFloatMapProtoList(customResources));
+      List<StringFloatMapProto> entries =
+          ProtoUtils.convertMapToStringFloatMapProtoList(customResources);
+      builder.clearCustomResources();
+      builder.addAllCustomResources(entries);
+    }
+  }
+
+  @Override
+  public void setCustomResource(String resourceName, float utilization) {
+    if (resourceName != null && !resourceName.isEmpty()) {
+      Map<String, Float> resources = getCustomResources();
+      resources.put(resourceName, utilization);
+      setCustomResources(resources);
     }
   }
 

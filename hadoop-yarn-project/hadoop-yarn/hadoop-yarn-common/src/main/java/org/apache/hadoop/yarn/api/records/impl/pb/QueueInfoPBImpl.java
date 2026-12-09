@@ -118,6 +118,7 @@ public class QueueInfoPBImpl extends QueueInfo {
 
   @Override
   public void setApplications(List<ApplicationReport> applications) {
+    maybeInitBuilder();
     if (applications == null) {
       builder.clearApplications();
     }
@@ -156,6 +157,7 @@ public class QueueInfoPBImpl extends QueueInfo {
 
   @Override
   public void setChildQueues(List<QueueInfo> childQueues) {
+    maybeInitBuilder();
     if (childQueues == null) {
       builder.clearChildQueues();
     }
@@ -536,8 +538,7 @@ public class QueueInfoPBImpl extends QueueInfo {
       return;
     }
     initQueueConfigurations();
-    this.queueConfigurations.clear();
-    this.queueConfigurations.putAll(queueConfigurations);
+    ProtoUtils.replaceContents(this.queueConfigurations, queueConfigurations);
   }
 
   @Override

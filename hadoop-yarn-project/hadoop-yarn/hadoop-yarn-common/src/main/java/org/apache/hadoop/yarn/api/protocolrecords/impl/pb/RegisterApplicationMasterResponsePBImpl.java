@@ -235,8 +235,7 @@ public class RegisterApplicationMasterResponsePBImpl extends
     if (appACLs == null)
       return;
     initApplicationACLs();
-    this.applicationACLS.clear();
-    this.applicationACLS.putAll(appACLs);
+    ProtoUtils.replaceContents(this.applicationACLS, appACLs);
   }
   
   @Override
@@ -441,8 +440,7 @@ public class RegisterApplicationMasterResponsePBImpl extends
       return;
     }
     initSchedulerResourceTypes();
-    this.schedulerResourceTypes.clear();
-    this.schedulerResourceTypes.addAll(types);
+    ProtoUtils.replaceContents(this.schedulerResourceTypes, types);
   }
 
   private void addResourceProfiles() {
@@ -493,8 +491,7 @@ public class RegisterApplicationMasterResponsePBImpl extends
       return;
     }
     initResourceProfiles();
-    this.profiles.clear();
-    this.profiles.putAll(profilesMap);
+    ProtoUtils.replaceContents(this.profiles, profilesMap);
   }
 
   private Resource convertFromProtoFormat(ResourceProto resource) {

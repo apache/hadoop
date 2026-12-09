@@ -264,6 +264,7 @@ public class NodeStatusPBImpl extends NodeStatus {
   @Override
   public synchronized void setContainersStatuses(
       List<ContainerStatus> containers) {
+    maybeInitBuilder();
     if (containers == null) {
       builder.clearContainersStatuses();
     }
@@ -278,6 +279,7 @@ public class NodeStatusPBImpl extends NodeStatus {
   
   @Override
   public synchronized void setKeepAliveApplications(List<ApplicationId> appIds) {
+    maybeInitBuilder();
     if (appIds == null) {
       builder.clearKeepAliveApplications();
     }
@@ -396,11 +398,10 @@ public class NodeStatusPBImpl extends NodeStatus {
   public synchronized void setIncreasedContainers(
       List<Container> increasedContainers) {
     maybeInitBuilder();
+    this.increasedContainers = increasedContainers;
     if (increasedContainers == null) {
       builder.clearIncreasedContainers();
-      return;
     }
-    this.increasedContainers = increasedContainers;
   }
 
   @Override

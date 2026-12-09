@@ -126,14 +126,15 @@ public class ResourceBlacklistRequestPBImpl extends ResourceBlacklistRequest {
   @Override
   public void setBlacklistAdditions(List<String> resourceNames) {
     if (resourceNames == null || resourceNames.isEmpty()) {
+      maybeInitBuilder();
+      builder.clearBlacklistAdditions();
       if (this.blacklistAdditions != null) {
         this.blacklistAdditions.clear();
       }
       return;
     }
     initBlacklistAdditions();
-    this.blacklistAdditions.clear();
-    this.blacklistAdditions.addAll(resourceNames);
+    ProtoUtils.replaceContents(this.blacklistAdditions, resourceNames);
   }
 
   @Override
@@ -145,14 +146,15 @@ public class ResourceBlacklistRequestPBImpl extends ResourceBlacklistRequest {
   @Override
   public void setBlacklistRemovals(List<String> resourceNames) {
     if (resourceNames == null || resourceNames.isEmpty()) {
+      maybeInitBuilder();
+      builder.clearBlacklistRemovals();
       if (this.blacklistRemovals != null) {
         this.blacklistRemovals.clear();
       }
       return;
     }
     initBlacklistRemovals();
-    this.blacklistRemovals.clear();
-    this.blacklistRemovals.addAll(resourceNames);
+    ProtoUtils.replaceContents(this.blacklistRemovals, resourceNames);
   }
 
   @Override

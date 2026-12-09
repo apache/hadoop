@@ -47,6 +47,7 @@ public abstract class GetLocalizationStatusesResponse {
     GetLocalizationStatusesResponse response =
         Records.newRecord(GetLocalizationStatusesResponse.class);
     response.setLocalizationStatuses(statuses);
+    response.setFailedRequests(failedRequests);
     return response;
   }
 
