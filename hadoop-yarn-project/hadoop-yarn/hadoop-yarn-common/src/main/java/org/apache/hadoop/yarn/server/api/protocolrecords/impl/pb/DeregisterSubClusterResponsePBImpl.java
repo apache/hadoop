@@ -102,11 +102,11 @@ public class DeregisterSubClusterResponsePBImpl extends DeregisterSubClusterResp
 
   @Override
   public void setDeregisterSubClusters(List<DeregisterSubClusters> deregisterSubClusters) {
-    if (deregisterSubClustersMapping == null) {
-      deregisterSubClustersMapping = new ArrayList<>();
-    }
     if(deregisterSubClusters == null) {
       throw new IllegalArgumentException("deregisterSubClusters cannot be null");
+    }
+    if (deregisterSubClustersMapping == null) {
+      deregisterSubClustersMapping = new ArrayList<>();
     }
     ProtoUtils.replaceContents(deregisterSubClustersMapping, deregisterSubClusters);
   }

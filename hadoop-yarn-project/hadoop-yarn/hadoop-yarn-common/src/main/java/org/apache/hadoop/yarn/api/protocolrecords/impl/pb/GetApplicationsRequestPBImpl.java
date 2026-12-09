@@ -225,12 +225,13 @@ public class GetApplicationsRequestPBImpl extends GetApplicationsRequest {
       this.applicationTags = null;
       return;
     }
-    // Convert applicationTags to lower case and add
-    this.applicationTags = new HashSet<String>();
+    // Convert applicationTags to lower case, and assign only after every tag
+    // converts, so a rejected tag keeps the current tags.
+    Set<String> converted = new HashSet<>();
     for (String tag : tags) {
-      this.applicationTags.add(
-          forceLowerCaseTags ? StringUtils.toLowerCase(tag) : tag);
+      converted.add(forceLowerCaseTags ? StringUtils.toLowerCase(tag) : tag);
     }
+    this.applicationTags = converted;
   }
 
   @Override

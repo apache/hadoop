@@ -302,12 +302,13 @@ extends ApplicationSubmissionContext {
       this.applicationTags = null;
       return;
     }
-    // Convert applicationTags to lower case and add
-    this.applicationTags = new TreeSet<>();
+    // Convert applicationTags to lower case, and assign only after every tag
+    // converts, so a rejected tag keeps the current tags.
+    Set<String> converted = new TreeSet<>();
     for (String tag : tags) {
-      this.applicationTags.add(
-          forceLowerCaseTags ? StringUtils.toLowerCase(tag) : tag);
+      converted.add(forceLowerCaseTags ? StringUtils.toLowerCase(tag) : tag);
     }
+    this.applicationTags = converted;
   }
 
   @Override
