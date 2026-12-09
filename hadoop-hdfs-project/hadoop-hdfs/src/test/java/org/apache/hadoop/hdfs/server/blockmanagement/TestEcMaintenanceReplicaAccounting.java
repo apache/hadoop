@@ -27,6 +27,7 @@ import org.apache.hadoop.hdfs.StripedFileTestUtil;
 import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
 import org.apache.hadoop.hdfs.server.namenode.FSNamesystem;
+import org.apache.hadoop.hdfs.util.RwLockMode;
 import org.apache.hadoop.test.Whitebox;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +38,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Checks distinct-index maintenance allowances without changing physical counts. */
 public class TestEcMaintenanceReplicaAccounting {
@@ -47,7 +49,9 @@ public class TestEcMaintenanceReplicaAccounting {
 
   @BeforeEach
   public void setup() throws IOException {
-    manager = new BlockManager(mock(FSNamesystem.class), false, new HdfsConfiguration());
+    FSNamesystem namesystem = mock(FSNamesystem.class);
+    when(namesystem.hasWriteLock(RwLockMode.GLOBAL)).thenReturn(true);
+    manager = new BlockManager(namesystem, false, new HdfsConfiguration());
     block = group(ec.getNumDataUnits());
   }
 
