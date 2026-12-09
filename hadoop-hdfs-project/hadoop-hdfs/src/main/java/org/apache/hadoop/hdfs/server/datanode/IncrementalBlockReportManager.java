@@ -153,6 +153,9 @@ class IncrementalBlockReportManager {
    */
   private final long maxPendingBlocks;
 
+  /** An overflow discarded updates that must be reconciled by a full report. */
+  private boolean fullBlockReportRequested;
+
   private DataNodeMetrics dnMetrics;
 
   IncrementalBlockReportManager(
@@ -212,6 +215,7 @@ class IncrementalBlockReportManager {
     if (reports.length > 0) {
       readyToSend = true;
     }
+    clearIBRsIfNeeded();
   }
 
   /** Send IBRs to namenode. */
@@ -281,6 +285,7 @@ class IncrementalBlockReportManager {
     }
     getPerStorageIBR(storage).put(rdbi);
     pendingBlockCount++;
+    clearIBRsIfNeeded();
   }
 
   synchronized void notifyNamenodeBlock(ReceivedDeletedBlockInfo rdbi,
@@ -325,29 +330,25 @@ class IncrementalBlockReportManager {
     pendingBlockCount = 0;
   }
 
-  /**
-   * Clear the pending IBR queue if it has grown beyond
-   * {@code maxPendingBlocks}. This bounds the DataNode's heap footprint when
-   * the target NameNode is unreachable and the queue would otherwise grow
-   * without bound (for example, a NameNode id listed in
-   * {@code dfs.ha.namenodes.<nsId>} whose RPC address is not configured).
-   *
-   * The caller is responsible for triggering a Full Block Report after a clear
-   * so that the NameNode gets a complete, consistent view once it becomes
-   * reachable again.
-   *
-   * @return true if the queue was cleared; false otherwise.
-   */
-  synchronized boolean clearIBRsIfNeeded() {
+  /** Clear the queue at the configured cap. The caller holds this monitor. */
+  private void clearIBRsIfNeeded() {
     if (maxPendingBlocks <= 0 || pendingBlockCount < maxPendingBlocks) {
-      return false;
+      return;
     }
     LOG.warn("Clearing {} pending IBR block entries because the count reached "
-        + "the limit {}. The target NameNode appears to be unreachable; a "
-        + "Full Block Report will be sent to resync once it is reachable "
-        + "again.", pendingBlockCount, maxPendingBlocks);
+        + "the limit {}. A full block report is needed to resynchronize the "
+        + "NameNode.", pendingBlockCount, maxPendingBlocks);
     clearIBRs();
-    return true;
+    readyToSend = false;
+    dnMetrics.resetBlocksInPendingIBR();
+    fullBlockReportRequested = true;
+  }
+
+  /** Transfer an overflow's resynchronization request to the service actor. */
+  synchronized boolean takeFullBlockReportRequest() {
+    boolean requested = fullBlockReportRequested;
+    fullBlockReportRequested = false;
+    return requested;
   }
 
   /**

@@ -30,8 +30,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Phaser;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.hadoop.fs.FileSystem;
@@ -49,11 +51,12 @@ import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocolPB.DatanodeProtocolClientSideTranslatorPB;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsDatasetSpi;
 import org.apache.hadoop.hdfs.server.namenode.NameNode;
+import org.apache.hadoop.hdfs.server.protocol.BlockReportContext;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeStorage;
 import org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo;
 import org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo.BlockStatus;
-
+import org.apache.hadoop.hdfs.server.protocol.StorageBlockReport;
 import org.apache.hadoop.hdfs.server.protocol.StorageReceivedDeletedBlocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,8 +89,11 @@ public class TestIncrementalBlockReports {
 
   @BeforeEach
   public void startCluster() throws IOException {
-    conf = new HdfsConfiguration();
-    cluster = new MiniDFSCluster.Builder(conf).numDataNodes(DN_COUNT).build();
+    startCluster(new HdfsConfiguration());
+  }
+
+  private void startCluster(Configuration clusterConf) throws IOException {
+    cluster = new MiniDFSCluster.Builder(clusterConf).numDataNodes(DN_COUNT).build();
     singletonNn = cluster.getNameNode();
     singletonDn = cluster.getDataNodes().get(0);
     bpos = singletonDn.getAllBpOs().get(0);
@@ -527,78 +533,69 @@ public class TestIncrementalBlockReports {
     }
   }
 
-  /**
-   * End-to-end guard against the OOM described in HDFS-17953: when the target
-   * NameNode is unreachable, the pending IBR queue must not grow without
-   * bound. With a small {@code dfs.datanode.ibr.max.pending.blocks} cap the
-   * queue must stay bounded even though every IBR send fails and would
-   * otherwise be re-queued forever, and a full block report must be scheduled
-   * so the NameNode can resync once it is reachable again.
-   */
+  private static void queueDeletions(IncrementalBlockReportManager ibr,
+      DatanodeStorage storage, int firstBlockId, int count) {
+    for (int i = 0; i < count; i++) {
+      ibr.addRDBI(new ReceivedDeletedBlockInfo(
+          new Block(firstBlockId + i, 1024, 2000 + i),
+          BlockStatus.DELETED_BLOCK, null), storage);
+    }
+  }
+
   @Test
-  @Timeout(value = 120)
-  public void testIBRQueueBoundedWhenNNUnreachable() throws Exception {
-    // Rebuild the cluster with a small IBR cap so we can reach it quickly.
+  @Timeout(value = 60)
+  public void testFullBlockReportRetriesAfterIbrOverflow() throws Exception {
     cluster.shutdown();
     cluster = null;
     final int cap = 20;
+    final int batchSize = 12;
     Configuration capConf = new HdfsConfiguration();
     capConf.setLong(DFSConfigKeys.DFS_DATANODE_IBR_MAX_PENDING_BLOCKS_KEY, cap);
-    // Disable automatic IBR sending timer effects by keeping default interval;
-    // we drive sends explicitly via the actor guard below.
-    cluster = new MiniDFSCluster.Builder(capConf).numDataNodes(1).build();
+    capConf.setLong(DFSConfigKeys.DFS_HEARTBEAT_INTERVAL_KEY, 1);
+    startCluster(capConf);
     try {
       cluster.waitActive();
-      singletonNn = cluster.getNameNode();
-      singletonDn = cluster.getDataNodes().get(0);
-      bpos = singletonDn.getAllBpOs().get(0);
-      actor = bpos.getBPServiceActors().get(0);
-      try (FsDatasetSpi.FsVolumeReferences volumes =
-          singletonDn.getFSDataset().getFsVolumeReferences()) {
-        storageUuid = volumes.get(0).getStorageID();
-      }
+      DataNodeTestUtils.triggerBlockReport(singletonDn);
 
-      // Make the NN appear unreachable: every IBR RPC throws.
+      IncrementalBlockReportManager ibr = actor.getIbrManager();
+      DatanodeStorage storage = singletonDn.getFSDataset().getStorage(storageUuid);
       DatanodeProtocolClientSideTranslatorPB nnSpy = spyOnDnCallsToNn();
-      doAnswer((InvocationOnMock inv) -> {
-        throw new IOException("Simulated NameNode unreachable");
+      AtomicInteger ibrAttempts = new AtomicInteger();
+      doAnswer(inv -> {
+        if (ibrAttempts.getAndIncrement() == 0) {
+          // Queuing another batch during the RPC makes requeuing exceed the cap.
+          queueDeletions(ibr, storage, 20000, batchSize);
+        }
+        throw new IOException("Simulated IBR RPC failure");
       }).when(nnSpy).blockReceivedAndDeleted(
           any(DatanodeRegistration.class),
           anyString(),
           any(StorageReceivedDeletedBlocks[].class));
 
-      IncrementalBlockReportManager ibr = actor.getIbrManager();
-      DatanodeStorage s = singletonDn.getFSDataset().getStorage(storageUuid);
+      AtomicInteger fullReportAttempts = new AtomicInteger();
+      CountDownLatch fullReportSent = new CountDownLatch(1);
+      doAnswer(inv -> {
+        if (fullReportAttempts.getAndIncrement() == 0) {
+          throw new IOException("Simulated full block report RPC failure");
+        }
+        Object response = inv.callRealMethod();
+        fullReportSent.countDown();
+        return response;
+      }).when(nnSpy).blockReport(any(DatanodeRegistration.class),
+          anyString(), any(StorageBlockReport[].class), any(BlockReportContext.class));
 
-      // Inject many more distinct blocks than the cap. Without the fix the
-      // queue would grow to 10*cap; with the fix the periodic guard keeps it
-      // bounded by the cap.
-      long observedMax = 0;
-      for (int i = 0; i < cap * 10; i++) {
-        ibr.addRDBI(new ReceivedDeletedBlockInfo(
-            new Block(10000 + i, 1024, 2000 + i),
-            BlockStatus.DELETED_BLOCK, null), s);
-        // Emulate the guard that BPServiceActor.offerService runs each cycle.
-        ibr.clearIBRsIfNeeded();
-        observedMax = Math.max(observedMax, ibr.getPendingBlockCount());
+      synchronized (ibr) {
+        queueDeletions(ibr, storage, 10000, batchSize);
+        ibr.triggerIBR(true);
       }
 
-      assertTrue(observedMax <= cap,
-          "Pending IBR block count must never exceed the cap; observed "
-              + observedMax + ", cap " + cap);
-
-      // A full block report must have been scheduled after a clear so the NN
-      // can resync once reachable. forceFullBlockReportNow sets this flag.
-      // (The actor sets it via scheduler.forceFullBlockReportNow(); here we
-      // assert the manager cleared at least once by checking the count is
-      // strictly below the total injected.)
-      assertTrue(ibr.getPendingBlockCount() < cap * 10,
-          "Queue must have been cleared at least once");
+      assertTrue(fullReportSent.await(20, TimeUnit.SECONDS),
+          "The NameNode must receive a full block report after the IBR overflow");
+      assertEquals(1, ibrAttempts.get(), "The overflowing IBR batch must not be retried");
+      assertEquals(0, ibr.getPendingBlockCount());
     } finally {
-      if (cluster != null) {
-        cluster.shutdown();
-        cluster = null;
-      }
+      cluster.shutdown();
+      cluster = null;
     }
   }
 }
