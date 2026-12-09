@@ -131,9 +131,17 @@ public class FederationProtocolPBTranslator<P extends GeneratedMessageV3,
    * @param base64String String containing Base64 data.
    * @throws IOException If the protobuf message build fails.
    */
+  @SuppressWarnings("unchecked")
   public void readInstance(String base64String) throws IOException {
     byte[] bytes = Base64.decodeBase64(base64String);
-    Message prototype = getBuilder().getDefaultInstanceForType();
-    setProto(prototype.getParserForType().parseFrom(bytes));
+    // Parse first, so a failed read keeps this record's fields. parseFrom
+    // reports missing required fields as an IOException, which the ZooKeeper
+    // driver treats as a corrupt record.
+    P p = (P) getProtoOrBuilder().getDefaultInstanceForType()
+        .getParserForType().parseFrom(bytes);
+    // Keep the builder populated: the first setter on a record shared by the
+    // State Store cache must not expose an empty one to other readers.
+    this.builder = (B) p.toBuilder();
+    this.proto = p;
   }
 }

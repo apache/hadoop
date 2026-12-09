@@ -22,11 +22,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -37,6 +39,7 @@ import java.util.Map;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdfs.federation.protocol.proto.HdfsServerFederationProtos.MountTableRecordProto;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
+import org.apache.hadoop.hdfs.protocol.proto.HdfsProtos.QuotaUsageProto;
 import org.apache.hadoop.hdfs.server.federation.resolver.RemoteLocation;
 import org.apache.hadoop.hdfs.server.federation.resolver.order.DestinationOrder;
 import org.apache.hadoop.hdfs.server.federation.router.RouterQuotaUsage;
@@ -158,7 +161,7 @@ public class TestMountTable {
         protoBytes, MountTable.class);
     assertEquals(record.getProto(), fromText.getProto());
     assertEquals(record.getProto(), fromProtoBytes.getProto());
-    // These raw bytes are also valid Base64 text; the byte reader still reads protobuf.
+    // These raw bytes are also valid Base64 text; the byte reader parses them as protobuf.
     String owner = "I".repeat(82);
     byte[] ownerOnly = MountTableRecordProto.newBuilder().setOwnerName(owner).build().toByteArray();
     assertEquals(owner, serializer.deserialize(ownerOnly, MountTable.class).getOwnerName());
@@ -175,6 +178,45 @@ public class TestMountTable {
         serializer.serializeString(record), MountTable.class).getQuota();
     assertEquals(7, restored.getTypeConsumed(StorageType.DISK));
     assertEquals(HdfsConstants.QUOTA_RESET, restored.getTypeQuota(StorageType.DISK));
+  }
+
+  @Test
+  public void testUnsupportedStorageTypeQuota() throws IOException {
+    long[] usage = new long[StorageType.values().length];
+    usage[StorageType.DISK.ordinal()] = 7;
+    List<RouterQuotaUsage> quotas = List.of(
+        new RouterQuotaUsage.Builder().typeQuota(StorageType.RAM_DISK, 100).build(),
+        new RouterQuotaUsage.Builder().typeQuota(StorageType.RAM_DISK, 100)
+            .typeConsumed(usage).build(),
+        new RouterQuotaUsage.Builder().typeQuota(StorageType.RAM_DISK, 100)
+            .typeQuota(StorageType.DISK, 50).build());
+    StateStoreSerializer serializer = StateStoreSerializer.getSerializer();
+    for (RouterQuotaUsage quota : quotas) {
+      MountTable record = MountTable.newInstance(SRC, DST_MAP);
+      record.setQuota(quota);
+      RouterQuotaUsage restored = serializer.deserialize(
+          serializer.serializeString(record), MountTable.class).getQuota();
+      assertEquals(HdfsConstants.QUOTA_RESET, restored.getTypeQuota(StorageType.RAM_DISK));
+      assertEquals(quota.getTypeQuota(StorageType.DISK), restored.getTypeQuota(StorageType.DISK));
+      assertEquals(quota.getTypeConsumed(StorageType.DISK),
+          restored.getTypeConsumed(StorageType.DISK));
+    }
+  }
+
+  @Test
+  public void testFailedReadKeepsRecord() throws IOException {
+    MountTablePBImpl record = (MountTablePBImpl) MountTable.newInstance(SRC, DST_MAP);
+    byte[] other = ((MountTablePBImpl) MountTable.newInstance("/other", DST_MAP))
+        .getProto().toByteArray();
+    byte[] incompleteQuota = MountTableRecordProto.newBuilder().setSrcPath("/other")
+        .setQuota(QuotaUsageProto.newBuilder().setQuota(1).buildPartial())
+        .buildPartial().toByteArray();
+    for (byte[] bytes : List.of(Arrays.copyOf(other, other.length - 1), incompleteQuota)) {
+      String text = Base64.getEncoder().encodeToString(bytes);
+      assertThrows(IOException.class, () -> record.readInstance(text));
+      assertEquals(SRC, record.getSourcePath());
+      assertEquals(DST, record.getDestinations());
+    }
   }
 
   @Test

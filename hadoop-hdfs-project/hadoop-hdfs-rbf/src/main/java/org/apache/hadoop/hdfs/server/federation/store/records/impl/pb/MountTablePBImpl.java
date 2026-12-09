@@ -319,14 +319,16 @@ public class MountTablePBImpl extends MountTable implements PBRecord {
       quotaBuilder.setFileAndDirectoryCount(quota.getFileAndDirectoryCount())
           .setQuota(quota.getQuota()).setSpaceConsumed(quota.getSpaceConsumed())
           .setSpaceQuota(quota.getSpaceQuota());
-      if (orByStorageType(t -> quota.getTypeQuota(t) != HdfsConstants.QUOTA_RESET
+      if (orByStorageType(t -> (t.supportTypeQuota()
+          && quota.getTypeQuota(t) != HdfsConstants.QUOTA_RESET)
           || quota.getTypeConsumed(t) != RouterQuotaUsage.QUOTA_USAGE_COUNT_DEFAULT)) {
         StorageTypeQuotaInfosProto.Builder infoBuilder =
             StorageTypeQuotaInfosProto.newBuilder();
+        // Storage types without quota support never carry a limit.
         eachByStorageType(t -> infoBuilder.addTypeQuotaInfo(
             StorageTypeQuotaInfoProto.newBuilder()
                 .setType(HdfsProtos.StorageTypeProto.valueOf(t.name()))
-                .setQuota(quota.getTypeQuota(t))
+                .setQuota(t.supportTypeQuota() ? quota.getTypeQuota(t) : HdfsConstants.QUOTA_RESET)
                 .setConsumed(quota.getTypeConsumed(t)).build()));
         quotaBuilder.setTypeQuotaInfos(infoBuilder.build());
       }
