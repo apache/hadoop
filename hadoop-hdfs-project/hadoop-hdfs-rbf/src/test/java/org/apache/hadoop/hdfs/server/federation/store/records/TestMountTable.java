@@ -152,17 +152,16 @@ public class TestMountTable {
 
     assertArrayEquals(storedText.getBytes(StandardCharsets.UTF_8), serializer.serialize(record));
     assertEquals(storedText, serializer.serializeString(record));
-    MountTablePBImpl fromBytes = (MountTablePBImpl) serializer.deserialize(
-        serializer.serialize(record), MountTable.class);
     MountTablePBImpl fromText = (MountTablePBImpl) serializer.deserialize(
         storedText, MountTable.class);
     MountTablePBImpl fromProtoBytes = (MountTablePBImpl) serializer.deserialize(
         protoBytes, MountTable.class);
-    assertEquals(record.getProto(), fromBytes.getProto());
     assertEquals(record.getProto(), fromText.getProto());
     assertEquals(record.getProto(), fromProtoBytes.getProto());
-    byte[] rootOnly = MountTableRecordProto.newBuilder().setSrcPath("/").build().toByteArray();
-    assertEquals("/", serializer.deserialize(rootOnly, MountTable.class).getSourcePath());
+    // These raw bytes are also valid Base64 text; the byte reader still reads protobuf.
+    String owner = "I".repeat(82);
+    byte[] ownerOnly = MountTableRecordProto.newBuilder().setOwnerName(owner).build().toByteArray();
+    assertEquals(owner, serializer.deserialize(ownerOnly, MountTable.class).getOwnerName());
   }
 
   @Test

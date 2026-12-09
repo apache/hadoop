@@ -18,14 +18,16 @@
 package org.apache.hadoop.hdfs.server.federation.store.driver.impl;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 
 import org.apache.commons.codec.binary.Base64;
+import org.apache.commons.codec.binary.StringUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hdfs.server.federation.store.driver.StateStoreSerializer;
 import org.apache.hadoop.hdfs.server.federation.store.records.BaseRecord;
 import org.apache.hadoop.hdfs.server.federation.store.records.impl.pb.PBRecord;
 import org.apache.hadoop.util.ReflectionUtils;
+
+import org.apache.hadoop.thirdparty.protobuf.Message;
 
 /**
  * Protobuf implementation of the State Store serializer.
@@ -73,51 +75,45 @@ public final class StateStoreSerializerPBImpl extends StateStoreSerializer {
 
   @Override
   public byte[] serialize(BaseRecord record) {
-    String data = serializeString(record);
-    return data == null ? null : data.getBytes(StandardCharsets.UTF_8);
+    byte[] byteArray64 = null;
+    if (record instanceof PBRecord) {
+      PBRecord recordPB = (PBRecord) record;
+      Message msg = recordPB.getProto();
+      byte[] byteArray = msg.toByteArray();
+      byteArray64 = Base64.encodeBase64(byteArray, false);
+    }
+    return byteArray64;
   }
 
   @Override
   public String serializeString(BaseRecord record) {
-    if (record instanceof PBRecord) {
-      return Base64.encodeBase64String(((PBRecord) record).getProto().toByteArray());
-    }
-    return null;
+    byte[] byteArray64 = serialize(record);
+    String base64Encoded = StringUtils.newStringUtf8(byteArray64);
+    return base64Encoded;
   }
 
   /**
-   * Accepts the padded Base64 text from {@link #serialize(BaseRecord)} and
-   * raw protobuf bytes.
+   * Reads raw protobuf bytes. {@link #serialize(BaseRecord)} writes Base64
+   * text instead, which {@link #deserialize(String, Class)} reads.
    */
   @Override
   public <T extends BaseRecord> T deserialize(
       byte[] byteArray, Class<T> clazz) throws IOException {
-    if (isBase64Text(byteArray)) {
-      return deserialize(new String(byteArray, StandardCharsets.UTF_8), clazz);
-    }
-    return deserialize(Base64.encodeBase64String(byteArray), clazz);
-  }
 
-  private static boolean isBase64Text(byte[] bytes) {
-    if (bytes.length % 4 != 0) {
-      return false;
+    T record = newRecord(clazz);
+    if (record instanceof PBRecord) {
+      PBRecord pbRecord = (PBRecord) record;
+      byte[] byteArray64 = Base64.encodeBase64(byteArray, false);
+      String base64Encoded = StringUtils.newStringUtf8(byteArray64);
+      pbRecord.readInstance(base64Encoded);
     }
-    for (byte b : bytes) {
-      if (!(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
-          || b == '+' || b == '/' || b == '=')) {
-        return false;
-      }
-    }
-    return true;
+    return record;
   }
 
   @Override
   public <T extends BaseRecord> T deserialize(String data, Class<T> clazz)
       throws IOException {
-    T record = newRecord(clazz);
-    if (record instanceof PBRecord) {
-      ((PBRecord) record).readInstance(data);
-    }
-    return record;
+    byte[] byteArray64 = Base64.decodeBase64(data);
+    return deserialize(byteArray64, clazz);
   }
 }

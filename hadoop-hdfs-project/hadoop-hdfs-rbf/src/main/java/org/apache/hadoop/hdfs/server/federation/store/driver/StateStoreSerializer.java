@@ -88,8 +88,7 @@ public abstract class StateStoreSerializer {
   public abstract <T> T newRecordInstance(Class<T> clazz);
 
   /**
-   * Serialize a record into a byte array, the UTF-8 encoding of
-   * {@link #serializeString(BaseRecord)}.
+   * Serialize a record into a byte array.
    * @param record Record to serialize.
    * @return Byte array with the serialized record.
    */
@@ -103,7 +102,7 @@ public abstract class StateStoreSerializer {
   public abstract String serializeString(BaseRecord record);
 
   /**
-   * Deserialize a byte array from {@link #serialize(BaseRecord)} into a record.
+   * Deserialize a bytes array into a record.
    *
    * @param byteArray Byte array to deserialize.
    * @param clazz Class of the record.
