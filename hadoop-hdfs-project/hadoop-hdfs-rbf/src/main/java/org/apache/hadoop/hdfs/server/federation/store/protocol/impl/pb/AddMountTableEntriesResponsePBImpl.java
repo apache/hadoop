@@ -78,6 +78,7 @@ public class AddMountTableEntriesResponsePBImpl
 
   @Override
   public void setFailedRecordsKeys(List<String> failedRecordsKeys) {
-    this.translator.getBuilder().addAllFailedEntriesKeys(failedRecordsKeys);
+    List<String> keys = List.copyOf(failedRecordsKeys);
+    this.translator.getBuilder().clearFailedEntriesKeys().addAllFailedEntriesKeys(keys);
   }
 }

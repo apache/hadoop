@@ -36,6 +36,7 @@ import org.apache.hadoop.hdfs.protocol.proto.HdfsProtos.StorageTypeQuotaInfoProt
 import org.apache.hadoop.hdfs.server.federation.resolver.RemoteLocation;
 import org.apache.hadoop.hdfs.server.federation.resolver.order.DestinationOrder;
 import static org.apache.hadoop.hdfs.server.federation.router.Quota.eachByStorageType;
+import static org.apache.hadoop.hdfs.server.federation.router.Quota.orByStorageType;
 import org.apache.hadoop.hdfs.server.federation.router.RouterAdminServer;
 import org.apache.hadoop.hdfs.server.federation.router.RouterPermissionChecker;
 import org.apache.hadoop.hdfs.server.federation.router.RouterQuotaUsage;
@@ -318,7 +319,8 @@ public class MountTablePBImpl extends MountTable implements PBRecord {
       quotaBuilder.setFileAndDirectoryCount(quota.getFileAndDirectoryCount())
           .setQuota(quota.getQuota()).setSpaceConsumed(quota.getSpaceConsumed())
           .setSpaceQuota(quota.getSpaceQuota());
-      if (quota.isTypeQuotaSet()) {
+      if (orByStorageType(t -> quota.getTypeQuota(t) != HdfsConstants.QUOTA_RESET
+          || quota.getTypeConsumed(t) != RouterQuotaUsage.QUOTA_USAGE_COUNT_DEFAULT)) {
         StorageTypeQuotaInfosProto.Builder infoBuilder =
             StorageTypeQuotaInfosProto.newBuilder();
         eachByStorageType(t -> infoBuilder.addTypeQuotaInfo(

@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.server.federation.store.records;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -25,17 +26,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
 import org.apache.hadoop.hdfs.server.federation.resolver.RemoteLocation;
 import org.apache.hadoop.hdfs.server.federation.resolver.order.DestinationOrder;
 import org.apache.hadoop.hdfs.server.federation.router.RouterQuotaUsage;
 import org.apache.hadoop.hdfs.server.federation.store.driver.StateStoreSerializer;
+import org.apache.hadoop.hdfs.server.federation.store.records.impl.pb.MountTablePBImpl;
 import org.apache.hadoop.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 
@@ -135,6 +139,47 @@ public class TestMountTable {
     assertEquals(NS_QUOTA, quotaGet.getQuota());
     assertEquals(SS_COUNT, quotaGet.getSpaceConsumed());
     assertEquals(SS_QUOTA, quotaGet.getSpaceQuota());
+  }
+
+  @Test
+  public void testSerializerFormats() throws IOException {
+    MountTablePBImpl record = (MountTablePBImpl) MountTable.newInstance(SRC, DST_MAP);
+    StateStoreSerializer serializer = StateStoreSerializer.getSerializer();
+    byte[] protoBytes = record.getProto().toByteArray();
+    String storedText = Base64.getEncoder().encodeToString(protoBytes);
+
+    assertArrayEquals(protoBytes, serializer.serialize(record));
+    assertEquals(storedText, serializer.serializeString(record));
+    MountTablePBImpl fromBytes = (MountTablePBImpl) serializer.deserialize(
+        serializer.serialize(record), MountTable.class);
+    MountTablePBImpl fromText = (MountTablePBImpl) serializer.deserialize(
+        storedText, MountTable.class);
+    assertEquals(record.getProto(), fromBytes.getProto());
+    assertEquals(record.getProto(), fromText.getProto());
+  }
+
+  @Test
+  public void testStorageTypeUsageWithoutQuota() throws IOException {
+    MountTable record = MountTable.newInstance(SRC, DST_MAP);
+    long[] usage = new long[StorageType.values().length];
+    usage[StorageType.DISK.ordinal()] = 7;
+    record.setQuota(new RouterQuotaUsage.Builder().typeConsumed(usage).build());
+    StateStoreSerializer serializer = StateStoreSerializer.getSerializer();
+    RouterQuotaUsage restored = serializer.deserialize(
+        serializer.serializeString(record), MountTable.class).getQuota();
+    assertEquals(7, restored.getTypeConsumed(StorageType.DISK));
+    assertEquals(HdfsConstants.QUOTA_RESET, restored.getTypeQuota(StorageType.DISK));
+  }
+
+  @Test
+  public void testZeroStorageTypeQuota() throws IOException {
+    MountTable record = MountTable.newInstance(SRC, DST_MAP);
+    record.setQuota(new RouterQuotaUsage.Builder().typeQuota(StorageType.SSD, 0).build());
+    StateStoreSerializer serializer = StateStoreSerializer.getSerializer();
+    RouterQuotaUsage restored = serializer.deserialize(
+        serializer.serializeString(record), MountTable.class).getQuota();
+    assertEquals(0, restored.getTypeQuota(StorageType.SSD));
+    assertEquals(HdfsConstants.QUOTA_RESET, restored.getTypeQuota(StorageType.DISK));
   }
 
   @Test

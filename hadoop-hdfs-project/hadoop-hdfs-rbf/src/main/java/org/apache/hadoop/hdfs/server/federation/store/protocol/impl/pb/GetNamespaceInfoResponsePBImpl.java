@@ -18,6 +18,7 @@
 package org.apache.hadoop.hdfs.server.federation.store.protocol.impl.pb;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -80,16 +81,15 @@ public class GetNamespaceInfoResponsePBImpl
 
   @Override
   public void setNamespaceInfo(Set<FederationNamespaceInfo> namespaceInfo) {
-    int index = 0;
+    List<FederationNamespaceInfoProto> infos = new ArrayList<>();
     for (FederationNamespaceInfo item : namespaceInfo) {
       FederationNamespaceInfoProto.Builder itemBuilder =
           FederationNamespaceInfoProto.newBuilder();
       itemBuilder.setClusterId(item.getClusterId());
       itemBuilder.setBlockPoolId(item.getBlockPoolId());
       itemBuilder.setNameserviceId(item.getNameserviceId());
-      this.translator.getBuilder().addNamespaceInfos(index,
-          itemBuilder.build());
-      index++;
+      infos.add(itemBuilder.build());
     }
+    this.translator.getBuilder().clearNamespaceInfos().addAllNamespaceInfos(infos);
   }
 }

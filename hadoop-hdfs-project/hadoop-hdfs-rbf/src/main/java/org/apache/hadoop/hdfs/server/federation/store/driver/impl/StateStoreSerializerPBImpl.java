@@ -20,14 +20,11 @@ package org.apache.hadoop.hdfs.server.federation.store.driver.impl;
 import java.io.IOException;
 
 import org.apache.commons.codec.binary.Base64;
-import org.apache.commons.codec.binary.StringUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hdfs.server.federation.store.driver.StateStoreSerializer;
 import org.apache.hadoop.hdfs.server.federation.store.records.BaseRecord;
 import org.apache.hadoop.hdfs.server.federation.store.records.impl.pb.PBRecord;
 import org.apache.hadoop.util.ReflectionUtils;
-
-import org.apache.hadoop.thirdparty.protobuf.Message;
 
 /**
  * Protobuf implementation of the State Store serializer.
@@ -75,41 +72,30 @@ public final class StateStoreSerializerPBImpl extends StateStoreSerializer {
 
   @Override
   public byte[] serialize(BaseRecord record) {
-    byte[] byteArray64 = null;
     if (record instanceof PBRecord) {
-      PBRecord recordPB = (PBRecord) record;
-      Message msg = recordPB.getProto();
-      byte[] byteArray = msg.toByteArray();
-      byteArray64 = Base64.encodeBase64(byteArray, false);
+      return ((PBRecord) record).getProto().toByteArray();
     }
-    return byteArray64;
+    return null;
   }
 
   @Override
   public String serializeString(BaseRecord record) {
-    byte[] byteArray64 = serialize(record);
-    String base64Encoded = StringUtils.newStringUtf8(byteArray64);
-    return base64Encoded;
+    return Base64.encodeBase64String(serialize(record));
   }
 
   @Override
   public <T extends BaseRecord> T deserialize(
       byte[] byteArray, Class<T> clazz) throws IOException {
-
-    T record = newRecord(clazz);
-    if (record instanceof PBRecord) {
-      PBRecord pbRecord = (PBRecord) record;
-      byte[] byteArray64 = Base64.encodeBase64(byteArray, false);
-      String base64Encoded = StringUtils.newStringUtf8(byteArray64);
-      pbRecord.readInstance(base64Encoded);
-    }
-    return record;
+    return deserialize(Base64.encodeBase64String(byteArray), clazz);
   }
 
   @Override
   public <T extends BaseRecord> T deserialize(String data, Class<T> clazz)
       throws IOException {
-    byte[] byteArray64 = Base64.decodeBase64(data);
-    return deserialize(byteArray64, clazz);
+    T record = newRecord(clazz);
+    if (record instanceof PBRecord) {
+      ((PBRecord) record).readInstance(data);
+    }
+    return record;
   }
 }
