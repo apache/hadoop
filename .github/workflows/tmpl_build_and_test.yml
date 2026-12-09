@@ -58,8 +58,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # --settings: resolve from Maven Central only (relative path, as jobs run in a container
-  # where ${{ github.workspace }} is the host path).
+  # --settings: resolve from Maven Central only, via Google's mirror of it (relative path,
+  # as jobs run in a container where ${{ github.workspace }} is the host path).
   # -Daether.connector.http.*: retry transient download failures and avoid reusing stale
   # connections; set here rather than in MAVEN_OPTS, which would replace the build image's
   # MAVEN_OPTS.

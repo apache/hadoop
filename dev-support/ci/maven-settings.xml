@@ -17,14 +17,23 @@
 -->
 <!--
   Maven settings used by GitHub Actions CI only (see .github/workflows/tmpl_build_and_test.yml).
-  Dependencies and plugins are resolved from Maven Central only: repositories declared in
-  Hadoop's own pom.xml (e.g. repository.jboss.org) or in the POMs of dependencies are blocked,
-  so an unreachable or slow third-party repository cannot fail or slow down the build.
+  Dependencies and plugins are resolved from Maven Central only, through Google's mirror of it,
+  because repo.maven.apache.org intermittently fails concurrent CI jobs with cold caches.
+  Repositories declared in Hadoop's own pom.xml (e.g. repository.jboss.org) or in the POMs of
+  dependencies are blocked, so an unreachable or slow third-party repository cannot fail or
+  slow down the build.
 -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
           xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
   <mirrors>
+    <mirror>
+      <!-- See https://storage-download.googleapis.com/maven-central/index.html -->
+      <id>gcs-maven-central-mirror</id>
+      <mirrorOf>central</mirrorOf>
+      <name>GCS Maven Central mirror</name>
+      <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+    </mirror>
     <mirror>
       <id>block-non-central</id>
       <mirrorOf>external:*,!central</mirrorOf>
