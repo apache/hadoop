@@ -102,6 +102,14 @@ public abstract class FSDataOutputStreamBuilder
   public abstract B getThisBuilder();
 
   /**
+   * Construct a builder that does not perform file system operations.
+   */
+  FSDataOutputStreamBuilder(@Nonnull Path p) {
+    super(checkNotNull(p));
+    fs = null;
+  }
+
+  /**
    * Construct from a {@link FileContext}.
    *
    * @param fc FileContext

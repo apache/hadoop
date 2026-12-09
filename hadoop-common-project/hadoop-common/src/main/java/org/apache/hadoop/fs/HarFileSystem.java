@@ -414,12 +414,6 @@ public class HarFileSystem extends FileSystem {
     return new Path(uri.getScheme(), harAuth, tmpURI.getPath());
   }
 
-  // the path of a har URI is the path in the underlying filesystem,
-  // so drop the har scheme and authority before passing it down
-  private Path getUnderlyingPath(Path path) {
-    return new Path(makeQualified(path).toUri().getPath());
-  }
-
   /**
    * Fix offset and length of block locations.
    * Note that this method modifies the original array.
@@ -1300,7 +1294,7 @@ public class HarFileSystem extends FileSystem {
   @SuppressWarnings("deprecation")
   @Override
   public long getDefaultBlockSize(Path f) {
-    return fs.getDefaultBlockSize(getUnderlyingPath(f));
+    return fs.getDefaultBlockSize(f);
   }
 
   @SuppressWarnings("deprecation")
@@ -1311,6 +1305,39 @@ public class HarFileSystem extends FileSystem {
 
   @Override
   public short getDefaultReplication(Path f) {
-    return fs.getDefaultReplication(getUnderlyingPath(f));
+    return fs.getDefaultReplication(f);
+  }
+
+  @Override
+  public FSDataOutputStreamBuilder createFile(Path path) {
+    return new HarOutputStreamBuilder(path).create().overwrite(true);
+  }
+
+  @Override
+  public FSDataOutputStreamBuilder appendFile(Path path) {
+    return new HarOutputStreamBuilder(path).append();
+  }
+
+  /**
+   * Reject writes at build time without consulting defaults for a virtual
+   * archive member, which may not have a backing file system path.
+   */
+  private static final class HarOutputStreamBuilder extends
+      FSDataOutputStreamBuilder<FSDataOutputStream, HarOutputStreamBuilder> {
+
+    private HarOutputStreamBuilder(Path path) {
+      super(path);
+    }
+
+    @Override
+    public HarOutputStreamBuilder getThisBuilder() {
+      return this;
+    }
+
+    @Override
+    public FSDataOutputStream build() throws IOException {
+      rejectUnknownMandatoryKeys(Collections.emptySet(), " for " + getPath());
+      throw new IOException("Har: write not allowed.");
+    }
   }
 }
