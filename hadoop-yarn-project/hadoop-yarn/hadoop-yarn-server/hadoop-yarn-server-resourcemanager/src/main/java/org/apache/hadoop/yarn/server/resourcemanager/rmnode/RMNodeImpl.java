@@ -25,6 +25,7 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -182,9 +183,10 @@ public class RMNodeImpl implements RMNode, EventHandler<RMNodeEvent> {
   private final List<ApplicationId> finishedApplications =
       new ArrayList<ApplicationId>();
 
-  /* the list of applications that are running on this node */
-  private final List<ApplicationId> runningApplications =
-      new ArrayList<ApplicationId>();
+  /* the applications that are running on this node; a set, so that an app
+   * reported again (e.g. on NM reconnect) is not tracked twice */
+  private final Set<ApplicationId> runningApplications =
+      new LinkedHashSet<ApplicationId>();
   
   private final Map<ContainerId, Container> toBeUpdatedContainers =
       new HashMap<>();

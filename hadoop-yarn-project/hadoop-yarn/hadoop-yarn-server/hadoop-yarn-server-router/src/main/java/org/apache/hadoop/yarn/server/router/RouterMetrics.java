@@ -59,11 +59,11 @@ public final class RouterMetrics {
   private MutableGaugeInt numGetClusterNodesFailedRetrieved;
   @Metric("# of getNodeToLabels failed to be retrieved")
   private MutableGaugeInt numGetNodeToLabelsFailedRetrieved;
-  @Metric("# of getNodeToLabels failed to be retrieved")
+  @Metric("# of getLabelsToNodes failed to be retrieved")
   private MutableGaugeInt numGetLabelsToNodesFailedRetrieved;
   @Metric("# of getClusterNodeLabels failed to be retrieved")
   private MutableGaugeInt numGetClusterNodeLabelsFailedRetrieved;
-  @Metric("# of getApplicationAttemptReports failed to be retrieved")
+  @Metric("# of getApplicationAttemptReport failed to be retrieved")
   private MutableGaugeInt numAppAttemptReportFailedRetrieved;
   @Metric("# of getQueueUserAcls failed to be retrieved")
   private MutableGaugeInt numGetQueueUserAclsFailedRetrieved;
@@ -79,7 +79,7 @@ public final class RouterMetrics {
   private MutableGaugeInt numFailAppAttemptFailedRetrieved;
   @Metric("# of updateApplicationPriority failed to be retrieved")
   private MutableGaugeInt numUpdateAppPriorityFailedRetrieved;
-  @Metric("# of updateApplicationPriority failed to be retrieved")
+  @Metric("# of updateApplicationTimeouts failed to be retrieved")
   private MutableGaugeInt numUpdateAppTimeoutsFailedRetrieved;
   @Metric("# of signalToContainer failed to be retrieved")
   private MutableGaugeInt numSignalToContainerFailedRetrieved;
@@ -101,7 +101,7 @@ public final class RouterMetrics {
   private MutableGaugeInt numGetNewReservationFailedRetrieved;
   @Metric("# of submitReservation failed to be retrieved")
   private MutableGaugeInt numSubmitReservationFailedRetrieved;
-  @Metric("# of submitReservation failed to be retrieved")
+  @Metric("# of updateReservation failed to be retrieved")
   private MutableGaugeInt numUpdateReservationFailedRetrieved;
   @Metric("# of deleteReservation failed to be retrieved")
   private MutableGaugeInt numDeleteReservationFailedRetrieved;
@@ -133,7 +133,7 @@ public final class RouterMetrics {
   private MutableGaugeInt numGetDelegationTokenFailedRetrieved;
   @Metric("# of renewDelegationToken failed to be retrieved")
   private MutableGaugeInt numRenewDelegationTokenFailedRetrieved;
-  @Metric("# of renewDelegationToken failed to be retrieved")
+  @Metric("# of cancelDelegationToken failed to be retrieved")
   private MutableGaugeInt numCancelDelegationTokenFailedRetrieved;
   @Metric("# of dumpSchedulerLogs failed to be retrieved")
   private MutableGaugeInt numDumpSchedulerLogsFailedRetrieved;
@@ -173,9 +173,9 @@ public final class RouterMetrics {
   private MutableGaugeInt numAddToClusterNodeLabelsFailedRetrieved;
   @Metric("# of removeFromClusterNodeLabels failed to be retrieved")
   private MutableGaugeInt numRemoveFromClusterNodeLabelsFailedRetrieved;
-  @Metric("# of numUpdateSchedulerConfiguration failed to be retrieved")
+  @Metric("# of updateSchedulerConfiguration failed to be retrieved")
   private MutableGaugeInt numUpdateSchedulerConfigurationFailedRetrieved;
-  @Metric("# of numGetSchedulerConfiguration failed to be retrieved")
+  @Metric("# of getSchedulerConfiguration failed to be retrieved")
   private MutableGaugeInt numGetSchedulerConfigurationFailedRetrieved;
   @Metric("# of getClusterInfo failed to be retrieved")
   private MutableGaugeInt numGetClusterInfoFailedRetrieved;
@@ -213,7 +213,7 @@ public final class RouterMetrics {
   private MutableRate totalSucceededGetClusterNodesRetrieved;
   @Metric("Total number of successful Retrieved getNodeToLabels and latency(ms)")
   private MutableRate totalSucceededGetNodeToLabelsRetrieved;
-  @Metric("Total number of successful Retrieved getNodeToLabels and latency(ms)")
+  @Metric("Total number of successful Retrieved getLabelsToNodes and latency(ms)")
   private MutableRate totalSucceededGetLabelsToNodesRetrieved;
   @Metric("Total number of successful Retrieved getClusterNodeLabels and latency(ms)")
   private MutableRate totalSucceededGetClusterNodeLabelsRetrieved;
@@ -2246,7 +2246,7 @@ public final class RouterMetrics {
     numUpdateAppPriorityFailedRetrieved.incr();
   }
 
-  public void incrUpdateApplicationTimeoutsRetrieved() {
+  public void incrUpdateApplicationTimeoutsFailedRetrieved() {
     numUpdateAppTimeoutsFailedRetrieved.incr();
   }
 

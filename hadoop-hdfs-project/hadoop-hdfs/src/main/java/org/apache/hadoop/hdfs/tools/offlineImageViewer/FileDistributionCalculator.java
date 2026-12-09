@@ -146,6 +146,7 @@ final class FileDistributionCalculator {
 
       if (i % (1 << 20) == 0) {
         out.println("Processed " + i + " inodes.");
+        out.flush();
       }
     }
   }

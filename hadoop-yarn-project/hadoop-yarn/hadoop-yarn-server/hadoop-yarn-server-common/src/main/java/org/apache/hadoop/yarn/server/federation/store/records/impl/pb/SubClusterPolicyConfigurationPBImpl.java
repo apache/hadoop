@@ -96,7 +96,7 @@ public class SubClusterPolicyConfigurationPBImpl
   public void setQueue(String queueName) {
     maybeInitBuilder();
     if (queueName == null) {
-      builder.clearType();
+      builder.clearQueue();
       return;
     }
     builder.setQueue(queueName);

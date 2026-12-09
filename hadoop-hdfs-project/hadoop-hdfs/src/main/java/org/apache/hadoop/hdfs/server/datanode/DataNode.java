@@ -102,9 +102,7 @@ import static org.apache.hadoop.util.Time.now;
 
 import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.DF;
-import org.apache.hadoop.fs.DU;
 import org.apache.hadoop.fs.GetSpaceUsed;
-import org.apache.hadoop.fs.WindowsGetSpaceUsed;
 import org.apache.hadoop.hdfs.protocol.proto.ReconfigurationProtocolProtos.ReconfigurationProtocolService;
 
 import java.io.BufferedOutputStream;
@@ -1000,11 +998,8 @@ public class DataNode extends ReconfigurableBase
       } else if (property.equals(FS_GETSPACEUSED_CLASSNAME)) {
         Class<? extends GetSpaceUsed> klass;
         if (newVal == null) {
-          if (Shell.WINDOWS) {
-            klass = DU.class;
-          } else {
-            klass = WindowsGetSpaceUsed.class;
-          }
+          // Use the same platform default as GetSpaceUsed.Builder.
+          klass = new GetSpaceUsed.Builder().getKlass();
         } else {
           klass = Class.forName(newVal).asSubclass(GetSpaceUsed.class);
         }
