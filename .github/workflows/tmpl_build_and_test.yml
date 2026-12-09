@@ -58,15 +58,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # --settings: resolve from Maven Central only, via Google's mirror of it (relative path,
-  # as jobs run in a container where ${{ github.workspace }} is the host path).
-  # -Daether.connector.http.*: retry transient download failures and avoid reusing stale
-  # connections; set here rather than in MAVEN_OPTS, which would replace the build image's
-  # MAVEN_OPTS.
+  # -Daether.connector.http.*: retry transient download failures. Set here, not in
+  # MAVEN_OPTS, so as not to replace the build image's MAVEN_OPTS.
   MAVEN_ARGS:
     --batch-mode
     --no-transfer-progress
-    --settings dev-support/ci/maven-settings.xml
+    --settings .github/maven/google-mirror-settings.xml
     -Daether.connector.http.connectionMaxTtl=25
     -Daether.connector.http.retryHandler.count=5
     -Daether.connector.http.retryHandler.intervalMax=30000
