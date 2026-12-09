@@ -27,6 +27,7 @@ import java.util.Vector;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.BufferedFSInputStream;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileStatus;
@@ -525,8 +526,8 @@ public class SFTPFileSystem extends FileSystem {
     } catch (SftpException e) {
       throw new IOException(e);
     }
-    return new FSDataInputStream(
-        new SFTPInputStream(channel, absolute, statistics)){
+    return new FSDataInputStream(new BufferedFSInputStream(
+        new SFTPInputStream(channel, absolute, statistics), bufferSize)){
       @Override
       public void close() throws IOException {
         try {
