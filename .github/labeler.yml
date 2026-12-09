@@ -20,8 +20,6 @@
 # Pull Request Labeler Github Action Configuration: https://github.com/marketplace/actions/labeler
 # Uses the actions/labeler v5+ format; see .github/workflows/labeler.yml.
 
-trunk:
-  - base-branch: '^trunk$'
 INFRA:
   - changed-files:
       - any-glob-to-any-file:
