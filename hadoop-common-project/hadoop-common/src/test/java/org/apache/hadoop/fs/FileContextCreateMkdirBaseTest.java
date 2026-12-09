@@ -17,11 +17,17 @@
  */
 package org.apache.hadoop.fs;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.EnumSet;
 
+import org.apache.hadoop.HadoopIllegalArgumentException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -222,6 +228,54 @@ public abstract class FileContextCreateMkdirBaseTest {
     Path f = getTestRootPath(fc,"NonExisting/foo");
     createFile(fc, f);
     assertTrue(isFile(fc, f));
+  }
+
+  @Test
+  public void testCreateBlockSizeNotMultipleOfChecksumSize() throws Exception {
+    Path f = getTestRootPath(fc, "foo");
+    long unalignedBlockSize = unalignedBlockSize(f);
+    intercept(HadoopIllegalArgumentException.class,
+        "blockSize should be a multiple of checksumsize",
+        "Create with a blockSize that is not a multiple of the" +
+            " checksum size should have failed",
+        () -> fc.create(f, EnumSet.of(CreateFlag.CREATE),
+            Options.CreateOpts.blockSize(unalignedBlockSize)));
+    assertFalse(exists(fc, f));
+  }
+
+  @Test
+  public void testOverwriteBlockSizeNotMultipleOfChecksumSize() throws Exception {
+    Path f = getTestRootPath(fc, "foo");
+    final byte[] data = "existing".getBytes(StandardCharsets.UTF_8);
+    try (FSDataOutputStream out = fc.create(f, EnumSet.of(CreateFlag.CREATE))) {
+      out.write(data);
+    }
+    long unalignedBlockSize = unalignedBlockSize(f);
+    intercept(HadoopIllegalArgumentException.class,
+        "blockSize should be a multiple of checksumsize",
+        "Overwrite with a blockSize that is not a multiple of the" +
+            " checksum size should have failed",
+        () -> fc.create(f, EnumSet.of(CreateFlag.CREATE, CreateFlag.OVERWRITE),
+            Options.CreateOpts.blockSize(unalignedBlockSize)));
+    try (FSDataInputStream in = fc.open(f)) {
+      final byte[] actual = new byte[data.length];
+      in.readFully(actual);
+      assertArrayEquals(data, actual, "existing file was modified");
+    }
+  }
+
+  /**
+   * A block size that the checksum size of the file system under test does
+   * not divide. Derived from the server defaults so a subclass configuring a
+   * different {@code io.bytes.per.checksum} does not turn this into a false
+   * failure. The caller must not override the checksum parameters, or the
+   * server default may differ from the effective value.
+   */
+  private long unalignedBlockSize(Path f) throws IOException {
+    int bytesPerChecksum = fc.getServerDefaults(f).getBytesPerChecksum();
+    assumeTrue(bytesPerChecksum > 1,
+        "A checksum size of 1 divides every block size");
+    return bytesPerChecksum + 1L;
   }
 
   private Path getTestRootPath(FileContext fc) {

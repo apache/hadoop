@@ -58,9 +58,15 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # -Daether.connector.http.*: retry transient download failures. Set here, not in
+  # MAVEN_OPTS, so as not to replace the build image's MAVEN_OPTS.
   MAVEN_ARGS:
     --batch-mode
     --no-transfer-progress
+    --settings .github/maven/google-mirror-settings.xml
+    -Daether.connector.http.connectionMaxTtl=25
+    -Daether.connector.http.retryHandler.count=5
+    -Daether.connector.http.retryHandler.intervalMax=30000
     -Pyarn-ui
     -Pnative
     -Drequire.test.libhadoop
