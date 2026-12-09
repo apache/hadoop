@@ -1365,14 +1365,16 @@ public class RawLocalFileSystem extends FileSystem {
   private FileStatus deprecatedGetFileLinkStatusInternal(final Path f)
       throws IOException {
     String target = FileUtil.readLink(pathToFile(f));
+    if (target.isEmpty()) {
+      return getFileStatus(f);
+    }
+    // Qualify relative links before stripping URI metadata. Use path
+    // components so decoded separators cannot be parsed as an authority.
+    Path linkPath = makeQualified(
+        Path.getPathWithoutSchemeAndAuthority(makeQualified(f)));
 
     try {
       FileStatus fs = getFileStatus(f);
-      // If f refers to a regular file or directory
-      if (target.isEmpty()) {
-        return fs;
-      }
-      // Otherwise f refers to a symlink
       return new FileStatus(fs.getLen(),
           false,
           fs.getReplication(),
@@ -1383,7 +1385,7 @@ public class RawLocalFileSystem extends FileSystem {
           fs.getOwner(),
           fs.getGroup(),
           new Path(target),
-          makeQualified(new Path(f.toUri().getPath())));
+          linkPath);
     } catch (FileNotFoundException e) {
       /* The exists method in the File class returns false for dangling
        * links so we can get a FileNotFoundException for links that exist.
@@ -1391,13 +1393,8 @@ public class RawLocalFileSystem extends FileSystem {
        * the readBasicFileAttributes method in java.nio.file.attributes
        * when available.
        */
-      if (!target.isEmpty()) {
-        return new FileStatus(0, false, 0, 0, 0, 0, FsPermission.getDefault(),
-            "", "", new Path(target),
-            makeQualified(new Path(f.toUri().getPath())));
-      }
-      // f refers to a file or directory that does not exist
-      throw e;
+      return new FileStatus(0, false, 0, 0, 0, 0, FsPermission.getDefault(),
+          "", "", new Path(target), linkPath);
     }
   }
   /**
