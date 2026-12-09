@@ -671,6 +671,7 @@ public class TestYarnServerApiClasses {
     restored.setPageSize(7);
     assertEquals(1, restored.getFederationQueueWeights().size());
     assertEquals(1, restored.getProto().getFederationQueueWeightsCount());
+    // A repeated getProto() must not append the cached weights again.
     assertEquals(1, restored.getProto().getFederationQueueWeightsCount());
     restored.setFederationQueueWeights(null);
     assertEquals(0, restored.getProto().getFederationQueueWeightsCount());
@@ -700,12 +701,20 @@ public class TestYarnServerApiClasses {
     NodeHeartbeatRequestPBImpl restoredRequest = new NodeHeartbeatRequestPBImpl(request.getProto());
     restoredRequest.setRegisteringCollectors(Map.of());
     assertEquals(0, restoredRequest.getProto().getRegisteringCollectorsCount());
+    restoredRequest = new NodeHeartbeatRequestPBImpl(request.getProto());
+    restoredRequest.setRegisteringCollectors(null);
+    assertNull(restoredRequest.getRegisteringCollectors());
+    assertEquals(0, restoredRequest.getProto().getRegisteringCollectorsCount());
 
     NodeHeartbeatResponsePBImpl response = new NodeHeartbeatResponsePBImpl();
     response.setAppCollectors(collectors);
     NodeHeartbeatResponsePBImpl restoredResponse =
         new NodeHeartbeatResponsePBImpl(response.getProto());
     restoredResponse.setAppCollectors(Map.of());
+    assertEquals(0, restoredResponse.getProto().getAppCollectorsCount());
+    restoredResponse = new NodeHeartbeatResponsePBImpl(response.getProto());
+    restoredResponse.setAppCollectors(null);
+    assertNull(restoredResponse.getAppCollectors());
     assertEquals(0, restoredResponse.getProto().getAppCollectorsCount());
   }
 }
