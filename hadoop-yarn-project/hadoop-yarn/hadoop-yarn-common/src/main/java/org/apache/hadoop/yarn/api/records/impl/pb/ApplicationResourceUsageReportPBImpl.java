@@ -26,9 +26,11 @@ import org.apache.hadoop.yarn.api.records.ResourceInformation;
 import org.apache.hadoop.yarn.proto.YarnProtos.ApplicationResourceUsageReportProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.ApplicationResourceUsageReportProtoOrBuilder;
 import org.apache.hadoop.yarn.proto.YarnProtos.ResourceProto;
+import org.apache.hadoop.yarn.proto.YarnProtos.StringLongMapProto;
 
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
 
+import java.util.List;
 import java.util.Map;
 
 @Private
@@ -97,12 +99,15 @@ extends ApplicationResourceUsageReport {
     if (this.neededResources != null) {
       builder.setNeededResources(convertToProtoFormat(this.neededResources));
     }
+    // Convert before clearing: an unloaded map getter decodes the builder.
+    List<StringLongMapProto> usage =
+        ProtoUtils.convertMapToStringLongMapProtoList(getResourceSecondsMap());
+    List<StringLongMapProto> preemptedUsage =
+        ProtoUtils.convertMapToStringLongMapProtoList(getPreemptedResourceSecondsMap());
     builder.clearApplicationResourceUsageMap();
-    builder.addAllApplicationResourceUsageMap(
-        ProtoUtils.convertMapToStringLongMapProtoList(getResourceSecondsMap()));
+    builder.addAllApplicationResourceUsageMap(usage);
     builder.clearApplicationPreemptedResourceUsageMap();
-    builder.addAllApplicationPreemptedResourceUsageMap(
-        ProtoUtils.convertMapToStringLongMapProtoList(getPreemptedResourceSecondsMap()));
+    builder.addAllApplicationPreemptedResourceUsageMap(preemptedUsage);
 
     builder.setMemorySeconds(this.getMemorySeconds());
     builder.setVcoreSeconds(this.getVcoreSeconds());
