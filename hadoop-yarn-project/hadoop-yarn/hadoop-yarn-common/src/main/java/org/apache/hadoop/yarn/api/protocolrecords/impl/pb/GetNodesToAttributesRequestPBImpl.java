@@ -68,7 +68,7 @@ public class GetNodesToAttributesRequestPBImpl
   }
 
   private void mergeLocalToBuilder() {
-    if (hostNames != null && !hostNames.isEmpty()) {
+    if (hostNames != null) {
       builder.clearHostnames();
       builder.addAllHostnames(hostNames);
     }
@@ -98,7 +98,7 @@ public class GetNodesToAttributesRequestPBImpl
   @Override
   public void setHostNames(Set<String> hostnames) {
     maybeInitBuilder();
-    if (hostNames == null) {
+    if (hostnames == null) {
       builder.clearHostnames();
     }
     this.hostNames = hostnames;

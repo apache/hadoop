@@ -143,8 +143,8 @@ public class AppCollectorDataPBImpl extends AppCollectorData {
   @Override
   public long getVersion() {
     AppCollectorDataProtoOrBuilder p = viaProto ? proto : builder;
-    if (this.version == null && p.hasRmIdentifier()) {
-      this.version = p.getRmIdentifier();
+    if (this.version == null && p.hasVersion()) {
+      this.version = p.getVersion();
     }
     if (this.version != null) {
       return this.version;

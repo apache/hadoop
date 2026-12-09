@@ -123,7 +123,7 @@ public class RegisterDistributedSchedulingAMResponsePBImpl extends
   @Override
   public void setRegisterResponse(RegisterApplicationMasterResponse resp) {
     maybeInitBuilder();
-    if (registerApplicationMasterResponse == null) {
+    if (resp == null) {
       builder.clearRegisterResponse();
     }
     this.registerApplicationMasterResponse = resp;
@@ -150,7 +150,7 @@ public class RegisterDistributedSchedulingAMResponsePBImpl extends
   @Override
   public void setMaxContainerResource(Resource maxResource) {
     maybeInitBuilder();
-    if (maxContainerResource == null) {
+    if (maxResource == null) {
       builder.clearMaxContainerResource();
     }
     this.maxContainerResource = maxResource;
@@ -177,7 +177,7 @@ public class RegisterDistributedSchedulingAMResponsePBImpl extends
   @Override
   public void setMinContainerResource(Resource minResource) {
     maybeInitBuilder();
-    if (minContainerResource == null) {
+    if (minResource == null) {
       builder.clearMinContainerResource();
     }
     this.minContainerResource = minResource;
@@ -204,7 +204,7 @@ public class RegisterDistributedSchedulingAMResponsePBImpl extends
   @Override
   public void setIncrContainerResource(Resource incrResource) {
     maybeInitBuilder();
-    if (incrContainerResource == null) {
+    if (incrResource == null) {
       builder.clearIncrContainerResource();
     }
     this.incrContainerResource = incrResource;

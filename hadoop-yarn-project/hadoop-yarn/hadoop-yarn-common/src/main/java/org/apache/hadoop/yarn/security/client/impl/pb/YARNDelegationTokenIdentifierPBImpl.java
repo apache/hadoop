@@ -105,7 +105,7 @@ public class YARNDelegationTokenIdentifierPBImpl extends YARNDelegationTokenIden
       builder.clearRenewer();
       return;
     }
-    builder.setOwner(renewer.toString());
+    builder.setRenewer(super.getRenewer().toString());
   }
 
   @Override

@@ -146,7 +146,7 @@ public class GetNewApplicationResponsePBImpl extends GetNewApplicationResponse {
   @Override
   public void setMaximumResourceCapability(Resource capability) {
     maybeInitBuilder();
-    if(maximumResourceCapability == null) {
+    if (capability == null) {
       builder.clearMaximumCapability();
     }
     this.maximumResourceCapability = capability;

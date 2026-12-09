@@ -112,7 +112,7 @@ public class ApplicationAttemptStartDataPBImpl extends
       return this.masterContainerId;
     }
     ApplicationAttemptStartDataProtoOrBuilder p = viaProto ? proto : builder;
-    if (!p.hasApplicationAttemptId()) {
+    if (!p.hasMasterContainerId()) {
       return null;
     }
     this.masterContainerId = convertFromProtoFormat(p.getMasterContainerId());

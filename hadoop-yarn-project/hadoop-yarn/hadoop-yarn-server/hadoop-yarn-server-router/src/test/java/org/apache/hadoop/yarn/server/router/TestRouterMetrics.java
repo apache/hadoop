@@ -411,7 +411,7 @@ public class TestRouterMetrics {
 
     public void getUpdateApplicationTimeouts() {
       LOG.info("Mocked: failed updateApplicationTimeouts call");
-      metrics.incrUpdateApplicationTimeoutsRetrieved();
+      metrics.incrUpdateApplicationTimeoutsFailedRetrieved();
     }
 
     public void getSignalContainer() {

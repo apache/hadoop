@@ -105,7 +105,7 @@ public class CollectorInfoPBImpl extends CollectorInfo {
   @Override
   public void setCollectorAddr(String addr) {
     maybeInitBuilder();
-    if (collectorAddr == null) {
+    if (addr == null) {
       builder.clearCollectorAddr();
     }
     this.collectorAddr = addr;

@@ -115,11 +115,11 @@ public class BatchSaveFederationQueuePoliciesRequestPBImpl
 
   @Override
   public void setFederationQueueWeights(List<FederationQueueWeight> pFederationQueueWeights) {
+    if (pFederationQueueWeights == null) {
+      throw new IllegalArgumentException("federationQueueWeights cannot be null");
+    }
     if (federationQueueWeights == null) {
       federationQueueWeights = new ArrayList<>();
-    }
-    if(federationQueueWeights == null) {
-      throw new IllegalArgumentException("federationQueueWeights cannot be null");
     }
     federationQueueWeights.clear();
     federationQueueWeights.addAll(pFederationQueueWeights);
