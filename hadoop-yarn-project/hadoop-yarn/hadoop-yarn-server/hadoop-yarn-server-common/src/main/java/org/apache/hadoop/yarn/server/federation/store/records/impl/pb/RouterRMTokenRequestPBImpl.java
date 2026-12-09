@@ -90,11 +90,11 @@ public class RouterRMTokenRequestPBImpl extends RouterRMTokenRequest {
   @Override
   public void setRouterStoreToken(RouterStoreToken storeToken) {
     maybeInitBuilder();
+    this.routerStoreToken = storeToken;
     if (storeToken == null) {
       builder.clearRouterStoreToken();
       return;
     }
-    this.routerStoreToken = storeToken;
     this.builder.setRouterStoreToken(convertToProtoFormat(storeToken));
   }
 

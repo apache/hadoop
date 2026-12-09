@@ -151,22 +151,22 @@ public class RouterStoreTokenPBImpl extends RouterStoreToken {
   @Override
   public void setIdentifier(YARNDelegationTokenIdentifier identifier) {
     maybeInitBuilder();
+    this.rMDelegationTokenIdentifier = identifier;
     if(identifier == null) {
       builder.clearTokenIdentifier();
       return;
     }
-    this.rMDelegationTokenIdentifier = identifier;
     this.builder.setTokenIdentifier(identifier.getProto());
   }
 
   @Override
   public void setRenewDate(Long renewDate) {
     maybeInitBuilder();
+    this.renewDate = renewDate;
     if(renewDate == null) {
       builder.clearRenewDate();
       return;
     }
-    this.renewDate = renewDate;
     this.builder.setRenewDate(renewDate);
   }
   @Override
@@ -185,11 +185,11 @@ public class RouterStoreTokenPBImpl extends RouterStoreToken {
   @Override
   public void setTokenInfo(String tokenInfo) {
     maybeInitBuilder();
+    this.tokenInfo = tokenInfo;
     if (tokenInfo == null) {
       builder.clearTokenInfo();
       return;
     }
-    this.tokenInfo = tokenInfo;
     this.builder.setTokenInfo(tokenInfo);
   }
 

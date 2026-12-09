@@ -308,12 +308,10 @@ public class NodeHeartbeatRequestPBImpl extends NodeHeartbeatRequest {
   @Override
   public void setRegisteringCollectors(
       Map<ApplicationId, AppCollectorData> registeredCollectors) {
-    if (registeredCollectors == null || registeredCollectors.isEmpty()) {
-      return;
+    if (registeredCollectors != null) {
+      maybeInitBuilder();
+      this.registeringCollectors = new HashMap<>(registeredCollectors);
     }
-    maybeInitBuilder();
-    this.registeringCollectors = new HashMap<>();
-    this.registeringCollectors.putAll(registeredCollectors);
   }
 
   private NodeStatusPBImpl convertFromProtoFormat(NodeStatusProto p) {
@@ -450,6 +448,7 @@ public class NodeHeartbeatRequestPBImpl extends NodeHeartbeatRequest {
   @Override
   public void setLogAggregationReportsForApps(
       List<LogAggregationReport> logAggregationStatusForApps) {
+    maybeInitBuilder();
     if(logAggregationStatusForApps == null) {
       builder.clearLogAggregationReportsForApps();
     }

@@ -175,13 +175,7 @@ public abstract class ResourceUtilization implements
     result = prime * result + getVirtualMemory();
     result = prime * result + getPhysicalMemory();
     result = 31 * result + Float.valueOf(getCPU()).hashCode();
-    if (customResources != null && !customResources.isEmpty()) {
-      for (Map.Entry<String, Float> entry : customResources.entrySet()) {
-        result = 31 * result +
-            customResources.get(entry.getKey()).hashCode();
-      }
-    }
-    return result;
+    return 31 * result + getCustomResources().hashCode();
   }
 
   @Override
@@ -199,7 +193,7 @@ public abstract class ResourceUtilization implements
     if (getVirtualMemory() != other.getVirtualMemory()
         || getPhysicalMemory() != other.getPhysicalMemory()
         || getCPU() != other.getCPU()
-        || !customResources.equals(other.customResources)) {
+        || !getCustomResources().equals(other.getCustomResources())) {
       return false;
     }
     return true;

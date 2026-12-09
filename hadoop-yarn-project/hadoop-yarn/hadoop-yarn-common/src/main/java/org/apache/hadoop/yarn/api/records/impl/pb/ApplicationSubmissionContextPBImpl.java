@@ -141,7 +141,7 @@ extends ApplicationSubmissionContext {
     if (this.resource != null) {
       builder.setResource(convertToProtoFormat(this.resource));
     }
-    if (this.applicationTags != null && !this.applicationTags.isEmpty()) {
+    if (this.applicationTags != null) {
       builder.clearApplicationTags();
       builder.addAllApplicationTags(this.applicationTags);
     }
@@ -408,11 +408,10 @@ extends ApplicationSubmissionContext {
   @Override
   public synchronized void setReservationID(ReservationId reservationID) {
     maybeInitBuilder();
+    this.reservationId = reservationID;
     if (reservationID == null) {
       builder.clearReservationId();
-      return;
     }
-    this.reservationId = reservationID;
   }
 
   @Override
@@ -627,8 +626,7 @@ extends ApplicationSubmissionContext {
       return;
     }
     initApplicationTimeout();
-    this.applicationTimeouts.clear();
-    this.applicationTimeouts.putAll(appTimeouts);
+    ProtoUtils.replaceContents(this.applicationTimeouts, appTimeouts);
   }
 
   private void addApplicationTimeouts() {
@@ -735,8 +733,7 @@ extends ApplicationSubmissionContext {
       return;
     }
     initApplicationSchedulingProperties();
-    this.schedulingProperties.clear();
-    this.schedulingProperties.putAll(schedulingPropertyMap);
+    ProtoUtils.replaceContents(this.schedulingProperties, schedulingPropertyMap);
   }
 
   @VisibleForTesting

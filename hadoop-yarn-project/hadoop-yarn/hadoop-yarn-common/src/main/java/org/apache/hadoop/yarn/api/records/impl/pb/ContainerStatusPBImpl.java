@@ -53,7 +53,7 @@ public class ContainerStatusPBImpl extends ContainerStatus {
   private static final String HOST = "HOST";
   private static final String IPS = "IPS";
   private static final String PORTS = "PORTS";
-  private Map<String, String> containerAttributes = new HashMap<>();
+  private Map<String, String> containerAttributes;
 
 
   public ContainerStatusPBImpl() {
@@ -109,7 +109,7 @@ public class ContainerStatusPBImpl extends ContainerStatus {
     if (containerId != null) {
       builder.setContainerId(convertToProtoFormat(this.containerId));
     }
-    if (containerAttributes != null && !containerAttributes.isEmpty()) {
+    if (containerAttributes != null) {
       addContainerAttributesToProto();
     }
   }
@@ -132,9 +132,6 @@ public class ContainerStatusPBImpl extends ContainerStatus {
   private void addContainerAttributesToProto() {
     maybeInitBuilder();
     builder.clearContainerAttributes();
-    if (containerAttributes == null) {
-      return;
-    }
     Iterable<YarnProtos.StringStringMapProto> iterable =
         new Iterable<YarnProtos.StringStringMapProto>() {
 
@@ -171,6 +168,10 @@ public class ContainerStatusPBImpl extends ContainerStatus {
   }
 
   private void initContainerAttributes() {
+    if (containerAttributes != null) {
+      return;
+    }
+    containerAttributes = new HashMap<>();
     ContainerStatusProtoOrBuilder p = viaProto ? proto : builder;
     List<YarnProtos.StringStringMapProto> list = p.getContainerAttributesList();
     for (YarnProtos.StringStringMapProto c : list) {
@@ -302,19 +303,19 @@ public class ContainerStatusPBImpl extends ContainerStatus {
 
   @Override
   public synchronized List<String> getIPs() {
-    if (!containerAttributes.containsKey(IPS)) {
-      initContainerAttributes();
+    initContainerAttributes();
+    String ips = containerAttributes.get(IPS);
+    if (ips == null) {
+      return null;
     }
-    String ips = containerAttributes.get((IPS));
-    return ips == null ? null :  Arrays.asList(ips.split(","));
+    return ips.isEmpty() ? List.of() : Arrays.asList(ips.split(","));
   }
 
   @Override
   public synchronized void setIPs(List<String> ips) {
-    maybeInitBuilder();
+    initContainerAttributes();
     if (ips == null) {
       containerAttributes.remove(IPS);
-      addContainerAttributesToProto();
       return;
     }
     containerAttributes.put(IPS, StringUtils.join(",", ips));
@@ -322,16 +323,14 @@ public class ContainerStatusPBImpl extends ContainerStatus {
 
   @Override
   public synchronized String getExposedPorts() {
-    if (!containerAttributes.containsKey(PORTS)) {
-      initContainerAttributes();
-    }
+    initContainerAttributes();
     String ports = containerAttributes.get((PORTS));
     return ports == null ? "" : ports;
   }
 
   @Override
   public synchronized void setExposedPorts(String ports) {
-    maybeInitBuilder();
+    initContainerAttributes();
     if (ports == null) {
       containerAttributes.remove(PORTS);
       return;
@@ -341,15 +340,13 @@ public class ContainerStatusPBImpl extends ContainerStatus {
 
   @Override
   public synchronized String getHost() {
-    if (containerAttributes.get(HOST) == null) {
-      initContainerAttributes();
-    }
+    initContainerAttributes();
     return containerAttributes.get(HOST);
   }
 
   @Override
   public synchronized void setHost(String host) {
-    maybeInitBuilder();
+    initContainerAttributes();
     if (host == null) {
       containerAttributes.remove(HOST);
       return;

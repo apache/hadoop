@@ -116,11 +116,11 @@ public class GetSubClusterInfoResponsePBImpl extends GetSubClusterInfoResponse {
   @Override
   public void setSubClusterInfo(SubClusterInfo paramSubClusterInfo) {
     maybeInitBuilder();
+    this.subClusterInfo = paramSubClusterInfo;
     if (paramSubClusterInfo == null) {
       builder.clearSubClusterInfo();
       return;
     }
-    this.subClusterInfo = paramSubClusterInfo;
     builder.setSubClusterInfo(convertToProtoFormat(paramSubClusterInfo));
   }
 

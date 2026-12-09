@@ -107,8 +107,7 @@ public class GetAllResourceProfilesResponsePBImpl
 
   public void setResourceProfiles(Map<String, Resource> resourceProfiles) {
     initResourceProfiles();
-    profiles.clear();
-    profiles.putAll(resourceProfiles);
+    ProtoUtils.replaceContents(profiles, resourceProfiles);
   }
 
   public Map<String, Resource> getResourceProfiles() {

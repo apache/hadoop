@@ -41,6 +41,7 @@ import org.apache.hadoop.security.proto.SecurityProtos.TokenProto;
 import org.apache.hadoop.yarn.api.protocolrecords.CommitResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.ContainerUpdateRequest;
 import org.apache.hadoop.yarn.api.protocolrecords.ContainerUpdateResponse;
+import org.apache.hadoop.yarn.api.protocolrecords.GetLocalizationStatusesResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.IncreaseContainersResourceRequest;
 import org.apache.hadoop.yarn.api.protocolrecords.IncreaseContainersResourceResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.ReInitializeContainerRequest;
@@ -48,6 +49,9 @@ import org.apache.hadoop.yarn.api.protocolrecords.ReInitializeContainerResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.RestartContainerResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.RollbackResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.StartContainerRequest;
+import org.apache.hadoop.yarn.api.protocolrecords.ValidateVolumeCapabilitiesRequest.AccessMode;
+import org.apache.hadoop.yarn.api.protocolrecords.ValidateVolumeCapabilitiesRequest.VolumeCapability;
+import org.apache.hadoop.yarn.api.protocolrecords.ValidateVolumeCapabilitiesRequest.VolumeType;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.AllocateRequestPBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.AllocateResponsePBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.CancelDelegationTokenRequestPBImpl;
@@ -85,6 +89,7 @@ import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetDelegationTokenRequ
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetDelegationTokenResponsePBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetLabelsToNodesRequestPBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetLabelsToNodesResponsePBImpl;
+import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetLocalizationStatusesResponsePBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetNewApplicationRequestPBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetNewApplicationResponsePBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetNodesToAttributesRequestPBImpl;
@@ -103,6 +108,7 @@ import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.KillApplicationRequest
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.KillApplicationResponsePBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.MoveApplicationAcrossQueuesRequestPBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.MoveApplicationAcrossQueuesResponsePBImpl;
+import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.NodePublishVolumeRequestPBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.RegisterApplicationMasterRequestPBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.RegisterApplicationMasterResponsePBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.RenewDelegationTokenRequestPBImpl;
@@ -124,6 +130,7 @@ import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.StopContainersRequestP
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.StopContainersResponsePBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.SubmitApplicationRequestPBImpl;
 import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.SubmitApplicationResponsePBImpl;
+import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.ValidateVolumeCapabilitiesRequestPBImpl;
 import org.apache.hadoop.yarn.api.records.ApplicationAttemptId;
 import org.apache.hadoop.yarn.api.records.ApplicationAttemptReport;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
@@ -216,6 +223,7 @@ import org.apache.hadoop.yarn.api.records.impl.pb.PriorityPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.QueueConfigurationsPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.QueueInfoPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.QueueUserACLInfoPBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.ReservationDefinitionPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ResourceBlacklistRequestPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ResourceOptionPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ResourcePBImpl;
@@ -268,6 +276,7 @@ import org.apache.hadoop.yarn.proto.YarnProtos.ResourceSizingProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.SchedulingRequestProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.SerializedExceptionProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.StrictPreemptionContractProto;
+import org.apache.hadoop.yarn.proto.YarnProtos.StringLongMapProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.URLProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.YarnClusterMetricsProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.AddToClusterNodeLabelsRequestProto;
@@ -357,6 +366,7 @@ import org.apache.hadoop.yarn.proto.YarnServiceProtos.StopContainersRequestProto
 import org.apache.hadoop.yarn.proto.YarnServiceProtos.StopContainersResponseProto;
 import org.apache.hadoop.yarn.proto.YarnServiceProtos.SubmitApplicationRequestProto;
 import org.apache.hadoop.yarn.proto.YarnServiceProtos.SubmitApplicationResponseProto;
+import org.apache.hadoop.yarn.security.client.YARNDelegationTokenIdentifier;
 import org.apache.hadoop.yarn.server.api.protocolrecords.NodeToAttributes;
 import org.apache.hadoop.yarn.server.api.protocolrecords.NodesToAttributesMappingRequest;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.AddToClusterNodeLabelsRequestPBImpl;
@@ -975,15 +985,15 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   void testDelegationTokenIdentifierOwnerAndRenewerRoundTrip() {
     Text owner = new Text("owner");
     Text renewer = new Text("renewer");
-    YARNDelegationTokenIdentifierPBImpl identifier =
-        new YARNDelegationTokenIdentifierPBImpl();
-    identifier.setOwner(owner);
-    identifier.setRenewer(renewer);
+    Text realUser = new Text("realUser");
+    YARNDelegationTokenIdentifier identifier =
+        YARNDelegationTokenIdentifier.newInstance(owner, renewer, realUser);
     YARNDelegationTokenIdentifierPBImpl restored =
         new YARNDelegationTokenIdentifierPBImpl(identifier.getProto());
 
     assertEquals(owner, restored.getOwner());
     assertEquals(renewer, restored.getRenewer());
+    assertEquals(realUser, restored.getRealUser());
   }
 
   @Test
@@ -1028,6 +1038,17 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   void testPreemptionContainerPBImpl() throws Exception {
     validatePBImplRecord(PreemptionContainerPBImpl.class,
         PreemptionContainerProto.class);
+  }
+
+  @Test
+  void testClearRestoredPreemptionResourceRequest() {
+    PreemptionContractPBImpl contract =
+        new PreemptionContractPBImpl(PreemptionContractProto.getDefaultInstance());
+    contract.setResourceRequest(List.of(new PreemptionResourceRequestPBImpl()));
+    PreemptionContractPBImpl restored = new PreemptionContractPBImpl(contract.getProto());
+    assertEquals(1, restored.getResourceRequest().size());
+    restored.setResourceRequest(null);
+    assertEquals(0, restored.getProto().getResourceCount());
   }
 
   @Test
@@ -1550,4 +1571,226 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
     validatePBImplRecord(EnhancedHeadroomPBImpl.class,
         YarnServiceProtos.EnhancedHeadroomProto.class);
   }
+
+  @Test
+  void testLocalizationResultsPreserveContainerIds() {
+    ApplicationAttemptId attempt =
+        ApplicationAttemptId.newInstance(ApplicationId.newInstance(1, 1), 1);
+    ContainerId success = ContainerId.newContainerId(attempt, 1);
+    ContainerId failed = ContainerId.newContainerId(attempt, 2);
+    GetLocalizationStatusesResponsePBImpl response = (GetLocalizationStatusesResponsePBImpl)
+        GetLocalizationStatusesResponse.newInstance(Map.of(success, List.of()),
+            Map.of(failed, SerializedException.newInstance(new IOException("unavailable"))));
+    GetLocalizationStatusesResponsePBImpl restored =
+        new GetLocalizationStatusesResponsePBImpl(response.getProto());
+    assertEquals(Map.of(success, List.of()), restored.getLocalizationStatuses());
+    assertEquals(Set.of(failed), restored.getFailedRequests().keySet());
+  }
+
+  @Test
+  void testReservationPriorityRoundTrip() {
+    ReservationDefinitionPBImpl definition = new ReservationDefinitionPBImpl();
+    definition.setPriority(Priority.newInstance(7));
+    ReservationDefinitionPBImpl restored = new ReservationDefinitionPBImpl(definition.getProto());
+    assertEquals(Priority.newInstance(7), restored.getPriority());
+    restored.setPriority(null);
+    assertFalse(restored.getProto().hasPriority());
+    assertEquals(Priority.UNDEFINED, restored.getPriority());
+  }
+
+  @Test
+  void testReplaceLaunchCommandsFromBackedList() {
+    ContainerLaunchContextPBImpl launch = new ContainerLaunchContextPBImpl();
+    launch.setCommands(List.of("first", "second"));
+    List<String> commands = launch.getCommands();
+    launch.setCommands(commands);
+    assertEquals(List.of("first", "second"), launch.getProto().getCommandList());
+    launch.setCommands(commands.subList(1, 2));
+    assertEquals(List.of("second"), commands);
+    assertEquals(commands, launch.getProto().getCommandList());
+  }
+
+  @Test
+  void testClearRestoredBlacklistBeforeFirstRead() {
+    ResourceBlacklistRequestPBImpl request = new ResourceBlacklistRequestPBImpl();
+    request.setBlacklistAdditions(List.of("node1"));
+    request.setBlacklistRemovals(List.of("node2"));
+    ResourceBlacklistRequestPBImpl restored =
+        new ResourceBlacklistRequestPBImpl(request.getProto());
+    restored.setBlacklistAdditions(List.of());
+    assertEquals(0, restored.getProto().getBlacklistAdditionsCount());
+    assertEquals(List.of("node2"), restored.getBlacklistRemovals());
+  }
+
+  @Test
+  void testClearRestoredApplicationFilters() {
+    GetApplicationsRequestPBImpl request = new GetApplicationsRequestPBImpl();
+    request.setQueues(Set.of("root.a"));
+    request.setStartRange(10, 20);
+    request.setFinishRange(30, 40);
+    GetApplicationsRequestPBImpl restored = new GetApplicationsRequestPBImpl(request.getProto());
+    restored.setQueues(Set.of());
+    restored.setStartRange(null);
+    restored.setFinishRange(null);
+    GetApplicationsRequestProto proto = restored.getProto();
+    assertEquals(0, proto.getQueuesCount());
+    assertFalse(proto.hasStartBegin());
+    assertFalse(proto.hasStartEnd());
+    assertFalse(proto.hasFinishBegin());
+    assertFalse(proto.hasFinishEnd());
+  }
+
+  @Test
+  void testReplacingCsiMaps() {
+    NodePublishVolumeRequestPBImpl publish = new NodePublishVolumeRequestPBImpl();
+    publish.setVolumeId("volume");
+    publish.setTargetPath("/target");
+    publish.setReadonly(false);
+    publish.setVolumeCapability(new VolumeCapability(AccessMode.SINGLE_NODE_WRITER,
+        VolumeType.FILE_SYSTEM, List.of()));
+    publish.setPublishContext(Map.of("disk", "old"));
+    publish.setSecrets(Map.of("first", "one"));
+    NodePublishVolumeRequestPBImpl restored =
+        new NodePublishVolumeRequestPBImpl(publish.getProto());
+    restored.setPublishContext(Map.of("disk", "new"));
+    restored.setSecrets(Map.of("second", "two"));
+    assertEquals(1, restored.getProto().getPublishContextCount());
+    assertEquals(Map.of("disk", "new"), restored.getPublishContext());
+    assertEquals(Map.of("second", "two"), restored.getSecrets());
+
+    ValidateVolumeCapabilitiesRequestPBImpl validate =
+        new ValidateVolumeCapabilitiesRequestPBImpl();
+    validate.setVolumeId("volume");
+    validate.setVolumeAttributes(Map.of("disk", "old"));
+    validate.setVolumeAttributes(Map.of());
+    assertEquals(0, validate.getProto().getVolumeAttributesCount());
+  }
+
+  @Test
+  void testUpdateRestoredContainerAttributes() {
+    ContainerStatusPBImpl status = new ContainerStatusPBImpl();
+    status.setHost("old");
+    status.setIPs(List.of("127.0.0.1"));
+    status.setExposedPorts("ports");
+    ContainerStatusPBImpl restored = new ContainerStatusPBImpl(status.getProto());
+    restored.setHost("new");
+    ContainerStatusPBImpl changed = new ContainerStatusPBImpl(restored.getProto());
+    assertEquals(List.of("127.0.0.1"), changed.getIPs());
+    assertEquals("ports", changed.getExposedPorts());
+    changed.setIPs(null);
+    assertNull(changed.getIPs());
+    assertEquals("new", changed.getHost());
+    changed.setExposedPorts(null);
+    changed.setHost(null);
+    assertNull(changed.getHost());
+    assertEquals(0, changed.getProto().getContainerAttributesCount());
+    changed.setIPs(List.of());
+    assertEquals(List.of(), new ContainerStatusPBImpl(changed.getProto()).getIPs());
+  }
+
+  @Test
+  void testResetApplicationLimit() {
+    GetApplicationsRequestPBImpl query = new GetApplicationsRequestPBImpl(
+        GetApplicationsRequestProto.newBuilder().setLimit(3).build());
+    query.setLimit(Long.MAX_VALUE);
+    assertEquals(Long.MAX_VALUE, query.getLimit());
+    assertFalse(query.getProto().hasLimit());
+  }
+
+  @Test
+  void testClearLastTagAndNodeLabel() {
+    GetApplicationsRequestPBImpl query = new GetApplicationsRequestPBImpl(
+        GetApplicationsRequestProto.newBuilder().addApplicationTags("tag").build());
+    query.getApplicationTags().clear();
+    assertEquals(0, query.getProto().getApplicationTagsCount());
+
+    ApplicationReportPBImpl report = new ApplicationReportPBImpl(
+        ApplicationReportProto.newBuilder().addApplicationTags("tag").build());
+    report.getApplicationTags().clear();
+    assertEquals(0, report.getProto().getApplicationTagsCount());
+
+    ApplicationSubmissionContextPBImpl context = new ApplicationSubmissionContextPBImpl(
+        ApplicationSubmissionContextProto.newBuilder().addApplicationTags("tag").build());
+    context.getApplicationTags().clear();
+    assertEquals(0, context.getProto().getApplicationTagsCount());
+
+    RemoveFromClusterNodeLabelsRequestPBImpl remove = new RemoveFromClusterNodeLabelsRequestPBImpl(
+        RemoveFromClusterNodeLabelsRequestProto.newBuilder().addNodeLabels("label").build());
+    remove.getNodeLabels().clear();
+    assertEquals(0, remove.getProto().getNodeLabelsCount());
+  }
+
+  @Test
+  void testRoundTripEmptyNodeMappings() {
+    GetLabelsToNodesResponsePBImpl labels = new GetLabelsToNodesResponsePBImpl();
+    labels.setLabelsToNodes(Map.of("label", Set.of()));
+    GetLabelsToNodesResponsePBImpl restoredLabels =
+        new GetLabelsToNodesResponsePBImpl(labels.getProto());
+    assertEquals(Map.of("label", Set.of()), restoredLabels.getLabelsToNodes());
+    restoredLabels.setLabelsToNodes(restoredLabels.getLabelsToNodes());
+    assertEquals(1, restoredLabels.getProto().getLabelsToNodesCount());
+
+    NodeAttributeKey key = NodeAttributeKey.newInstance("gpu");
+    GetAttributesToNodesResponsePBImpl attributes = new GetAttributesToNodesResponsePBImpl();
+    attributes.setAttributeToNodes(Map.of(key, List.of()));
+    GetAttributesToNodesResponsePBImpl restoredAttributes =
+        new GetAttributesToNodesResponsePBImpl(attributes.getProto());
+    assertEquals(Map.of(key, List.of()), restoredAttributes.getAttributesToNodes());
+    restoredAttributes.setAttributeToNodes(restoredAttributes.getAttributesToNodes());
+    assertEquals(1, restoredAttributes.getProto().getAttributesToNodesCount());
+  }
+
+  @Test
+  void testReassignLiveResourceProfiles() {
+    Map<String, Resource> profiles = Map.of("small", Resource.newInstance(1024, 1));
+    GetAllResourceProfilesResponsePBImpl all = new GetAllResourceProfilesResponsePBImpl();
+    all.setResourceProfiles(profiles);
+    all.setResourceProfiles(all.getResourceProfiles());
+    assertEquals(profiles, new GetAllResourceProfilesResponsePBImpl(all.getProto())
+        .getResourceProfiles());
+
+    RegisterApplicationMasterResponsePBImpl register =
+        new RegisterApplicationMasterResponsePBImpl();
+    register.setResourceProfiles(profiles);
+    register.setResourceProfiles(register.getResourceProfiles());
+    assertEquals(profiles, new RegisterApplicationMasterResponsePBImpl(register.getProto())
+        .getResourceProfiles());
+  }
+
+  @Test
+  void testReadUsageMapsWithoutLegacyScalars() {
+    StringLongMapProto memory = StringLongMapProto.newBuilder()
+        .setKey(ResourceInformation.MEMORY_MB.getName()).setValue(7).build();
+    StringLongMapProto cores = StringLongMapProto.newBuilder()
+        .setKey(ResourceInformation.VCORES.getName()).setValue(5).build();
+    ApplicationResourceUsageReportProto.Builder proto = ApplicationResourceUsageReportProto
+        .newBuilder().addApplicationResourceUsageMap(memory).addApplicationResourceUsageMap(cores)
+        .addApplicationPreemptedResourceUsageMap(cores)
+        .addApplicationPreemptedResourceUsageMap(memory);
+    ApplicationResourceUsageReportPBImpl report =
+        new ApplicationResourceUsageReportPBImpl(proto.build());
+    assertEquals(7, report.getMemorySeconds());
+    assertEquals(5, report.getVcoreSeconds());
+    assertEquals(7, report.getPreemptedMemorySeconds());
+    assertEquals(5, report.getPreemptedVcoreSeconds());
+    proto.setMemorySeconds(3);
+    assertEquals(3, new ApplicationResourceUsageReportPBImpl(proto.build()).getMemorySeconds());
+  }
+
+  @Test
+  void testReplaceUsageMaps() {
+    ApplicationResourceUsageReportPBImpl report = new ApplicationResourceUsageReportPBImpl();
+    assertEquals(report.getProto(), report.getProto());
+    report.setResourceSecondsMap(Map.of("gpu", 7L));
+    report.setPreemptedResourceSecondsMap(Map.of("gpu", 3L));
+    ApplicationResourceUsageReportPBImpl restored =
+        new ApplicationResourceUsageReportPBImpl(report.getProto());
+    assertEquals(7L, restored.getResourceSecondsMap().get("gpu"));
+    assertEquals(3L, restored.getPreemptedResourceSecondsMap().get("gpu"));
+    restored.setResourceSecondsMap(null);
+    restored.setPreemptedResourceSecondsMap(null);
+    assertFalse(restored.getResourceSecondsMap().containsKey("gpu"));
+    assertFalse(restored.getPreemptedResourceSecondsMap().containsKey("gpu"));
+  }
+
 }

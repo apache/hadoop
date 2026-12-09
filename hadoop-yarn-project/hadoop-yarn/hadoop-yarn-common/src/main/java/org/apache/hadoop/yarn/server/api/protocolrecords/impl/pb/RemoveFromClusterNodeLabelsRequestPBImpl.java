@@ -57,7 +57,7 @@ public class RemoveFromClusterNodeLabelsRequestPBImpl
   }
 
   private void mergeLocalToBuilder() {
-    if (this.labels != null && !this.labels.isEmpty()) {
+    if (this.labels != null) {
       builder.clearNodeLabels();
       builder.addAllNodeLabels(this.labels);
     }
