@@ -156,6 +156,11 @@ public class TestFSNamesystemMBean {
       cluster.waitActive();
 
       fsn = cluster.getNameNode().namesystem;
+      FSNamesystem sampledNamesystem = fsn;
+      GenericTestUtils.waitFor(() ->
+          !sampledNamesystem.getDatacenterAsyncDelivery().contains("\"sampleTimeMs\":0")
+              && !sampledNamesystem.getDatacenterAsyncReclamation().contains("\"sampleTimeMs\":0"),
+          20, 5000);
       fsn.writeLock(RwLockMode.GLOBAL);
       Thread.sleep(jmxCachePeriod * 1000);
 

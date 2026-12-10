@@ -206,7 +206,9 @@ public class TestReadBlockAtCutTransfer {
       assertArrayEquals(data(), exchange(dn, block, token, true).bytes);
       assertEquals(Op.READ_BLOCK_AT_CUT,
           Op.read(new DataInputStream(new ByteArrayInputStream(new byte[]{91}))));
-      assertNull(Op.read(new DataInputStream(new ByteArrayInputStream(new byte[]{92}))));
+      assertEquals(Op.DATACENTER_ASYNC_WRITE_BLOCK,
+          Op.read(new DataInputStream(new ByteArrayInputStream(new byte[]{92}))));
+      assertNull(Op.read(new DataInputStream(new ByteArrayInputStream(new byte[]{95}))));
     }
   }
 

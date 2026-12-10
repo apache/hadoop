@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
@@ -53,6 +54,7 @@ import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.ReplicaState;
 import org.apache.hadoop.hdfs.server.datanode.DataNode;
 import org.apache.hadoop.hdfs.server.datanode.DataNodeTestUtils;
 import org.apache.hadoop.hdfs.server.datanode.DataSetLockManager;
+import org.apache.hadoop.hdfs.server.datanode.FileIoProvider;
 import org.apache.hadoop.hdfs.server.datanode.FinalizedReplica;
 import org.apache.hadoop.hdfs.server.datanode.Replica;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaInfo;
@@ -68,6 +70,7 @@ import org.apache.hadoop.ipc.RPC;
 import org.apache.hadoop.ipc.Server;
 import org.apache.hadoop.net.NetUtils;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -223,8 +226,16 @@ public class TestInterDatanodeProtocol {
     }
   }
 
-  private static ReplicaInfo createReplicaInfo(Block b) {
-    return new FinalizedReplica(b, new ExternalVolumeImpl(), null);
+  private static ReplicaInfo createReplicaInfo(Block block, File directory) {
+    ExternalVolumeImpl volume = new ExternalVolumeImpl() {
+      private final FileIoProvider fileIo = new FileIoProvider(null, null);
+
+      @Override
+      public FileIoProvider getFileIoProvider() {
+        return fileIo;
+      }
+    };
+    return new FinalizedReplica(block, volume, directory);
   }
 
   private static void assertReplicaEquals(ReplicaInfo originalInfo, ReplicaRecoveryInfo
@@ -239,7 +250,7 @@ public class TestInterDatanodeProtocol {
    * {@link FsDatasetImpl#initReplicaRecovery(String, ReplicaMap, Block, long, long)}
    */
   @Test
-  public void testInitReplicaRecovery() throws IOException {
+  public void testInitReplicaRecovery(@TempDir File directory) throws IOException {
     final long firstblockid = 10000L;
     final long gs = 7777L;
     final long length = 22L;
@@ -249,7 +260,7 @@ public class TestInterDatanodeProtocol {
     final Block[] blocks = new Block[5];
     for(int i = 0; i < blocks.length; i++) {
       blocks[i] = new Block(firstblockid + i, length, gs);
-      map.add(bpid, createReplicaInfo(blocks[i]));
+      map.add(bpid, createReplicaInfo(blocks[i], directory));
     }
     
     { 

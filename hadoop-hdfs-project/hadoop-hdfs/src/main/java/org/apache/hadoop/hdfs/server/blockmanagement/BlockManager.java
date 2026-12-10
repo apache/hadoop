@@ -2371,9 +2371,9 @@ public class BlockManager implements BlockStatsMXBean {
     }
 
     // Step 3: add tasks to the DN
-    // TODO: Change to readLock(RwLockMode.BM)
-    //  since pendingReconstruction and neededReconstruction are thread safe.
-    namesystem.writeLock(RwLockMode.BM);
+    // Placement validation consults the file's recorded policy, which is
+    // namespace state. Acquire both locks in the NameSystem's usual order.
+    namesystem.writeLock(RwLockMode.GLOBAL);
     try {
       for (BlockReconstructionWork rw : reconWork) {
         final DatanodeStorageInfo[] targets = rw.getTargets();
@@ -2389,7 +2389,7 @@ public class BlockManager implements BlockStatsMXBean {
         }
       }
     } finally {
-      namesystem.writeUnlock(RwLockMode.BM, "computeReconstructionWorkForBlocks");
+      namesystem.writeUnlock(RwLockMode.GLOBAL, "computeReconstructionWorkForBlocks");
     }
 
     if (blockLog.isDebugEnabled()) {
@@ -2968,9 +2968,8 @@ public class BlockManager implements BlockStatsMXBean {
   void processPendingReconstructions() {
     BlockInfo[] timedOutItems = pendingReconstruction.getTimedOutBlocks();
     if (timedOutItems != null) {
-      // TODO: Change to readLock(RwLockMode.BM)
-      //  since neededReconstruction is thread safe.
-      namesystem.writeLock(RwLockMode.BM);
+      // Rechecking placement reads the block's owning inode.
+      namesystem.writeLock(RwLockMode.GLOBAL);
       try {
         for (int i = 0; i < timedOutItems.length; i++) {
           /*
@@ -2989,7 +2988,7 @@ public class BlockManager implements BlockStatsMXBean {
           }
         }
       } finally {
-        namesystem.writeUnlock(RwLockMode.BM, "processPendingReconstructions");
+        namesystem.writeUnlock(RwLockMode.GLOBAL, "processPendingReconstructions");
       }
       /* If we know the target datanodes where the replication timedout,
        * we could invoke decBlocksScheduled() on it. Its ok for now.

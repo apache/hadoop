@@ -186,6 +186,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -604,6 +605,14 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    */
   private final AtomicLong lazyPersistFileScrubberTS = new AtomicLong(0);
 
+
+  private final ScheduledExecutorService asyncMetricsSampler =
+      Executors.newSingleThreadScheduledExecutor(new ThreadFactoryBuilder()
+          .setNameFormat("AsyncMetricsSampler-%d").setDaemon(true).build());
+  private volatile String asyncDeliverySnapshot =
+      "{\"committed\":false,\"preparedAttempts\":-1,\"sampleTimeMs\":0}";
+  private volatile String asyncReclamationSnapshot =
+      "{\"committed\":false,\"pendingJobs\":-1,\"sampleTimeMs\":0}";
 
   // Executor to warm up EDEK cache
   private ExecutorService edekCacheLoader = null;
@@ -1437,6 +1446,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     }
     
     registerMXBean();
+    asyncMetricsSampler.scheduleWithFixedDelay(this::sampleDatacenterAsyncMetrics,
+        0, 1, TimeUnit.SECONDS);
     DefaultMetricsSystem.instance().register(this);
     if (inodeAttributeProvider != null) {
       inodeAttributeProvider.start();
@@ -1452,6 +1463,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
    * Stop services common to both active and standby states
    */
   void stopCommonServices() {
+    asyncMetricsSampler.shutdownNow();
     writeLock(RwLockMode.GLOBAL);
     if (inodeAttributeProvider != null) {
       dir.setINodeAttributeProvider(null);
@@ -7730,19 +7742,36 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     namenodeMXBeanName = MBeans.register("NameNode", "NameNodeInfo", this);
   }
 
-  /**
-   * Class representing Namenode information for JMX interfaces.
-   */
+  // Keep JMX reads off the namespace lock and the edit-log monitor.
+  private void sampleDatacenterAsyncMetrics() {
+    try {
+      asyncDeliverySnapshot = collectDatacenterAsyncDelivery();
+      asyncReclamationSnapshot = collectDatacenterAsyncReclamation();
+    } catch (RuntimeException e) {
+      LOG.warn("Could not sample datacenter async metrics", e);
+    }
+  }
+
   @Override
   public String getDatacenterAsyncDelivery() {
-    var result = getDatacenterAsyncNamespace().deliveryStatus();
-    result.putAll(asyncDeliveryMonitor.status());
-    return JsonUtils.toString(result);
+    return asyncDeliverySnapshot;
   }
 
   @Override
   public String getDatacenterAsyncReclamation() {
+    return asyncReclamationSnapshot;
+  }
+
+  String collectDatacenterAsyncDelivery() {
+    var result = getDatacenterAsyncNamespace().deliveryStatus();
+    result.put("sampleTimeMs", Time.now());
+    result.putAll(asyncDeliveryMonitor.status());
+    return JsonUtils.toString(result);
+  }
+
+  String collectDatacenterAsyncReclamation() {
     var result = getDatacenterAsyncNamespace().reclamationStatus();
+    result.put("sampleTimeMs", Time.now());
     result.put("workerRunning", asyncReclamationMonitor.isRunning());
     result.put("attempts", asyncReclamationMonitor.attempts());
     result.put("completedByWorker", asyncReclamationMonitor.completed());

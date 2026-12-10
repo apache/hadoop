@@ -223,7 +223,12 @@ public class TestAutonomousBlockToken {
         .toBuilder();
     for (DescriptorProtos.EnumDescriptorProto.Builder item : file.getEnumTypeBuilderList()) {
       if (item.getName().equals("AccessModeProto")) {
-        item.removeValue(item.getValueCount() - 1);
+        for (int i = item.getValueCount() - 1; i >= 0; i--) {
+          String mode = item.getValue(i).getName();
+          if ("READ_AT_CUT".equals(mode) || "ASYNC_TRANSPORT".equals(mode)) {
+            item.removeValue(i);
+          }
+        }
       }
     }
     for (DescriptorProtos.DescriptorProto.Builder item : file.getMessageTypeBuilderList()) {

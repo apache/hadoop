@@ -31,12 +31,12 @@ import org.apache.hadoop.hdfs.protocol.RollingUpgradeInfo;
 @InterfaceAudience.Private
 @InterfaceStability.Stable
 public interface NameNodeMXBean {
-  /** @return JSON prepared delivery attempts and instance-local scheduling counters. */
+  /** @return the latest JSON sample of delivery attempts and local scheduling counters. */
   default String getDatacenterAsyncDelivery() {
     return "{\"supported\":false}";
   }
 
-  /** @return JSON committed reclamation backlog and instance-local worker counters. */
+  /** @return the latest JSON sample of committed reclamation backlog and local worker counters. */
   default String getDatacenterAsyncReclamation() {
     return "{\"supported\":false}";
   }

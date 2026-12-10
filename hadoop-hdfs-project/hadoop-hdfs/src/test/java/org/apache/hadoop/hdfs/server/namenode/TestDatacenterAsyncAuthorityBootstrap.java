@@ -451,7 +451,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
   public void testBornAsyncFileModeGatesBeforeOverwriteAndPersistsOriginalAddOp() throws Exception {
     for (boolean enabled : new boolean[]{false, true}) {
       try {
-        start(false, 3, enabled);
+        start(false, 3, enabled, 8192, false, false, false, 2);
         Path existing = new Path("/keep-ordinary-file");
         byte[] original = {7, 11, 13, 17};
         try (var stream = fs.create(existing, true, 4096, (short) 3, 4096)) {
@@ -3352,7 +3352,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
   private void assertReclamationResourceMetrics(FSNamesystem ns,
       org.apache.hadoop.hdfs.server.datanode.DataNode dn) throws Exception {
     var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-    var nn = mapper.readTree(ns.getDatacenterAsyncReclamation());
+    var nn = mapper.readTree(ns.collectDatacenterAsyncReclamation());
     assertTrue(nn.get("committed").asBoolean());
     assertEquals(0, nn.get("pendingJobs").asInt());
     assertEquals(1, nn.get("confirmedCompletions").asInt());
@@ -6619,7 +6619,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
   private void assertWriteBacklogSample(FSNamesystem ns, long rejections,
       long bytes, long blocks) throws IOException {
     var status = new com.fasterxml.jackson.databind.ObjectMapper()
-        .readTree(ns.getDatacenterAsyncDelivery());
+        .readTree(ns.collectDatacenterAsyncDelivery());
     assertEquals(rejections, status.path("writeBacklogCapacityRejections").asLong(-1));
     var sample = status.path("writeBacklogBeforeLastAllocation");
     assertTrue(sample.path("sampleTimeMs").asLong() > 0);
@@ -13738,7 +13738,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
   private void captureWorkloadMetrics(Map<String, Object> output,
       com.fasterxml.jackson.databind.ObjectMapper mapper, int sites, boolean async)
       throws IOException {
-    var status = mapper.readTree(cluster.getNamesystem(0).getDatacenterAsyncDelivery());
+    var status = mapper.readTree(cluster.getNamesystem(0).collectDatacenterAsyncDelivery());
     assertTrue(status.get("committed").asBoolean());
     assertEquals(0, status.get("preparedAttempts").asInt());
     output.put("nameNodeDelivery", status);
@@ -13820,7 +13820,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
         }
       }
       var metrics = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
-          cluster.getNamesystem(0).getDatacenterAsyncDelivery());
+          cluster.getNamesystem(0).collectDatacenterAsyncDelivery());
       assertTrue(metrics.get("committed").asBoolean());
       assertEquals(0, metrics.get("preparedAttempts").asInt());
       assertEquals(1, metrics.get("scanLimitPerKind").asInt());

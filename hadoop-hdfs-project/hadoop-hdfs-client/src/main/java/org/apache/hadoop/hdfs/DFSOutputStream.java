@@ -274,7 +274,7 @@ public class DFSOutputStream extends FSOutputSummer
     }
   }
 
-  private DatacenterAsyncWriteSession datacenterAsyncSession;
+  private volatile DatacenterAsyncWriteSession datacenterAsyncSession;
 
   static DFSOutputStream newStreamForDatacenterAsync(DFSClient client, String src,
       HdfsFileStatus status, DataChecksum checksum, DatacenterAsyncWriteSession session) {
