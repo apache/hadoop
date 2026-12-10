@@ -286,8 +286,10 @@ public class DFSOutputStream extends FSOutputSummer
       Progressable progress) {
     var out = new DFSOutputStream(client, src, status, EnumSet.of(CreateFlag.CREATE), progress,
         checksum, null, true);
-    out.datacenterAsyncSession = session;
-    out.streamer.setDatacenterAsyncSession(session);
+    synchronized (out) {
+      out.datacenterAsyncSession = session;
+      out.getStreamer().setDatacenterAsyncSession(session);
+    }
     out.start();
     return out;
   }

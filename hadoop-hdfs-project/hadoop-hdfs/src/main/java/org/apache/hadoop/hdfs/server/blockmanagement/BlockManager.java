@@ -2699,6 +2699,7 @@ public class BlockManager implements BlockStatsMXBean {
         chosen, true, excludes, blocksize, storagePolicy, null);
   }
 
+  @SuppressWarnings("checkstyle:ParameterNumber")
   public DatanodeStorageInfo[] chooseTarget4AdditionalDatanode(String src, int additional,
       Node client, List<DatanodeStorageInfo> chosen, Set<Node> excluded, long blocksize,
       byte storagePolicyID, BlockType blockType, DatacenterFilePolicy profile) throws IOException {

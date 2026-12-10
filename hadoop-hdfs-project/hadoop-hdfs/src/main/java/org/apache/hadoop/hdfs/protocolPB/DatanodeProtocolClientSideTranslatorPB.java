@@ -330,7 +330,9 @@ public class DatanodeProtocolClientSideTranslatorPB implements
     CheckDatacenterBlockMovementRequestProto request =
         CheckDatacenterBlockMovementRequestProto.newBuilder()
         .setTarget(PBHelper.convert(target)).setBlock(PBHelperClient.convert(block))
-        .setSourceUuid(sourceUuid).setStorageType(PBHelperClient.convertStorageType(storageType)).build();
+        .setSourceUuid(sourceUuid)
+        .setStorageType(PBHelperClient.convertStorageType(storageType))
+        .build();
     return ipc(() -> rpcProxy.checkDatacenterBlockMovement(NULL_CONTROLLER, request)).getAllowed();
   }
 

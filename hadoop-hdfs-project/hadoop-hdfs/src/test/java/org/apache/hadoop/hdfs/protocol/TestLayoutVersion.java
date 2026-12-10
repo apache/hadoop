@@ -136,7 +136,9 @@ public class TestLayoutVersion {
         NameNodeLayoutVersion.Feature.DATACENTER_MOVEMENT_GUARD,
         // Older rolling layouts retain their old representation. A pending
         // truncate checkpoint is refused until recovery completes.
-        NameNodeLayoutVersion.Feature.TRUNCATE_RECOVERY_STATE);
+        NameNodeLayoutVersion.Feature.TRUNCATE_RECOVERY_STATE,
+        // Activation is gated separately from the namespace layout version.
+        NameNodeLayoutVersion.Feature.DATACENTER_ASYNC_STATE);
     for (LayoutFeature f : compatibleFeatures) {
       assertEquals(baseLV, f.getInfo().getMinimumCompatibleLayoutVersion(),
           String.format("Expected minimum compatible layout version "

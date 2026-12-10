@@ -731,6 +731,7 @@
                       <excludes>
                         <exclude>org/apache/hadoop/hdfs/util/package-info.class</exclude>
                         <exclude>org/apache/hadoop/hdfs/protocol/datatransfer/package-info.class</exclude>
+                        <exclude>org/apache/hadoop/hdfs/server/protocol/package-info.class</exclude>
                         <exclude>org/apache/hadoop/hdfs/security/token/block/package-info.class</exclude>
                       </excludes>
                     </filter>
