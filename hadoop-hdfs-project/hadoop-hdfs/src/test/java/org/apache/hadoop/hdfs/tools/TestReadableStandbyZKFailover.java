@@ -809,7 +809,8 @@ public class TestReadableStandbyZKFailover {
     assertTrue(fs.mkdirs(before));
     try (DistributedFileSystem old = directOldProcessClient()) {
       assertEquals(HAServiceState.ACTIVE, old.getClient().getNamenode().getHAServiceState());
-      assertTrue(controlPath.openSockets() > 0);
+      // The ZKFC uses zero-idle IPC. Check the control route with a live RPC.
+      assertEquals(HAServiceState.ACTIVE, state(0));
       Process original = nameNodeProcess;
       long isolatedAt = Time.monotonicNow();
       controlPath.setAvailable(false); // Client and JN paths stay reachable.
