@@ -173,9 +173,16 @@ public class ConnectionManager {
     }
   }
 
+  /**
+   * Stop the connection creator thread and wait for it to exit. Interrupting
+   * it is not enough: a creator blocked in take() can still dequeue a pool
+   * offered after the interrupt if it is signalled before it sees the
+   * interrupt.
+   */
   @VisibleForTesting
-  public void closeConnectionCreator(){
+  public void closeConnectionCreator() throws InterruptedException {
     this.creator.shutdown();
+    this.creator.join();
   }
 
   /**
