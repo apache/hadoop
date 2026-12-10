@@ -36,8 +36,11 @@ public final class LegacyDatacenterProcess {
 
   public static Path baseline() {
     String property = System.getProperty("hdfs.multidc.compat.baseline.dir");
-    assumeTrue(property != null,
-        "Supply a separately built pre-feature baseline for old-binary probes");
+    String requirement = "Supply a separately built pre-feature baseline for old-binary probes";
+    if (Boolean.getBoolean("hdfs.multidc.compat.required")) {
+      assertNotNull(property, requirement);
+    }
+    assumeTrue(property != null, requirement);
     Path base = Paths.get(property).toAbsolutePath();
     assertTrue(Files.isDirectory(base.resolve("hadoop-hdfs-project/hadoop-hdfs/target/classes")));
     return base;

@@ -119,7 +119,13 @@ To reproduce old-binary probes, build the pinned pre-feature tree separately wit
 TestDatacenterLayoutCompatibility run. Use matching build dependencies/JDK.
 The five old-binary tests are explicitly skipped if this property is absent;
 normal source-layout boundary tests still run. Report that distinction. The
-local qualified run supplies it and audits Surefire cases and skips.
+local qualified run supplies it and audits Surefire cases and skips. For a
+required compatibility run, also pass `-Dhdfs.multidc.compat.required=true`.
+This fails the old-binary cases if the baseline path is missing. Use
+`TestDatacenterMixedRollingUpgrade` for the two rolling handoffs and their
+old-only controls, and
+`TestFileTruncate#testCopyCheckpointActualOldReaderRejectsNamespace` for the
+old-reader checkpoint test.
 
 The baseline is the pre-feature 3.6.0-SNAPSHOT tree, not a qualification of all
 released Hadoop versions or the target test cluster's backport. The full selected

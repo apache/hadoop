@@ -55,16 +55,16 @@ public class TestDatacenterMixedRollingUpgrade {
 
   private void run(boolean async, String mode) throws Exception {
     boolean control = !mode.equals("mixed");
-    assertNotNull(System.getProperty("hdfs.multidc.compat.baseline.dir"),
-        "Real old-binary baseline is required; do not silently skip");
+    LegacyDatacenterProcess.baseline();
     Path directory = Files.createTempDirectory(Paths.get("target"), "mixed-ha-")
         .toAbsolutePath();
     String cp = System.getProperty("surefire.test.class.path",
         System.getProperty("java.class.path"));
+    int currentLayout = NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION;
     String result = LegacyDatacenterProcess.run(LegacyDatacenterMixedRollingProbe.class,
         directory, Arrays.asList(directory.toString(), cp,
             CurrentNameNode.class.getName(), Boolean.toString(async),
-            mode), 150);
+            mode, Integer.toString(currentLayout)), 150);
     assertTrue(result.contains("LEGACY_LAYOUT=-67"), result);
     result.lines().filter(line -> line.startsWith("MIXED_HA_")).forEach(System.out::println);
     if (control) {
@@ -75,9 +75,10 @@ public class TestDatacenterMixedRollingUpgrade {
     }
     assertTrue(result.contains("MIXED_HA_DONE async=" + async), result);
     String current = Files.readString(directory.resolve("current-nn.log"));
-    assertTrue(current.contains("MIXED_CURRENT_READY layout=-70 effective=-67"), current);
-    assertTrue(current.contains("hadoop-multidc/hadoop-hdfs-project/hadoop-hdfs/target/classes"),
-        current);
+    assertTrue(current.contains("MIXED_CURRENT_READY layout=" + currentLayout
+        + " effective=-67"), current);
+    assertTrue(current.contains(" code="
+        + NameNode.class.getProtectionDomain().getCodeSource().getLocation()), current);
     System.out.println("MIXED_HA_ARTIFACT async=" + async + " directory=" + directory
         + " currentLog=" + directory.resolve("current-nn.log"));
   }
@@ -85,9 +86,6 @@ public class TestDatacenterMixedRollingUpgrade {
   /** Runs only with the current test classpath, separately from the old JVM. */
   public static final class CurrentNameNode {
     public static void main(String[] args) throws Exception {
-      if (NameNodeLayoutVersion.CURRENT_LAYOUT_VERSION != -70) {
-        throw new AssertionError("Current child must use layout -70 binary");
-      }
       Configuration conf = new Configuration(false);
       conf.addResource(new org.apache.hadoop.fs.Path(args[0]));
       NameNode node = NameNode.createNameNode(

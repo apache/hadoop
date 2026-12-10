@@ -1029,8 +1029,7 @@ public class TestFileTruncate {
   @Test
   @Timeout(120)
   public void testCopyCheckpointActualOldReaderRejectsNamespace() throws Exception {
-    assertNotNull(System.getProperty("hdfs.multidc.compat.baseline.dir"),
-        "This test requires the real pre-feature baseline; do not silently skip it");
+    org.apache.hadoop.hdfs.LegacyDatacenterProcess.baseline();
     checkTruncateCheckpointRecovery(true, false, false, 0, true, false);
   }
 

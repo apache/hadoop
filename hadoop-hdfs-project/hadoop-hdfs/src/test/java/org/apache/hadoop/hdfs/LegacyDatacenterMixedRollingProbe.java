@@ -104,6 +104,7 @@ public final class LegacyDatacenterMixedRollingProbe {
     boolean async = Boolean.parseBoolean(args[3]);
     boolean control = args[4].startsWith("old-");
     boolean cacheControl = args[4].equals("old-cache-control");
+    int currentLayout = Integer.parseInt(args[5]);
     Configuration conf = new HdfsConfiguration();
     conf.setInt(DFSConfigKeys.DFS_HA_TAILEDITS_PERIOD_KEY, 1);
     conf.setBoolean(DFSConfigKeys.DFS_HA_TAILEDITS_INPROGRESS_KEY, async);
@@ -214,7 +215,7 @@ public final class LegacyDatacenterMixedRollingProbe {
             throw new AssertionError(Files.readString(dir.resolve("current-nn.log")));
           }
           return Files.readString(dir.resolve("current-nn.log"))
-              .contains("MIXED_CURRENT_READY layout=-70 effective=-67");
+              .contains("MIXED_CURRENT_READY layout=" + currentLayout + " effective=-67");
         } catch (java.io.IOException failure) {
           throw new RuntimeException(failure);
         }
@@ -233,8 +234,8 @@ public final class LegacyDatacenterMixedRollingProbe {
         upgraded.setSafeMode(SafeModeAction.LEAVE);
       }
       preserveImages(dir, "current-checkpoint");
-      System.out.println("MIXED_HA_HANDOFF async=" + async + " oldLayout=-67 currentLayout=-70"
-          + " effectiveLayout=-67 currentPid=" + current.pid()
+      System.out.println("MIXED_HA_HANDOFF async=" + async + " oldLayout=-67 currentLayout="
+          + currentLayout + " effectiveLayout=-67 currentPid=" + current.pid()
           + " oldWritesVisibleOnNew=true currentWriteAndCheckpoint=true");
       service.transitionToStandby(new StateChangeRequestInfo(RequestSource.REQUEST_BY_USER));
       dfs.transitionToActive(0);
@@ -286,7 +287,7 @@ public final class LegacyDatacenterMixedRollingProbe {
         assertFalse(restarted.exists(oldWrite)); assertFalse(restarted.exists(newWrite));
       }
       System.out.println("MIXED_HA_DONE async=" + async + " realOldNamenodesAndJournals=true"
-          + " currentLayout=-70 effectiveLayout=-67 journalsChecked=" + journals
+          + " currentLayout=" + currentLayout + " effectiveLayout=-67 journalsChecked=" + journals
           + " beforeBoundaryPreserved=true postBoundaryDiscarded=true "
           + "oldWriteAfterRollbackSurvivesRestart=true");
     } finally {
