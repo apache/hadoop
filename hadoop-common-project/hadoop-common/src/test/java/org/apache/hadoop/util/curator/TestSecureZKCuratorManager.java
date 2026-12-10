@@ -40,6 +40,7 @@ import org.apache.zookeeper.server.NettyServerCnxnFactory;
 
 import static org.apache.hadoop.fs.FileContext.LOG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Test the manager for ZooKeeper Curator when SSL/TLS is enabled for the ZK server-client
@@ -56,7 +57,7 @@ public class TestSecureZKCuratorManager {
   @TempDir
   private File testDir;
   private static final int SERVER_ID = 1;
-  private static final int TICK_TIME = 100;
+  private static final int TICK_TIME = 2000;
   private static final int MAX_CLIENT_CNXNS = 10;
   public static final int ELECTION_PORT = -1;
   public static final int QUORUM_PORT = -1;
@@ -80,28 +81,17 @@ public class TestSecureZKCuratorManager {
   }
 
   /**
-   * A static method to configure the test ZK server to accept secure client connection.
-   * The self-signed certificates were generated for testing purposes as described below.
-   * For the ZK client to connect with the ZK server, the ZK server's keystore and truststore
-   * should be used.
-   * For testing purposes the keystore and truststore were generated using default values.
-   * 1. to generate the keystore.jks file:
-   * # keytool -genkey -alias mockcert -keyalg RSA -keystore keystore.jks -keysize 2048
-   * 2. generate the ca-cert and the ca-key:
-   * # openssl req -new -x509 -keyout ca-key -out ca-cert
-   * 3. to generate the certificate signing request (cert-file):
-   * # keytool -keystore keystore.jks -alias mockcert -certreq -file certificate-request
-   * 4. to generate the ca-cert.srl file and make the cert valid for 10 years:
-   * # openssl x509 -req -CA ca-cert -CAkey ca-key -in certificate-request -out cert-signed
-   * -days 3650 -CAcreateserial -passin pass:password
-   * 5. add the ca-cert to the keystore.jks:
-   * # keytool -keystore keystore.jks -alias mockca -import -file ca-cert
-   * 6. install the signed certificate to the keystore:
-   * # keytool -keystore keystore.jks -alias mockcert -import -file cert-signed
-   * 7. add the certificate to the truststore:
-   * # keytool -keystore truststore.jks -alias mockcert -import -file ca-cert
-   * For our purpose, we only need the end result of this process: the keystore.jks and the
-   * truststore.jks files.
+   * Both peers use the same test key pair and trust its self-signed certificate.
+   * To regenerate the stores in an empty directory:
+   * <pre>
+   * keytool -genkeypair -alias localhost -dname CN=localhost -keyalg RSA -keysize 2048 \
+   *     -ext SAN=DNS:localhost,IP:127.0.0.1,IP:::1 -startdate 2020/01/01 -validity 36500 \
+   *     -storetype JKS -keystore keystore.jks -storepass password -keypass password
+   * keytool -exportcert -alias localhost -keystore keystore.jks \
+   *     -storepass password -file localhost.cer
+   * keytool -importcert -alias localhost -file localhost.cer -storetype JKS \
+   *     -keystore truststore.jks -storepass password -noprompt
+   * </pre>
    *
    * @return conf The method returns the updated Configuration.
    */
@@ -153,12 +143,13 @@ public class TestSecureZKCuratorManager {
     ZKCuratorManager.HadoopZookeeperFactory factory =
         new ZKCuratorManager.HadoopZookeeperFactory(null, null, null, true,
             new SecurityUtil.TruststoreKeystore(hadoopConf));
-    try (ZooKeeper zk = factory.newZooKeeper(secureConnectString, 1000, null, false)) {
+    try (ZooKeeper zk = factory.newZooKeeper(secureConnectString, 10000, null, false)) {
       validateSSLConfiguration(
           this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_LOCATION),
           this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_PASSWORD),
           this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_LOCATION),
           this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_PASSWORD), zk);
+      assertNotNull(zk.exists("/", false));
     }
   }
 
