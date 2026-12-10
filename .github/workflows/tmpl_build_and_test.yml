@@ -66,6 +66,7 @@ env:
   MAVEN_ARGS:
     --batch-mode
     --settings .github/maven/google-mirror-settings.xml
+    --show-version
     -Daether.connector.http.connectionMaxTtl=25
     -Daether.connector.http.retryHandler.count=5
     -Daether.connector.http.retryHandler.intervalMax=30000
