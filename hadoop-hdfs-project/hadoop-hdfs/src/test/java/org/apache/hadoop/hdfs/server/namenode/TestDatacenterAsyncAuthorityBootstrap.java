@@ -1989,9 +1989,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           try (var readable = recovered.holdOrdinaryRead(healthy)) {
             assertArrayEquals(new byte[513], readable.read());
           }
-          assertThrows(org.apache.hadoop.hdfs.server.datanode.ReplicaNotFoundException.class,
-              () -> cluster.getDataNodes().get(2).getFSDataset()
-                  .getStoredBlock(pool, thirdBlock.getBlockId()));
+          org.junit.jupiter.api.Assertions.assertNull(cluster.getDataNodes().get(2).getFSDataset()
+              .getStoredBlock(pool, thirdBlock.getBlockId()));
           recoverPendingPrefixAfterRestart(recovered, third, next, data);
         }
       }
@@ -2168,9 +2167,8 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           assertEquals(1, file.numBlocks());
         }
         assertRejectedPrefixHistory(remote, previous, second.getTargetIntent(), bytes);
-        assertThrows(org.apache.hadoop.hdfs.server.datanode.ReplicaNotFoundException.class,
-            () -> cluster.getDataNodes().get(2).getFSDataset()
-                .getStoredBlock(pool, block.getBlockId()));
+        org.junit.jupiter.api.Assertions.assertNull(cluster.getDataNodes().get(2).getFSDataset()
+            .getStoredBlock(pool, block.getBlockId()));
         cluster.getNamesystem(1).getEditLogTailer().doTailEdits();
         var replayed = cluster.getNamesystem(1).getDatacenterAsyncNamespace()
             .preparedDeliveries().get(0);
@@ -12497,7 +12495,9 @@ public class TestDatacenterAsyncAuthorityBootstrap {
               target, cluster.getConfiguration(0), 10000, false)) {
             var denied = assertThrows(IOException.class,
                 () -> rpc.freezeDatacenterAsyncWriter(late.toBytes()));
-            assertTrue(denied.getMessage().contains("Writer transition denies"));
+            assertTrue(
+                denied.getMessage().contains("Writer freeze requires the selected generation"),
+                denied::getMessage);
           }
           var denied = assertThrows(IOException.class,
               () -> holdCurrentWriterForRebootTest(ns, head, late, restarted));
@@ -14078,7 +14078,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
   private void assertAsyncStreamFailureCannotUseLegacyRecovery(FSNamesystem ns,
       org.apache.hadoop.fs.permission.PermissionStatus permission,
       org.apache.hadoop.util.DataChecksum checksum) throws Exception {
-    String path = "/async-stream-failed-final-ack";
+    String path = "/async-stream-failed-data-ack";
     String holder = fs.getClient().getClientName();
     var stat = ns.startDatacenterAsyncFile(path, permission, holder, "127.0.0.1",
         EnumSet.of(org.apache.hadoop.fs.CreateFlag.CREATE), true, (short) 3, 4096,
@@ -14086,18 +14086,29 @@ public class TestDatacenterAsyncAuthorityBootstrap {
     var allocation = ns.allocateDatacenterAsyncBlock(path, stat.getFileId(), holder, checksum);
     var original = allocation.located().getBlock();
     var injector = org.apache.hadoop.hdfs.DFSClientFaultInjector.get();
+    var dnInjector = org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.get();
+    var recoveryAttempted = new java.util.concurrent.atomic.AtomicBoolean();
     var out = fs.getClient().continueDatacenterAsyncFile(path, stat, checksum, allocation.located(),
         allocation.reserved().getPipelineIntent().toBytes(), allocation.grant());
     try {
+      org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.set(
+          new org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector() {
+            @Override
+            public void delaySendingAckToUpstream(String upstream) throws IOException {
+              throw new IOException("Test loss of data acknowledgment");
+            }
+          });
       org.apache.hadoop.hdfs.DFSClientFaultInjector.set(
           new org.apache.hadoop.hdfs.DFSClientFaultInjector() {
             @Override
-            public boolean failPacket() {
-              return true;
+            public void beforeDatacenterAsyncWriterRecovery() throws IOException {
+              recoveryAttempted.set(true);
+              throw new IOException("Test failure before native async recovery");
             }
           });
       out.write(new byte[513]);
-      assertThrows(IOException.class, out::close);
+      assertThrows(IOException.class, out::hflush);
+      assertTrue(recoveryAttempted.get(), "The client must attempt native async recovery");
       var stored = ns.getBlockManager().getStoredBlock(original.getLocalBlock());
       assertEquals(original.getGenerationStamp(), stored.getGenerationStamp());
       assertFalse(stored.isComplete());
@@ -14106,6 +14117,7 @@ public class TestDatacenterAsyncAuthorityBootstrap {
           "failed output must not add a successful seal to the preceding completed file");
     } finally {
       org.apache.hadoop.hdfs.DFSClientFaultInjector.set(injector);
+      org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector.set(dnInjector);
       try {
         out.close();
       } catch (IOException expectedFailure) {
