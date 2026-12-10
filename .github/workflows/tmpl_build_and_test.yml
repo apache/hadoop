@@ -223,14 +223,14 @@ jobs:
         with:
           name: hadoop-repo-java-${{ inputs.java }}-${{ inputs.os }}-${{ inputs.branch }}
           path: ~/.m2/repository/org/apache/hadoop
-          retention-days: 5
+          retention-days: 30
       - name: Store hadoop-common for tests
         if: ${{ env.CREATE_CACHE == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: hadoop-common-java-${{ inputs.java }}-${{ inputs.os }}-${{ inputs.branch }}
           path: hadoop-common-project/hadoop-common/target
-          retention-days: 5
+          retention-days: 30
       - name: Delete own jars from repo (except thirdparty)
         if: ${{ env.CREATE_CACHE == 'true' }}
         run: |
