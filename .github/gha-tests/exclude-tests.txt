@@ -158,7 +158,6 @@
 **/org/apache/hadoop/mapreduce/TestLargeSort.java
 
 # hadoop-hdfs-rbf
-**/org/apache/hadoop/hdfs/server/federation/router/TestConnectionManager.java
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterClientRejectOverload.java
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterFaultTolerant.java
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterNamenodeHeartbeat.java
