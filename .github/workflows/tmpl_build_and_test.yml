@@ -210,7 +210,7 @@ jobs:
         if: ${{ steps.setup-java.outputs.cache-hit != 'true' && inputs.write-java-cache }}
         shell: bash
         run: |
-          ./mvnw $MAVEN_ARGS dependency:resolve-plugins
+          ./mvnw $MAVEN_ARGS dependency:resolve-plugins -Dsilent=true
       - name: Build
         shell: bash
         run: ./mvnw $MAVEN_ARGS clean install -DskipTests
