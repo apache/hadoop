@@ -226,7 +226,8 @@ jobs:
           mv -v thirdparty ~/.m2/repository/org/apache/hadoop/
       - name: List repo contents
         if: ${{ env.CREATE_CACHE == 'true' && steps.setup-java.outputs.cache-hit != 'true' }}
-        run: find ~/.m2/{repository,wrapper} -type f | sort | xargs ls -lh
+        shell: bash
+        run: find ~/.m2/repository ~/.m2/wrapper -type f | sort | xargs --no-run-if-empty ls -lh
   test:
     if: contains(fromJSON(inputs.jobs), 'test')
     name: test ${{ matrix.comment }}
