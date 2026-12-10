@@ -41,8 +41,6 @@ import org.apache.hadoop.util.StringUtils;
 import org.apache.hadoop.yarn.YarnUncaughtExceptionHandler;
 import org.apache.hadoop.yarn.api.ApplicationBaseProtocol;
 import org.apache.hadoop.yarn.api.records.timeline.reader.TimelineDomainReader;
-import org.apache.hadoop.yarn.api.records.timeline.reader.TimelineEntityReader;
-import org.apache.hadoop.yarn.api.records.timeline.reader.TimelinePutResponseReader;
 import org.apache.hadoop.yarn.api.records.timeline.reader.TimelineEntitiesReader;
 import org.apache.hadoop.yarn.api.records.timeline.writer.TimelineEntityWriter;
 import org.apache.hadoop.yarn.api.records.timeline.writer.TimelineEntitiesWriter;
@@ -69,8 +67,8 @@ import org.eclipse.jetty.webapp.WebAppContext;
 
 import org.apache.hadoop.classification.VisibleForTesting;
 import org.glassfish.jersey.internal.inject.AbstractBinder;
-import org.glassfish.jersey.jettison.JettisonFeature;
 import org.glassfish.jersey.server.ResourceConfig;
+import org.glassfish.jersey.server.ServerProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -358,20 +356,19 @@ public class ApplicationHistoryServer extends CompositeService {
 
   protected ResourceConfig configure() {
     ResourceConfig config = new ResourceConfig();
-    config.packages("org.apache.hadoop.yarn.server.timeline.webapp");
-    config.packages("org.apache.hadoop.yarn.server.applicationhistoryservice.webapp");
-    config.packages("org.apache.hadoop.yarn.api.records.writer");
+    // Timeline v1 DAOs expose Map/Set fields JAXB cannot describe, so Jersey 2
+    // WADL generation logs SEVERE on every OPTIONS auth probe (YARN-11989).
+    // Clients do not consume the generated WADL.
+    config.property(ServerProperties.WADL_FEATURE_DISABLE, Boolean.TRUE);
     config.register(TimelineWebServices.class);
     config.register(AHSWebServices.class);
     config.register(TimelineEntitiesWriter.class);
     config.register(TimelineEntitiesReader.class);
-    config.register(TimelineEntityReader.class);
     config.register(TimelineEntityWriter.class);
     config.register(TimelineDomainReader.class);
-    config.register(TimelinePutResponseReader.class);
     config.register(new JerseyBinder());
     config.register(GenericExceptionHandler.class);
-    config.register(new JettisonFeature()).register(YarnJacksonJaxbJsonProvider.class);
+    config.register(YarnJacksonJaxbJsonProvider.class);
     return config;
   }
 

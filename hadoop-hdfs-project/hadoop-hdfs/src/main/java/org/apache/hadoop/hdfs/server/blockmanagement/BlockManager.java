@@ -2416,6 +2416,15 @@ public class BlockManager implements BlockStatsMXBean {
     if (!rw.addTaskToDatanode(numReplicas)) {
       return false;
     }
+    // The task may use only some of the chosen targets; only those are
+    // scheduled and awaited.
+    targets = rw.getTargets();
+    if (targets == null || targets.length == 0) {
+      LOG.error("Reconstruction work for {} reported success without any targets; "
+          + "skipping the task", block);
+      rw.resetTargets();
+      return false;
+    }
     DatanodeStorageInfo.incrementBlocksScheduled(targets);
 
     // Move the block-replication into a "pending" state.
@@ -3103,12 +3112,17 @@ public class BlockManager implements BlockStatsMXBean {
    * @param limit The limit number of blocks used to check for excess redundancy timeout.
    */
   public void setExcessRedundancyTimeoutCheckLimit(long limit) {
-    if (excessRedundancyTimeoutCheckLimit <= 0) {
+    if (limit <= 0) {
       this.excessRedundancyTimeoutCheckLimit =
           DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT_DEFAULT;
     } else {
       this.excessRedundancyTimeoutCheckLimit = limit;
     }
+  }
+
+  @VisibleForTesting
+  long getExcessRedundancyTimeoutCheckLimit() {
+    return excessRedundancyTimeoutCheckLimit;
   }
 
   /**
@@ -3129,7 +3143,7 @@ public class BlockManager implements BlockStatsMXBean {
         Map.Entry<String, LightWeightHashSet<Block>> entry = iter.next();
         String datanodeUuid = entry.getKey();
         LightWeightHashSet<Block> blocks = entry.getValue();
-        // Sort blocks by timestamp in descending order.
+        // Sort blocks by timestamp in ascending order (oldest first).
         List<ExcessBlockInfo> sortedBlocks = blocks.stream()
             .filter(block -> block instanceof ExcessBlockInfo)
             .map(block -> (ExcessBlockInfo) block)

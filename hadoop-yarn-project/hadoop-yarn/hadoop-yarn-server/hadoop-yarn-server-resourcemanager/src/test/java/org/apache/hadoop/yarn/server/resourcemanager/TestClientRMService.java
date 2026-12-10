@@ -36,7 +36,10 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.BufferedWriter;
@@ -128,6 +131,7 @@ import org.apache.hadoop.yarn.api.records.ApplicationSubmissionContext;
 import org.apache.hadoop.yarn.api.records.Container;
 import org.apache.hadoop.yarn.api.records.ContainerId;
 import org.apache.hadoop.yarn.api.records.ContainerLaunchContext;
+import org.apache.hadoop.yarn.api.records.ContainerReport;
 import org.apache.hadoop.yarn.api.records.ContainerState;
 import org.apache.hadoop.yarn.api.records.ContainerStatus;
 import org.apache.hadoop.yarn.api.records.NodeAttribute;
@@ -156,7 +160,9 @@ import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.event.Dispatcher;
 import org.apache.hadoop.yarn.event.Event;
 import org.apache.hadoop.yarn.event.EventHandler;
+import org.apache.hadoop.yarn.exceptions.ApplicationAttemptNotFoundException;
 import org.apache.hadoop.yarn.exceptions.ApplicationNotFoundException;
+import org.apache.hadoop.yarn.exceptions.ContainerNotFoundException;
 import org.apache.hadoop.yarn.exceptions.YarnException;
 import org.apache.hadoop.yarn.factories.RecordFactory;
 import org.apache.hadoop.yarn.factory.providers.RecordFactoryProvider;
@@ -531,6 +537,152 @@ public class TestClientRMService {
     } catch (ApplicationNotFoundException ex) {
       fail(ex.getMessage());
     }
+  }
+
+  @Test
+  public void testGetContainerReportWhenAttemptMissingWithKeepContainers()
+      throws Exception {
+    ApplicationAttemptId attemptId = ApplicationAttemptId.newInstance(
+        ApplicationId.newInstance(123456, 1), 1);
+    ContainerId containerId = ContainerId.newContainerId(attemptId, 1);
+    final boolean keepContainers = true;
+    final boolean includeAttempt = false;
+    final boolean includeContainer = true;
+    final boolean allowAccess = true;
+    ClientRMService rmService = createRMServiceForContainerReport(
+        containerId, keepContainers, includeAttempt, includeContainer,
+        allowAccess);
+
+    GetContainerReportResponse response = rmService.getContainerReport(
+        GetContainerReportRequest.newInstance(containerId));
+
+    assertEquals(containerId, response.getContainerReport().getContainerId());
+  }
+
+  @Test
+  public void testGetContainerReportWithExistingAttemptAndKeepContainers()
+      throws Exception {
+    ApplicationAttemptId attemptId = ApplicationAttemptId.newInstance(
+        ApplicationId.newInstance(123456, 1), 1);
+    ContainerId containerId = ContainerId.newContainerId(attemptId, 1);
+    final boolean keepContainers = true;
+    final boolean includeAttempt = true;
+    final boolean includeContainer = true;
+    final boolean allowAccess = true;
+    ClientRMService rmService = createRMServiceForContainerReport(
+        containerId, keepContainers, includeAttempt, includeContainer,
+        allowAccess);
+
+    GetContainerReportResponse response = rmService.getContainerReport(
+        GetContainerReportRequest.newInstance(containerId));
+
+    assertEquals(containerId, response.getContainerReport().getContainerId());
+  }
+
+  @Test
+  public void testGetContainerReportRejectsMissingAttemptWithoutKeepContainers()
+      throws Exception {
+    ApplicationAttemptId attemptId = ApplicationAttemptId.newInstance(
+        ApplicationId.newInstance(123456, 1), 1);
+    ContainerId containerId = ContainerId.newContainerId(attemptId, 1);
+    final boolean keepContainers = false;
+    final boolean includeAttempt = false;
+    final boolean includeContainer = true;
+    final boolean allowAccess = true;
+    ClientRMService rmService = createRMServiceForContainerReport(
+        containerId, keepContainers, includeAttempt, includeContainer,
+        allowAccess);
+
+    assertThrows(ApplicationAttemptNotFoundException.class,
+        () -> rmService.getContainerReport(
+            GetContainerReportRequest.newInstance(containerId)));
+  }
+
+  @Test
+  public void testGetContainerReportWithMissingAttemptAndContainer()
+      throws Exception {
+    ApplicationAttemptId attemptId = ApplicationAttemptId.newInstance(
+        ApplicationId.newInstance(123456, 1), 1);
+    ContainerId containerId = ContainerId.newContainerId(attemptId, 1);
+    final boolean keepContainers = true;
+    final boolean includeAttempt = false;
+    final boolean includeContainer = false;
+    final boolean allowAccess = true;
+    ClientRMService rmService = createRMServiceForContainerReport(
+        containerId, keepContainers, includeAttempt, includeContainer,
+        allowAccess);
+
+    assertThrows(ContainerNotFoundException.class,
+        () -> rmService.getContainerReport(
+            GetContainerReportRequest.newInstance(containerId)));
+  }
+
+  @Test
+  public void testGetContainerReportRejectsUnauthorizedUserWithKeepContainers()
+      throws Exception {
+    ApplicationAttemptId attemptId = ApplicationAttemptId.newInstance(
+        ApplicationId.newInstance(123456, 1), 1);
+    ContainerId containerId = ContainerId.newContainerId(attemptId, 1);
+    final boolean keepContainers = true;
+    final boolean includeAttempt = false;
+    final boolean includeContainer = true;
+    final boolean allowAccess = false;
+    ClientRMService rmService = createRMServiceForContainerReport(
+        containerId, keepContainers, includeAttempt, includeContainer,
+        allowAccess);
+
+    YarnException exception = assertThrows(YarnException.class,
+        () -> rmService.getContainerReport(
+            GetContainerReportRequest.newInstance(containerId)));
+    assertThat(exception.getMessage()).contains("does not have privilege");
+  }
+
+  private ClientRMService createRMServiceForContainerReport(
+      ContainerId containerId, boolean keepContainersAcrossAttempts,
+      boolean includeAttempt, boolean includeContainer, boolean allowAccess) {
+    ApplicationAttemptId attemptId = containerId.getApplicationAttemptId();
+    ApplicationId applicationId = attemptId.getApplicationId();
+    ResourceScheduler scheduler = mock(ResourceScheduler.class);
+    RMContext rmContext = mock(RMContext.class);
+    RMApp application = mock(RMApp.class);
+
+    ConcurrentHashMap<ApplicationId, RMApp> applications =
+        new ConcurrentHashMap<>();
+    applications.put(applicationId, application);
+    when(rmContext.getRMApps()).thenReturn(applications);
+    when(rmContext.getScheduler()).thenReturn(scheduler);
+    when(application.getApplicationId()).thenReturn(applicationId);
+    when(application.getUser()).thenReturn("test-user");
+
+    ApplicationSubmissionContext submissionContext =
+        mock(ApplicationSubmissionContext.class);
+    when(submissionContext.getKeepContainersAcrossApplicationAttempts())
+        .thenReturn(keepContainersAcrossAttempts);
+    when(application.getApplicationSubmissionContext())
+        .thenReturn(submissionContext);
+
+    Map<ApplicationAttemptId, RMAppAttempt> attempts = new HashMap<>();
+    if (includeAttempt) {
+      attempts.put(attemptId, mock(RMAppAttempt.class));
+    }
+    when(application.getAppAttempts()).thenReturn(attempts);
+
+    if (includeContainer) {
+      RMContainer rmContainer = mock(RMContainer.class);
+      ContainerReport containerReport = mock(ContainerReport.class);
+      when(containerReport.getContainerId()).thenReturn(containerId);
+      when(rmContainer.createContainerReport()).thenReturn(containerReport);
+      when(scheduler.getRMContainer(containerId)).thenReturn(rmContainer);
+    }
+
+    ApplicationACLsManager applicationACLsManager =
+        mock(ApplicationACLsManager.class);
+    QueueACLsManager queueACLsManager = mock(QueueACLsManager.class);
+    when(queueACLsManager.checkAccess(any(UserGroupInformation.class),
+        any(QueueACL.class), any(RMApp.class), any(), any()))
+        .thenReturn(allowAccess);
+    return new ClientRMService(rmContext, scheduler, null,
+        applicationACLsManager, queueACLsManager, null);
   }
 
   @Test
@@ -1478,6 +1630,138 @@ public class TestClientRMService {
         ApplicationsRequestScope.OWN);
     assertEquals(3, rmService.getApplications(request).getApplicationList().size(),
         "Incorrect number of applications for the scope");
+  }
+
+  @Test
+  public void testGetApplicationsFiltersTagsBeforeStateAndTime()
+      throws Exception {
+    RMContext rmContext = mock(RMContext.class);
+    RMApp app = mock(RMApp.class);
+    ApplicationId appId = getApplicationId(1);
+    ConcurrentHashMap<ApplicationId, RMApp> apps = new ConcurrentHashMap<>();
+    apps.put(appId, app);
+    when(rmContext.getRMApps()).thenReturn(apps);
+    when(app.createApplicationState()).thenReturn(YarnApplicationState.RUNNING);
+    ApplicationACLsManager appAcls = mock(ApplicationACLsManager.class);
+    QueueACLsManager queueAcls = mock(QueueACLsManager.class);
+    try (ClientRMService service = new ClientRMService(rmContext,
+        mock(ResourceScheduler.class), null, appAcls, queueAcls, null)) {
+      service.init(new Configuration());
+      GetApplicationsRequest request = GetApplicationsRequest.newInstance();
+      request.setApplicationTags(Collections.singleton("wanted"));
+      request.setApplicationStates(EnumSet.of(YarnApplicationState.RUNNING));
+      request.setStartRange(0, Long.MAX_VALUE);
+      request.setFinishRange(0, Long.MAX_VALUE);
+
+      for (Set<String> tags : Arrays.<Set<String>>asList(null,
+          Collections.emptySet(), Collections.singleton("other"))) {
+        when(app.getApplicationTags()).thenReturn(tags);
+        assertTrue(service.getApplications(request).getApplicationList()
+            .isEmpty());
+        verify(app, never()).createApplicationState();
+        verify(app, never()).getStartTime();
+        verify(app, never()).getFinishTime();
+        verifyNoInteractions(appAcls, queueAcls);
+      }
+
+      request.setApplicationTags(Sets.newHashSet("wanted", "other"));
+      ApplicationReport report = recordFactory.newRecordInstance(
+          ApplicationReport.class);
+      when(app.createAndGetApplicationReport(anyString(), eq(false)))
+          .thenReturn(report);
+      assertEquals(Collections.singletonList(report),
+          service.getApplications(request).getApplicationList(),
+          "Application tags should use OR matching");
+    }
+  }
+
+  @Test
+  public void testGetApplicationsFiltersUsersBeforeStateAndTime()
+      throws Exception {
+    RMContext rmContext = mock(RMContext.class);
+    RMApp app = mock(RMApp.class);
+    ApplicationId appId = getApplicationId(1);
+    ConcurrentHashMap<ApplicationId, RMApp> apps = new ConcurrentHashMap<>();
+    apps.put(appId, app);
+    when(rmContext.getRMApps()).thenReturn(apps);
+    when(app.getUser()).thenReturn("other");
+    when(app.createApplicationState()).thenReturn(YarnApplicationState.RUNNING);
+    ApplicationACLsManager appAcls = mock(ApplicationACLsManager.class);
+    QueueACLsManager queueAcls = mock(QueueACLsManager.class);
+    try (ClientRMService service = new ClientRMService(rmContext,
+        mock(ResourceScheduler.class), null, appAcls, queueAcls, null)) {
+      service.init(new Configuration());
+      GetApplicationsRequest request = GetApplicationsRequest.newInstance();
+      request.setUsers(Collections.singleton("wanted"));
+      request.setApplicationStates(EnumSet.of(YarnApplicationState.RUNNING));
+      request.setStartRange(0, Long.MAX_VALUE);
+      request.setFinishRange(0, Long.MAX_VALUE);
+      assertTrue(service.getApplications(request).getApplicationList()
+          .isEmpty());
+      verify(app, never()).createApplicationState();
+      verify(app, never()).getStartTime();
+      verify(app, never()).getFinishTime();
+      verifyNoInteractions(appAcls, queueAcls);
+
+      when(app.getUser()).thenReturn("wanted");
+      ApplicationReport report = recordFactory.newRecordInstance(
+          ApplicationReport.class);
+      when(app.createAndGetApplicationReport(anyString(), eq(false)))
+          .thenReturn(report);
+      assertEquals(Collections.singletonList(report),
+          service.getApplications(request).getApplicationList());
+    }
+  }
+
+  @Test
+  public void testGetApplicationsFiltersNameBeforeStateAndTime()
+      throws Exception {
+    RMContext rmContext = mock(RMContext.class);
+    RMApp app = mock(RMApp.class);
+    ApplicationId appId = getApplicationId(1);
+    ConcurrentHashMap<ApplicationId, RMApp> apps = new ConcurrentHashMap<>();
+    apps.put(appId, app);
+    when(rmContext.getRMApps()).thenReturn(apps);
+    when(app.getApplicationId()).thenReturn(appId);
+    when(app.getUser()).thenReturn("owner");
+    when(app.getName()).thenReturn("other");
+    when(app.createApplicationState()).thenReturn(YarnApplicationState.RUNNING);
+    ApplicationACLsManager appAcls = mock(ApplicationACLsManager.class);
+    QueueACLsManager queueAcls = mock(QueueACLsManager.class);
+    try (ClientRMService service = new ClientRMService(rmContext,
+        mock(ResourceScheduler.class), null, appAcls, queueAcls, null)) {
+      service.init(new Configuration());
+      GetApplicationsRequest request = GetApplicationsRequest.newInstance(
+          ApplicationsRequestScope.VIEWABLE);
+      request.setName("wanted");
+      request.setApplicationStates(EnumSet.of(YarnApplicationState.RUNNING));
+      request.setStartRange(0, Long.MAX_VALUE);
+      request.setFinishRange(0, Long.MAX_VALUE);
+      assertTrue(service.getApplications(request).getApplicationList()
+          .isEmpty());
+      verify(app, never()).createApplicationState();
+      verify(app, never()).getStartTime();
+      verify(app, never()).getFinishTime();
+      verifyNoInteractions(appAcls, queueAcls);
+
+      when(app.getName()).thenReturn("wanted");
+      assertTrue(service.getApplications(request).getApplicationList()
+          .isEmpty());
+      verify(appAcls).checkAccess(any(UserGroupInformation.class),
+          eq(ApplicationAccessType.VIEW_APP), eq("owner"), eq(appId));
+      verify(app, never()).createAndGetApplicationReport(anyString(),
+          anyBoolean());
+
+      when(appAcls.checkAccess(any(UserGroupInformation.class),
+          eq(ApplicationAccessType.VIEW_APP), eq("owner"), eq(appId)))
+          .thenReturn(true);
+      ApplicationReport report = recordFactory.newRecordInstance(
+          ApplicationReport.class);
+      when(app.createAndGetApplicationReport(anyString(), eq(true)))
+          .thenReturn(report);
+      assertEquals(Collections.singletonList(report),
+          service.getApplications(request).getApplicationList());
+    }
   }
 
   @Test

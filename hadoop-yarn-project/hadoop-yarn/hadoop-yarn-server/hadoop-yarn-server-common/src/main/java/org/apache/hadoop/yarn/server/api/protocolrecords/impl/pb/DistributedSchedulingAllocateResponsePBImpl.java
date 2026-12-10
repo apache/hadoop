@@ -100,7 +100,7 @@ public class DistributedSchedulingAllocateResponsePBImpl extends
   @Override
   public void setAllocateResponse(AllocateResponse response) {
     maybeInitBuilder();
-    if (allocateResponse == null) {
+    if (response == null) {
       builder.clearAllocateResponse();
     }
     this.allocateResponse = response;

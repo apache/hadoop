@@ -17,7 +17,10 @@
  */
 package org.apache.hadoop.yarn.api.records.timelineservice.reader;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.type.TypeFactory;
+import com.fasterxml.jackson.module.jaxb.JaxbAnnotationIntrospector;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineDomain;
 
 import javax.ws.rs.Consumes;
@@ -40,7 +43,10 @@ import java.lang.reflect.Type;
 @Consumes(MediaType.APPLICATION_JSON)
 public class TimelineDomainReader implements MessageBodyReader<TimelineDomain> {
 
-  private ObjectMapper objectMapper = new ObjectMapper();
+  private final ObjectMapper objectMapper = new ObjectMapper()
+      .setAnnotationIntrospector(
+        new JaxbAnnotationIntrospector(TypeFactory.defaultInstance()))
+      .setSerializationInclusion(JsonInclude.Include.NON_NULL);
 
   @Override
   public boolean isReadable(Class<?> type, Type genericType,

@@ -19,13 +19,18 @@ package org.apache.hadoop.yarn.api;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.apache.hadoop.thirdparty.com.google.common.collect.ImmutableSet;
+import org.apache.hadoop.thirdparty.protobuf.UninitializedMessageException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import org.apache.commons.lang3.Range;
+import org.apache.hadoop.io.Text;
 import org.apache.hadoop.security.proto.SecurityProtos.CancelDelegationTokenRequestProto;
 import org.apache.hadoop.security.proto.SecurityProtos.CancelDelegationTokenResponseProto;
 import org.apache.hadoop.security.proto.SecurityProtos.GetDelegationTokenRequestProto;
@@ -185,6 +190,7 @@ import org.apache.hadoop.yarn.api.records.impl.pb.ApplicationIdPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ApplicationReportPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ApplicationResourceUsageReportPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ApplicationSubmissionContextPBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.CollectorInfoPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ContainerIdPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ContainerLaunchContextPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ContainerPBImpl;
@@ -379,9 +385,14 @@ import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.ReplaceLabelsOn
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.ReplaceLabelsOnNodeResponsePBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.UpdateNodeResourceRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.UpdateNodeResourceResponsePBImpl;
+import org.apache.hadoop.yarn.security.client.impl.pb.YARNDelegationTokenIdentifierPBImpl;
 import org.apache.hadoop.yarn.util.resource.Resources;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Test class for YARN API protocol records.
@@ -642,6 +653,19 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   }
 
   @Test
+  void testClearNewApplicationMaximumCapability() {
+    Resource capability = Resource.newInstance(4096, 4);
+    GetNewApplicationResponsePBImpl response = new GetNewApplicationResponsePBImpl();
+    response.setMaximumResourceCapability(capability);
+    GetNewApplicationResponsePBImpl restored =
+        new GetNewApplicationResponsePBImpl(response.getProto());
+
+    assertEquals(capability, restored.getMaximumResourceCapability());
+    restored.setMaximumResourceCapability(null);
+    assertFalse(restored.getProto().hasMaximumCapability());
+  }
+
+  @Test
   void testGetQueueInfoRequestPBImpl() throws Exception {
     validatePBImplRecord(GetQueueInfoRequestPBImpl.class,
         GetQueueInfoRequestProto.class);
@@ -684,6 +708,47 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   }
 
   @Test
+  void testClearTargetQueuePreservesApplicationId() {
+    ApplicationId appId = ApplicationId.newInstance(123L, 1);
+    MoveApplicationAcrossQueuesRequestPBImpl request =
+        new MoveApplicationAcrossQueuesRequestPBImpl();
+    request.setApplicationId(appId);
+    request.setTargetQueue("target");
+    MoveApplicationAcrossQueuesRequestPBImpl restored =
+        new MoveApplicationAcrossQueuesRequestPBImpl(request.getProto());
+
+    assertEquals(appId, restored.getApplicationId());
+    assertEquals("target", restored.getTargetQueue());
+    restored.setTargetQueue(null);
+    assertNull(restored.getTargetQueue());
+    assertEquals(appId, restored.getApplicationId());
+    assertThrows(UninitializedMessageException.class, restored::getProto);
+  }
+
+  @Test
+  void testClearApplicationIdPreservesTargetQueue() {
+    ApplicationId appId = ApplicationId.newInstance(123L, 1);
+    MoveApplicationAcrossQueuesRequestPBImpl request =
+        new MoveApplicationAcrossQueuesRequestPBImpl();
+    request.setApplicationId(appId);
+    request.setTargetQueue("target");
+    MoveApplicationAcrossQueuesRequestPBImpl restored =
+        new MoveApplicationAcrossQueuesRequestPBImpl(request.getProto());
+
+    assertEquals(appId, restored.getApplicationId());
+    restored.setApplicationId(null);
+    assertNull(restored.getApplicationId());
+    assertEquals("target", restored.getTargetQueue());
+    assertThrows(UninitializedMessageException.class, restored::getProto);
+
+    MoveApplicationAcrossQueuesRequestPBImpl partial =
+        new MoveApplicationAcrossQueuesRequestPBImpl(
+            MoveApplicationAcrossQueuesRequestProto.newBuilder()
+                .setTargetQueue("target").buildPartial());
+    assertEquals("target", partial.getTargetQueue());
+  }
+
+  @Test
   void testMoveApplicationAcrossQueuesResponsePBImpl() throws Exception {
     validatePBImplRecord(MoveApplicationAcrossQueuesResponsePBImpl.class,
         MoveApplicationAcrossQueuesResponseProto.class);
@@ -699,6 +764,47 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   void testRegisterApplicationMasterResponsePBImpl() throws Exception {
     validatePBImplRecord(RegisterApplicationMasterResponsePBImpl.class,
         RegisterApplicationMasterResponseProto.class);
+  }
+
+  @Test
+  void testClearApplicationMasterMaximumCapability() {
+    Resource capability = Resource.newInstance(4096, 4);
+    RegisterApplicationMasterResponsePBImpl response =
+        new RegisterApplicationMasterResponsePBImpl();
+    response.setMaximumResourceCapability(capability);
+    RegisterApplicationMasterResponsePBImpl restored =
+        new RegisterApplicationMasterResponsePBImpl(response.getProto());
+
+    assertEquals(capability, restored.getMaximumResourceCapability());
+    restored.setMaximumResourceCapability(null);
+    assertFalse(restored.getProto().hasMaximumCapability());
+  }
+
+  @Test
+  void testSetApplicationMasterResourceTypesAfterDeserialization() {
+    RegisterApplicationMasterResponsePBImpl restored =
+        new RegisterApplicationMasterResponsePBImpl(
+            RegisterApplicationMasterResponseProto.getDefaultInstance());
+    List<ResourceTypeInfo> resourceTypes = List.of(ResourceTypeInfo.newInstance("gpu"));
+
+    restored.setResourceTypes(resourceTypes);
+    assertEquals(1, restored.getProto().getResourceTypesCount());
+    assertEquals(resourceTypes, restored.getResourceTypes());
+    restored.setResourceTypes(null);
+    assertEquals(0, restored.getProto().getResourceTypesCount());
+  }
+
+  @Test
+  void testSetResourceTypeInfoAfterDeserialization() {
+    GetAllResourceTypeInfoResponsePBImpl restored = new GetAllResourceTypeInfoResponsePBImpl(
+        YarnServiceProtos.GetAllResourceTypeInfoResponseProto.getDefaultInstance());
+    List<ResourceTypeInfo> resourceTypes = List.of(ResourceTypeInfo.newInstance("gpu"));
+
+    restored.setResourceTypeInfo(resourceTypes);
+    assertEquals(1, restored.getProto().getResourceTypeInfoCount());
+    assertEquals(resourceTypes, restored.getResourceTypeInfo());
+    restored.setResourceTypeInfo(null);
+    assertEquals(0, restored.getProto().getResourceTypeInfoCount());
   }
 
   @Test
@@ -851,6 +957,36 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   }
 
   @Test
+  void testClearExposedPortsPreservesResource() {
+    ContainerPBImpl container = new ContainerPBImpl();
+    Resource resource = Resource.newInstance(1024, 1);
+    container.setResource(resource);
+    container.setExposedPorts(Map.of("web", List.of(Map.of("port", "8080"))));
+    ContainerPBImpl restored = new ContainerPBImpl(container.getProto());
+
+    assertEquals(resource, restored.getResource());
+    assertEquals(container.getExposedPorts(), restored.getExposedPorts());
+    restored.setExposedPorts(null);
+    assertNull(restored.getExposedPorts());
+    assertEquals(resource, restored.getResource());
+  }
+
+  @Test
+  void testDelegationTokenIdentifierOwnerAndRenewerRoundTrip() {
+    Text owner = new Text("owner");
+    Text renewer = new Text("renewer");
+    YARNDelegationTokenIdentifierPBImpl identifier =
+        new YARNDelegationTokenIdentifierPBImpl();
+    identifier.setOwner(owner);
+    identifier.setRenewer(renewer);
+    YARNDelegationTokenIdentifierPBImpl restored =
+        new YARNDelegationTokenIdentifierPBImpl(identifier.getProto());
+
+    assertEquals(owner, restored.getOwner());
+    assertEquals(renewer, restored.getRenewer());
+  }
+
+  @Test
   void testContainerReportPBImpl() throws Exception {
     validatePBImplRecord(ContainerReportPBImpl.class, ContainerReportProto.class);
   }
@@ -920,12 +1056,46 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   @Test
   void testQueueInfoPBImpl() throws Exception {
     validatePBImplRecord(QueueInfoPBImpl.class, QueueInfoProto.class);
+    QueueInfoPBImpl queue = new QueueInfoPBImpl();
+    queue.setMinResourceMemory(4096L);
+    queue.setMinResourceVCore(2);
+    queue.setMaxResourceVCore(16);
+    QueueInfoPBImpl copy = new QueueInfoPBImpl(queue.getProto());
+    assertEquals(4096L, copy.getMinResourceMemory());
+    assertEquals(2, copy.getMinResourceVCore());
+    assertEquals(16, copy.getMaxResourceVCore());
   }
 
   @Test
   void testQueueConfigurationsPBImpl() throws Exception {
     validatePBImplRecord(QueueConfigurationsPBImpl.class,
         QueueConfigurationsProto.class);
+  }
+
+  @Test
+  void testClearConfiguredMaxCapacityPreservesMinCapacity() {
+    Resource min = Resource.newInstance(1024, 1);
+    Resource max = Resource.newInstance(4096, 4);
+    QueueConfigurationsPBImpl config = new QueueConfigurationsPBImpl();
+    config.setConfiguredMinCapacity(min);
+    config.setConfiguredMaxCapacity(max);
+    QueueConfigurationsPBImpl restored = new QueueConfigurationsPBImpl(config.getProto());
+
+    assertEquals(max, restored.getConfiguredMaxCapacity());
+    restored.setConfiguredMaxCapacity(null);
+    assertFalse(restored.getProto().hasConfiguredMaxCapacity());
+    assertEquals(min, restored.getConfiguredMinCapacity());
+  }
+
+  @Test
+  void testClearCollectorAddress() {
+    CollectorInfoPBImpl collector = new CollectorInfoPBImpl();
+    collector.setCollectorAddr("collector:1234");
+    CollectorInfoPBImpl restored = new CollectorInfoPBImpl(collector.getProto());
+
+    assertEquals("collector:1234", restored.getCollectorAddr());
+    restored.setCollectorAddr(null);
+    assertFalse(restored.getProto().hasCollectorAddr());
   }
 
   @Test
@@ -1316,6 +1486,19 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   }
 
   @Test
+  void testClearAttributesToNodesRequestAttributes() {
+    Set<NodeAttributeKey> attributes = Set.of(NodeAttributeKey.newInstance("gpu"));
+    GetAttributesToNodesRequestPBImpl request = new GetAttributesToNodesRequestPBImpl();
+    request.setNodeAttributes(attributes);
+    GetAttributesToNodesRequestPBImpl restored =
+        new GetAttributesToNodesRequestPBImpl(request.getProto());
+
+    assertEquals(attributes, restored.getNodeAttributes());
+    restored.setNodeAttributes(null);
+    assertEquals(0, restored.getProto().getNodeAttributesCount());
+  }
+
+  @Test
   void testGetAttributesToNodesResponsePBImpl() throws Exception {
     validatePBImplRecord(GetAttributesToNodesResponsePBImpl.class,
         YarnServiceProtos.GetAttributesToNodesResponseProto.class);
@@ -1337,6 +1520,23 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   void testGetNodesToAttributesRequestPBImpl() throws Exception {
     validatePBImplRecord(GetNodesToAttributesRequestPBImpl.class,
         YarnServiceProtos.GetNodesToAttributesRequestProto.class);
+  }
+
+  @Test
+  void testClearNodesToAttributesRequestHostNames() {
+    Set<String> hostNames = Set.of("node1");
+    GetNodesToAttributesRequestPBImpl request = new GetNodesToAttributesRequestPBImpl();
+    request.setHostNames(hostNames);
+    GetNodesToAttributesRequestPBImpl restored =
+        new GetNodesToAttributesRequestPBImpl(request.getProto());
+
+    assertEquals(hostNames, restored.getHostNames());
+    restored.setHostNames(null);
+    assertEquals(0, restored.getProto().getHostnamesCount());
+
+    restored = new GetNodesToAttributesRequestPBImpl(request.getProto());
+    restored.setHostNames(Set.of());
+    assertEquals(0, restored.getProto().getHostnamesCount());
   }
 
   @Test

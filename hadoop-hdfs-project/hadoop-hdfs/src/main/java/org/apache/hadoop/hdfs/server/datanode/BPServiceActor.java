@@ -319,6 +319,8 @@ class BPServiceActor implements Runnable {
 
     /* set thread name again to include NamespaceInfo when it's available. */
     this.bpThread.setName(formatThreadName("heartbeating", nnAddr));
+    this.commandProcessingThread.setName(
+        formatThreadName("Command processor", nnAddr));
 
     // Second phase of the handshake with the NN.
     register(nsInfo);
@@ -686,6 +688,10 @@ class BPServiceActor implements Runnable {
     while (shouldRun()) {
       try {
         DataNodeFaultInjector.get().startOfferService();
+        if (ibrManager.takeFullBlockReportRequest()) {
+          // Request a lease on a heartbeat and keep the report due until it succeeds.
+          scheduler.scheduleBlockReport(0, true);
+        }
         final long startTime = scheduler.monotonicNow();
 
         //
@@ -761,14 +767,6 @@ class BPServiceActor implements Runnable {
             (ibrManager.sendImmediately()|| sendHeartbeat)) {
           ibrManager.sendIBRs(bpNamenode, bpRegistration,
               bpos.getBlockPoolId(), getRpcMetricSuffix());
-        }
-
-        // Guard against unbounded IBR growth when this NameNode is
-        // unreachable: if the queue was cleared to prevent OOM, schedule a
-        // full block report so the NameNode gets a consistent view once it
-        // becomes reachable again.
-        if (ibrManager.clearIBRsIfNeeded()) {
-          scheduler.forceFullBlockReportNow();
         }
 
         List<DatanodeCommand> cmds = null;
@@ -1410,7 +1408,7 @@ class BPServiceActor implements Runnable {
     private final BlockingQueue<Runnable> queue;
 
     CommandProcessingThread(BPServiceActor actor) {
-      super("Command processor");
+      super(formatThreadName("Command processor", nnAddr));
       this.actor = actor;
       this.queue = new LinkedBlockingDeque<>();
       setDaemon(true);
@@ -1484,8 +1482,8 @@ class BPServiceActor implements Runnable {
           dn.getMetrics().addNumProcessedCommands(processCommandsMs);
         }
         if (processCommandsMs > dnConf.getProcessCommandsThresholdMs()) {
-          LOG.warn("Took {} ms to process {} commands from NN",
-              processCommandsMs, cmds.length);
+          LOG.warn("Took {} ms to process {} commands from NN {}",
+              processCommandsMs, cmds.length, nnAddr);
         }
       }
       return true;

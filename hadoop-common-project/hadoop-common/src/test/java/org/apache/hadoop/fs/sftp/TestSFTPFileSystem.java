@@ -20,10 +20,12 @@ package org.apache.hadoop.fs.sftp;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataInputStream;
@@ -32,6 +34,7 @@ import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.LocalFileSystem;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.fs.StorageStatistics;
 import org.apache.hadoop.test.GenericTestUtils;
 
 import static org.apache.hadoop.test.PlatformAssumptions.assumeNotWindows;
@@ -227,6 +230,68 @@ public class TestSFTPFileSystem {
       byte[] b = new byte[data.length];
       is.read(b);
       assertArrayEquals(data, b);
+    } finally {
+      if (is != null) {
+        is.close();
+      }
+    }
+    assertTrue(sftpFs.delete(file, false));
+    assertThat(
+        ((SFTPFileSystem) sftpFs).getConnectionPool().getLiveConnCount())
+        .isEqualTo(1);
+  }
+
+  /**
+   * Test reading a big file with bulk reads.
+   *
+   * @throws Exception
+   */
+  @Test
+  public void testReadFileInBulk(TestInfo testInfo) throws Exception {
+    byte[] data = new byte[1024 * 1024];
+    new Random(0xDEADBEEFL).nextBytes(data);
+    Path file = touch(localFs, testInfo.getDisplayName().toLowerCase(), data);
+    StorageStatistics stats =
+        FileSystem.getGlobalStorageStatistics().get("sftp");
+    long bytesReadBefore = stats.getLong("bytesRead");
+    FSDataInputStream is = null;
+    try {
+      is = sftpFs.open(file);
+      byte[] b = new byte[data.length];
+      is.readFully(b);
+      assertArrayEquals(data, b);
+      assertEquals(data.length, is.getPos());
+      assertEquals(-1, is.read(b));
+    } finally {
+      if (is != null) {
+        is.close();
+      }
+    }
+    assertEquals(data.length, stats.getLong("bytesRead") - bytesReadBefore);
+    assertTrue(sftpFs.delete(file, false));
+    assertThat(
+        ((SFTPFileSystem) sftpFs).getConnectionPool().getLiveConnCount())
+        .isEqualTo(1);
+  }
+
+  /**
+   * Test that reads stop at the file length seen at open, when the file grows.
+   *
+   * @throws Exception
+   */
+  @Test
+  public void testReadStopsAtOpenLength(TestInfo testInfo) throws Exception {
+    byte[] data = "yaks".getBytes();
+    Path file = touch(localFs, testInfo.getDisplayName().toLowerCase(), data);
+    FSDataInputStream is = null;
+    try {
+      is = sftpFs.open(file);
+      java.io.File localFile = ((LocalFileSystem) localFs).pathToFile(file);
+      Files.write(localFile.toPath(), data, StandardOpenOption.APPEND);
+      byte[] b = new byte[2 * data.length];
+      assertEquals(data.length, is.read(b));
+      assertEquals(0, is.available());
+      assertEquals(-1, is.read(b));
     } finally {
       if (is != null) {
         is.close();

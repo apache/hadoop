@@ -19,6 +19,7 @@ package org.apache.hadoop.yarn.server.timelineservice.reader;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.hadoop.yarn.api.records.timelineservice.FlowActivityEntity;
+import org.apache.hadoop.yarn.webapp.YarnJacksonJaxbJsonProvider;
 
 import javax.ws.rs.Consumes;
 import javax.ws.rs.WebApplicationException;
@@ -40,7 +41,11 @@ import java.lang.reflect.Type;
 @Consumes(MediaType.APPLICATION_JSON)
 public class FlowActivityEntityReader implements MessageBodyReader<FlowActivityEntity> {
 
-  private ObjectMapper objectMapper = new ObjectMapper();
+  private final ObjectMapper objectMapper = new ObjectMapper();
+
+  public FlowActivityEntityReader() {
+    YarnJacksonJaxbJsonProvider.configObjectMapper(objectMapper);
+  }
 
   @Override
   public boolean isReadable(Class<?> type, Type genericType,
@@ -52,12 +57,6 @@ public class FlowActivityEntityReader implements MessageBodyReader<FlowActivityE
   public FlowActivityEntity readFrom(Class<FlowActivityEntity> type, Type genericType,
       Annotation[] annotations, MediaType mediaType, MultivaluedMap<String, String> httpHeaders,
       InputStream entityStream) throws IOException, WebApplicationException {
-    try {
-      FlowActivityEntity timelineEntity =
-          objectMapper.readValue(entityStream, FlowActivityEntity.class);
-      return timelineEntity;
-    } catch (Exception e) {
-      return new FlowActivityEntity();
-    }
+    return objectMapper.readValue(entityStream, FlowActivityEntity.class);
   }
 }
