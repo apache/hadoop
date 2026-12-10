@@ -41,6 +41,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -612,7 +613,8 @@ public class TestZStandardCompressorDecompressor {
    * buffer holds, so zstd keeps the rest after consuming all input. The
    * decompressor returns it all before it asks for more input; here the
    * stream ends after the flushed block, so asking early fails, and on a pipe
-   * or socket it would block.
+   * or socket it would block. The unfinished frame is still reported once
+   * every decoded byte has been returned.
    */
   @Test
   public void testDecompressDrainsPendingOutputBeforeNeedingInput()
@@ -631,8 +633,9 @@ public class TestZStandardCompressorDecompressor {
         new ByteArrayInputStream(flushed), new ZStandardDecompressor(bufSize),
         bufSize)) {
       IOUtils.readFully(in, result, 0, result.length);
+      assertArrayEquals(rawData, result);
+      assertThrows(EOFException.class, () -> in.read());
     }
-    assertArrayEquals(rawData, result);
   }
 
   /**
