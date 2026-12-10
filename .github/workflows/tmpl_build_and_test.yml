@@ -35,12 +35,24 @@ on:
         description: Operating system to run the build on
         default: ubuntu_24
       jobs:
-        required: true
+        required: false
         type: string
         description: >-
           Jobs to run, and should be in JSON Array format.
-          Candidates are "build-only", "build", "test".
-          `build` is the same as `build-only`, but also saves artifacts for later `test` in the same workflow.
+          Candidates: "build-only", "build-and-test".
+        default: '[ "build-and-test" ]'
+      write-java-cache:
+        required: false
+        type: boolean
+        default: false
+        description: >-
+          Whether to use Maven cache in read/write mode (when true) or read-only (when false).
+      save-build-artifacts:
+        required: false
+        type: boolean
+        default: false
+        description: >-
+          Whether to save binaries created during build for later test runs (in the same workflow).
 
 # Default to minimal permissions for workflow.
 permissions: { }
@@ -59,7 +71,6 @@ concurrency:
 env:
   BRANCH: ${{ inputs.branch }}
   OS: ${{ inputs.os }}
-  CREATE_CACHE: ${{ contains(fromJSON(inputs.jobs), 'build') }}
   # -Daether.connector.http.*: retry transient download failures. Set here, not in
   # MAVEN_OPTS, so as not to replace the build image's MAVEN_OPTS.
   MAVEN_ARGS:
@@ -191,12 +202,12 @@ jobs:
           distribution: zulu
           java-version: ${{ inputs.java }}
           cache: 'maven'
-          cache-read-only: ${{ env.CREATE_CACHE != 'true' }}
+          cache-read-only: ${{ inputs.write-java-cache }}
           cache-jdk: false
           check-latest: false
           show-download-progress: true
       - name: Seed cache
-        if: ${{ env.CREATE_CACHE == 'true' && steps.setup-java.outputs.cache-hit != 'true' }}
+        if: ${{ steps.setup-java.outputs.cache-hit != 'true' && inputs.write-java-cache }}
         shell: bash
         run: |
           ./mvnw $MAVEN_ARGS dependency:resolve-plugins
@@ -204,29 +215,25 @@ jobs:
         shell: bash
         run: ./mvnw $MAVEN_ARGS clean install -DskipTests
       - name: Store own jars for tests
-        if: ${{ env.CREATE_CACHE == 'true' }}
+        if:  ${{ inputs.save-build-artifacts }}
         uses: actions/upload-artifact@v7
         with:
           name: hadoop-repo-java-${{ inputs.java }}-${{ inputs.os }}-${{ inputs.branch }}
           path: ~/.m2/repository/org/apache/hadoop
           retention-days: 30
       - name: Store hadoop-common for tests
-        if: ${{ env.CREATE_CACHE == 'true' }}
+        if:  ${{ inputs.save-build-artifacts }}
         uses: actions/upload-artifact@v7
         with:
           name: hadoop-common-java-${{ inputs.java }}-${{ inputs.os }}-${{ inputs.branch }}
           path: hadoop-common-project/hadoop-common/target
           retention-days: 30
       - name: Delete own jars from repo (except thirdparty)
-        if: ${{ env.CREATE_CACHE == 'true' }}
+        if: ${{ inputs.write-java-cache }}
         run: |
           mv -v ~/.m2/repository/org/apache/hadoop/thirdparty ./
           rm -fr ~/.m2/repository/org/apache/hadoop/*
           mv -v thirdparty ~/.m2/repository/org/apache/hadoop/
-      - name: List repo contents
-        if: ${{ env.CREATE_CACHE == 'true' && steps.setup-java.outputs.cache-hit != 'true' }}
-        shell: bash
-        run: find ~/.m2/repository ~/.m2/wrapper -type f | sort | xargs --no-run-if-empty ls -lh
   test:
     if: contains(fromJSON(inputs.jobs), 'test')
     name: test ${{ matrix.comment }}

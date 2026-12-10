@@ -42,7 +42,9 @@ jobs:
     with:
       java: 17
       os: ubuntu_24
-      jobs: '[ "build" ]'
+      jobs: '[ "build-only" ]'
+      write-java-cache: true
+      save-build-artifacts: true
 
   ubuntu_24-java17-test:
     needs:
