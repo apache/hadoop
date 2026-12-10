@@ -60,7 +60,6 @@ env:
   BRANCH: ${{ inputs.branch }}
   OS: ${{ inputs.os }}
   CREATE_CACHE: ${{ contains(fromJSON(inputs.jobs), 'build') }}
-  DOCKER_WORKSPACE: /home/runner/workspace
   # -Daether.connector.http.*: retry transient download failures. Set here, not in
   # MAVEN_OPTS, so as not to replace the build image's MAVEN_OPTS.
   MAVEN_ARGS:
@@ -172,11 +171,20 @@ jobs:
     if: contains(fromJSON(inputs.jobs), 'build') || contains(fromJSON(inputs.jobs), 'build-only')
     runs-on: ubuntu-24.04
     needs: [ precondition, build-image ]
+    container:
+      image: ${{ needs.precondition.outputs.build_image_url }}
+      options: --user ${{ needs.precondition.outputs.uid }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Set Maven environment
+        shell: bash
+        run: |
+          set -x
+          echo "MAVEN_USER_HOME=$HOME/.m2" >> "$GITHUB_ENV"
+          echo "MAVEN_ARGS=$MAVEN_ARGS -Duser.home=$HOME" >> "$GITHUB_ENV"
       - name: Setup JDK ${{ inputs.java }}
         id: setup-java
         uses: actions/setup-java@v6
@@ -187,37 +195,15 @@ jobs:
           cache-read-only: ${{ env.CREATE_CACHE != 'true' }}
           cache-jdk: false
           check-latest: false
+          show-download-progress: true
       - name: Seed cache
         if: ${{ env.CREATE_CACHE == 'true' && steps.setup-java.outputs.cache-hit != 'true' }}
         shell: bash
         run: |
-          docker run --rm \
-            -e GITHUB_ACTIONS \
-            -e MVNW_VERBOSE \
-            --user $UID \
-            -v $GITHUB_WORKSPACE:$DOCKER_WORKSPACE \
-            -v $HOME/.m2:/home/runner/.m2 \
-            -w $DOCKER_WORKSPACE \
-            $IMAGE \
-            ./mvnw $MAVEN_ARGS dependency:resolve-plugins
-        env:
-          IMAGE: ${{ needs.precondition.outputs.build_image_url }}
-          UID: ${{ needs.precondition.outputs.uid }}
+          ./mvnw $MAVEN_ARGS dependency:resolve-plugins
       - name: Build
         shell: bash
-        run: |
-          docker run --rm \
-            -e GITHUB_ACTIONS \
-            -e MVNW_VERBOSE \
-            --user $UID \
-            -v $GITHUB_WORKSPACE:$DOCKER_WORKSPACE \
-            -v $HOME/.m2:/home/runner/.m2 \
-            -w $DOCKER_WORKSPACE \
-            $IMAGE \
-            ./mvnw $MAVEN_ARGS clean install -DskipTests
-        env:
-          IMAGE: ${{ needs.precondition.outputs.build_image_url }}
-          UID: ${{ needs.precondition.outputs.uid }}
+        run: ./mvnw $MAVEN_ARGS clean install -DskipTests
       - name: Store own jars for tests
         if: ${{ env.CREATE_CACHE == 'true' }}
         uses: actions/upload-artifact@v7
@@ -246,6 +232,9 @@ jobs:
     name: test ${{ matrix.comment }}
     runs-on: ubuntu-24.04
     needs: [ precondition ]
+    container:
+      image: ${{ needs.precondition.outputs.build_image_url }}
+      options: --user ${{ needs.precondition.outputs.uid }}
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -362,6 +351,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Set Maven environment
+        shell: bash
+        run: |
+          set -x
+          echo "MAVEN_USER_HOME=$HOME/.m2" >> "$GITHUB_ENV"
+          echo "MAVEN_ARGS=$MAVEN_ARGS -Duser.home=$HOME" >> "$GITHUB_ENV"
       - name: Setup JDK ${{ inputs.java }}
         uses: actions/setup-java@v6
         with:
@@ -371,6 +366,7 @@ jobs:
           cache-read-only: true
           cache-jdk: false
           check-latest: false
+          show-download-progress: true
       - name: Restore own jars
         uses: actions/download-artifact@v8
         with:
@@ -387,20 +383,7 @@ jobs:
           chmod -R 755 hadoop-common-project/hadoop-common/target
       - name: Test (Java ${{ inputs.java }}) ${{ inputs.os }}-${{ inputs.branch }}
         shell: bash
-        run: |
-          docker run --rm \
-            -e GITHUB_ACTIONS \
-            -e MAVEN_OPTS \
-            -e MVNW_VERBOSE \
-            --user $UID \
-            -v $GITHUB_WORKSPACE:$DOCKER_WORKSPACE \
-            -v $HOME/.m2:/home/runner/.m2 \
-            -w $DOCKER_WORKSPACE \
-            $IMAGE \
-            ./mvnw $MAVEN_ARGS ${{ matrix.modules }} test -Dsurefire.excludesFile=$DOCKER_WORKSPACE/.github/gha-tests/exclude-tests.txt
-        env:
-          IMAGE: ${{ needs.precondition.outputs.build_image_url }}
-          UID: ${{ needs.precondition.outputs.uid }}
+        run: ./mvnw $MAVEN_ARGS ${{ matrix.modules }} test -Dsurefire.excludesFile=$PWD/.github/gha-tests/exclude-tests.txt
       - name: Upload test logs
         if: failure()
         uses: actions/upload-artifact@v7
