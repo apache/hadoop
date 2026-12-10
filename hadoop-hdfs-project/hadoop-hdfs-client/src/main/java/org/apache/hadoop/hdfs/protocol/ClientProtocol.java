@@ -1859,6 +1859,7 @@ public interface ClientProtocol {
    * capability on an older server means false; callers must probe first.
    * @return whether coordinated Standby reads are enabled on the endpoint
    */
+  @Idempotent
   default boolean isStandbyReadEnabled() {
     return false;
   }
