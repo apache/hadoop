@@ -147,6 +147,10 @@ jobs:
           tags: ${{ needs.precondition.outputs.build_image_url }}-base
           cache-from: type=registry,ref=ghcr.io/apache/hadoop/gha-build-${{ inputs.os }}-image-cache:${{ inputs.branch }}
       - name: User-specific Dockerfile
+        env:
+          IMAGE_URL: ${{ needs.precondition.outputs.build_image_url }}
+          USER_ID: ${{ needs.precondition.outputs.uid }}
+          GROUP_ID: ${{ needs.precondition.outputs.gid }}
         run: |
           cat > /tmp/Dockerfile.gha <<UserSpecificDocker
           FROM ${IMAGE_URL}-base
@@ -155,10 +159,6 @@ jobs:
           RUN useradd -g ${GROUP_ID} -u ${USER_ID} -k /root -m ${USER}
           RUN echo "${USER} ALL=NOPASSWD: ALL" > "/etc/sudoers.d/hadoop-build-${USER_ID}"
           UserSpecificDocker
-        env:
-          IMAGE_URL: ${{ needs.precondition.outputs.build_image_url }}
-          USER_ID: ${{ needs.precondition.outputs.uid }}
-          GROUP_ID: ${{ needs.precondition.outputs.gid }}
       - name: Build and push ${{ inputs.os }} build image for ${{ inputs.branch }}
         id: docker_build_gha
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
