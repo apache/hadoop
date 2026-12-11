@@ -673,20 +673,68 @@ public class TestLogAggregationIndexedFileController
     LogAggregationFileController reader =
         new LogAggregationFileControllerFactory(ifileConf)
             .getFileControllerForRead(appId, user);
+    assertReadableLogs(reader, containerId, nextContainer);
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRollingAppendWithNewCompressionStartsNewFile() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    clock.setTime(1000);
+
+    LogAggregationIndexedFileController writer = newControllerWithClock(clock);
+    writer.initialize(ifileConf, "IFile");
+    uploadAppLogsWithController(writer, appId, containerId, user, true);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    Path firstLog = findAggregatedLogFile(appDir);
+
+    clock.setTime(1001);
+    Configuration newConf = new Configuration(ifileConf);
+    newConf.set(YarnConfiguration.NM_LOG_AGG_COMPRESSION_TYPE, "gz");
+    LogAggregationIndexedFileController restarted = newControllerWithClock(clock);
+    restarted.initialize(newConf, "IFile");
+    ContainerId nextContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+    uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
+
+    assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+        .contains(firstLog).hasSize(2);
+    assertReadableLogs(restarted, containerId, nextContainer);
+  }
+
+  private LogAggregationIndexedFileController newControllerWithClock(Clock clock) {
+    return new LogAggregationIndexedFileController() {
+      @Override
+      public Clock getSystemClock() {
+        return clock;
+      }
+    };
+  }
+
+  private void assertReadableLogs(LogAggregationFileController reader,
+      ContainerId... containers) throws Exception {
     ContainerLogsRequest request = new ContainerLogsRequest();
     request.setAppId(appId);
-    request.setAppOwner(user);
+    request.setAppOwner(USER_UGI.getShortUserName());
     request.setBytes(Long.MAX_VALUE);
+    List<String> expectedIds = new ArrayList<>();
+    for (ContainerId container : containers) {
+      expectedIds.add(container.toString());
+    }
     assertThat(reader.readAggregatedLogsMeta(request))
         .extracting(ContainerLogMeta::getContainerId)
-        .containsExactlyInAnyOrder(containerId.toString(), nextContainer.toString());
+        .containsExactlyInAnyOrderElementsOf(expectedIds);
 
     ByteArrayOutputStream output = new ByteArrayOutputStream();
     try (PrintStream out = new PrintStream(output, false, StandardCharsets.UTF_8.name())) {
       assertTrue(reader.readAggregatedLogs(request, out));
     }
-    assertThat(output.toString(StandardCharsets.UTF_8.name()))
-        .contains(logMessage(containerId, "syslog"), logMessage(nextContainer, "syslog"));
+    String logs = output.toString(StandardCharsets.UTF_8.name());
+    for (ContainerId container : containers) {
+      assertThat(logs).contains(logMessage(container, "syslog"));
+    }
   }
 
   private Configuration newIFileConfiguration() {
@@ -986,6 +1034,42 @@ public class TestLogAggregationIndexedFileController
       String user = USER_UGI.getShortUserName();
       uploadAppLogsWithController(fileFormat, appId, containerId, user, false);
       assertReadAggregatedLogsMeta(fileFormat, appId, user, containerId);
+    });
+  }
+
+  @Test
+  @ResourceLock(TrackingLocalFs.RESOURCE_LOCK)
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRollingCloseFailureRetainsLastCommittedLogs() throws Exception {
+    runWithTrackingLocalFs(() -> {
+      String user = USER_UGI.getShortUserName();
+      LogAggregationIndexedFileController writer = setupTrackingController();
+      uploadAppLogsWithController(writer, appId, containerId, user, false);
+      Path appDir = writer.getRemoteAppLogDir(appId, user);
+      Path logFile = findAggregatedLogFile(appDir);
+      Path checksum = new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
+          + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX);
+      ContainerId nextContainer = ContainerId.newContainerId(
+          containerId.getApplicationAttemptId(), 2);
+
+      TrackingLocalFs.setFailOnClose(logFile);
+      assertThrows(IOException.class,
+          () -> uploadAppLogsWithController(writer, appId, nextContainer, user, false));
+      assertTrue(TrackingLocalFs.wasFailureInjected());
+      assertTrue(fs.exists(checksum));
+      assertReadableLogs(writer, containerId);
+
+      TrackingLocalFs.reset();
+      Configuration newConf = newTrackingConf();
+      newConf.set(YarnConfiguration.NM_LOG_AGG_COMPRESSION_TYPE, "gz");
+      LogAggregationIndexedFileController restarted =
+          new LogAggregationIndexedFileController();
+      restarted.initialize(newConf, "Indexed");
+      uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
+
+      assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+          .containsExactly(logFile);
+      assertReadableLogs(restarted, containerId, nextContainer);
     });
   }
 

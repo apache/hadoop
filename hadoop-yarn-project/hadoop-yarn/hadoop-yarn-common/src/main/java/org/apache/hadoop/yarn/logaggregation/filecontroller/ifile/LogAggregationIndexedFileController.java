@@ -145,6 +145,7 @@ public class LogAggregationIndexedFileController
     private final byte[] uuid;
     /** Accumulated log metadata for the current aggregated file. */
     private IndexedLogsMeta indexedLogsMeta;
+    private Algorithm compression;
     /** Log metadata accumulated within this single write cycle. */
     private IndexedPerAggregationLogMeta logsMetaInThisCycle;
     private long logAggregationTimeInThisCycle;
@@ -214,10 +215,7 @@ public class LogAggregationIndexedFileController
           session.indexedLogsMeta.setUser(userUgi.getShortUserName());
           session.indexedLogsMeta.setAcls(appAcls);
           session.indexedLogsMeta.setNodeId(nodeId);
-          String compressName = conf.get(
-              YarnConfiguration.NM_LOG_AGG_COMPRESSION_TYPE,
-              YarnConfiguration.DEFAULT_NM_LOG_AGG_COMPRESSION_TYPE);
-          session.indexedLogsMeta.setCompressName(compressName);
+          session.indexedLogsMeta.setCompressName(compressAlgo.getName());
 
           Path aggregatedLogFile = null;
           Pair<Path, Boolean> initializationResult = null;
@@ -239,6 +237,9 @@ public class LogAggregationIndexedFileController
             session.fsDataOStream.flush();
             createdNew = true;
           }
+
+          session.compression = Compression.getCompressionAlgorithmByName(
+              session.indexedLogsMeta.getCompressName());
 
           // If we have created a new file, we know that the offset is zero.
           // Otherwise we should get this information through getFileStatus.
@@ -298,8 +299,6 @@ public class LogAggregationIndexedFileController
       final WriteSession session,
       final Path remoteLogFile, final ApplicationId appId,
       final String nodeId) throws Exception {
-    boolean createdNew = false;
-    Path aggregatedLogFile = null;
     // Validate existing log files for this node: delete any whose stored UUID
     // does not match this application's UUID. The session UUID is always the
     // deterministic SHA-256 of the ApplicationId string, so existing valid
@@ -307,6 +306,8 @@ public class LogAggregationIndexedFileController
     loadUUIDFromLogFile(session.fc, remoteLogFile.getParent(), appId, nodeId);
     Path currentRemoteLogFile = getCurrentRemoteLogFile(
         session.fc, remoteLogFile.getParent(), nodeId);
+    boolean createdNew = currentRemoteLogFile == null
+        || isRollover(session.fc, currentRemoteLogFile);
     // Check the checksum file for an interrupted aggregation cycle.
     boolean overwriteCheckSum = true;
     long lastCommittedLogFileLength = 0;
@@ -333,6 +334,9 @@ public class LogAggregationIndexedFileController
                   currentRemoteLogFile, endIndex, appId);
               if (recoveredLogsMeta != null) {
                 session.indexedLogsMeta = recoveredLogsMeta;
+                // Finish recovering this file before replacing its checksum
+                // with a checkpoint for a new file.
+                createdNew = false;
               }
             }
           }
@@ -341,33 +345,35 @@ public class LogAggregationIndexedFileController
         }
       }
     }
-    // check whether we need roll over old logs
-    if (currentRemoteLogFile == null || isRollover(
-        session.fc, currentRemoteLogFile)) {
-      session.indexedLogsMeta.getLogMetas().clear();
+    if (!createdNew && overwriteCheckSum) {
+      // Successful cycles remove the checksum file. A UUID-only file has
+      // no committed index, so it can still use the configured compression.
+      long fileLength = session.fc.getFileStatus(currentRemoteLogFile).getLen();
+      if (fileLength > UUID_LENGTH) {
+        IndexedLogsMeta committedLogsMeta =
+            loadIndexedLogsMeta(currentRemoteLogFile, fileLength, appId);
+        if (compressAlgo.getName().equals(committedLogsMeta.getCompressName())) {
+          session.indexedLogsMeta = committedLogsMeta;
+          lastCommittedLogFileLength = fileLength;
+        } else {
+          createdNew = true;
+        }
+      }
+    }
+
+    Path aggregatedLogFile;
+    if (createdNew) {
       overwriteCheckSum = true;
       aggregatedLogFile = new Path(remoteLogFile.getParent(),
           remoteLogFile.getName() + "_" + sysClock.getTime());
       session.fsDataOStream = session.fc.create(aggregatedLogFile,
-          EnumSet.of(CreateFlag.CREATE, CreateFlag.OVERWRITE),
+          EnumSet.of(CreateFlag.CREATE),
           new Options.CreateOpts[] {});
       // writes the uuid
       session.fsDataOStream.write(session.uuid);
       session.fsDataOStream.flush();
-      createdNew = true;
     } else {
       aggregatedLogFile = currentRemoteLogFile;
-      if (overwriteCheckSum) {
-        // Successful cycles remove the checksum file. Recover their index
-        // from the file footer before appending a new cycle.
-        long fileLength = session.fc.getFileStatus(aggregatedLogFile).getLen();
-        if (fileLength > UUID_LENGTH) {
-          session.indexedLogsMeta =
-              loadIndexedLogsMeta(aggregatedLogFile, fileLength, appId);
-          lastCommittedLogFileLength = fileLength;
-        }
-        // A header-only file has no committed index.
-      }
       session.fsDataOStream = session.fc.create(currentRemoteLogFile,
           EnumSet.of(CreateFlag.CREATE, CreateFlag.APPEND),
           new Options.CreateOpts[] {});
@@ -430,7 +436,7 @@ public class LogAggregationIndexedFileController
       IndexedFileOutputStreamState outputStreamState = null;
       try {
         outputStreamState = new IndexedFileOutputStreamState(
-            this.compressAlgo, session.fsDataOStream, conf,
+            session.compression, session.fsDataOStream, conf,
             session.currentOffSet);
         byte[] buf = new byte[65535];
         int len = 0;
@@ -493,6 +499,9 @@ public class LogAggregationIndexedFileController
     session.fsDataOStream.write(session.uuid);
     if (session.logAggregationSuccessfullyInThisCyCle &&
         record.isLogAggregationInRolling()) {
+      // Keep the previous committed offset if the footer fails to commit.
+      session.fsDataOStream.close();
+      session.fsDataOStream = null;
       deleteFileWithRetries(session.fc, session.ugi,
           session.remoteLogCheckSumFile);
     }

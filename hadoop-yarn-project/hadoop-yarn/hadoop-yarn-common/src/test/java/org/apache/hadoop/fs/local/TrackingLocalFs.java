@@ -63,6 +63,7 @@ public class TrackingLocalFs extends LocalFs {
 
   private static final AtomicBoolean FAILURE_INJECTED = new AtomicBoolean();
   private static volatile String failOnPathSuffix = null;
+  private static volatile String failOnClosePathName = null;
   /** When set, only non-matching paths participate in scoped flush counting. */
   private static volatile String failOnFlushExcludeSuffix = null;
   /** 1-based scoped {@code flush} ordinal; {@code -1} disables. */
@@ -84,7 +85,12 @@ public class TrackingLocalFs extends LocalFs {
     failOnScopedFlushCall = nthFlush;
   }
 
-  /** Whether an injected create or flush failure has been triggered. */
+  /** Report a close failure after closing the output stream for this path. */
+  public static void setFailOnClose(Path path) {
+    failOnClosePathName = path.getName();
+  }
+
+  /** Whether an injected I/O failure has been triggered. */
   public static boolean wasFailureInjected() {
     return FAILURE_INJECTED.get();
   }
@@ -96,6 +102,7 @@ public class TrackingLocalFs extends LocalFs {
     SCOPED_FLUSH_CALLS.set(0);
     FAILURE_INJECTED.set(false);
     failOnPathSuffix = null;
+    failOnClosePathName = null;
     failOnFlushExcludeSuffix = null;
     failOnScopedFlushCall = -1;
   }
@@ -140,6 +147,10 @@ public class TrackingLocalFs extends LocalFs {
       public void close() throws IOException {
         try {
           super.close();
+          if (pathName.equals(failOnClosePathName)) {
+            FAILURE_INJECTED.set(true);
+            throw new IOException("Injected close() failure on path " + pathName);
+          }
         } finally {
           if (closed.compareAndSet(false, true)) {
             OPEN_STREAMS.remove(this);
