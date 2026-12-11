@@ -154,7 +154,9 @@ public class BlockPoolSliceStorage extends Storage {
     StorageDirectory sd = new StorageDirectory(
         nsInfo.getBlockPoolID(), null, true, location);
     try {
-      DatacenterAsyncStorageLayout.beforeAnalyze(sd, nsInfo, startOpt);
+      if (location.getStorageType() != StorageType.PROVIDED) {
+        DatacenterAsyncStorageLayout.beforeAnalyze(sd, nsInfo, startOpt);
+      }
       StorageState curState = sd.analyzeStorage(startOpt, this, true);
       // sd is locked but not opened
       switch (curState) {

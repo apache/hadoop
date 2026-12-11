@@ -167,6 +167,20 @@ public class TestDataStorage {
   }
 
   @Test
+  public void testAddLocalAndProvidedStorageDirectories() throws IOException {
+    List<StorageLocation> locations = createStorageLocations(1);
+    StorageLocation provided = StorageLocation.parse("[PROVIDED]" + TEST_DIR + "/provided");
+    locations.add(provided);
+
+    List<StorageDirectory> added =
+        storage.addStorageLocations(mockDN, nsInfo, locations, START_OPT);
+
+    assertEquals(2, added.size());
+    assertTrue(added.stream().anyMatch(sd -> provided.equals(sd.getStorageLocation())));
+    checkDir(new File(locations.get(0).getUri()), nsInfo.getBlockPoolID());
+  }
+
+  @Test
   public void testAddStorageDirectoriesFailure() throws IOException {
     final int numLocations = 1;
     List<StorageLocation> locations = createStorageLocations(numLocations);

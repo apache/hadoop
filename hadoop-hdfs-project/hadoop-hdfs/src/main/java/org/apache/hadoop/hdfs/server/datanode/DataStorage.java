@@ -285,7 +285,9 @@ public class DataStorage extends Storage {
       List<Callable<StorageDirectory>> callables) throws IOException {
     StorageDirectory sd = new StorageDirectory(null, false, location);
     try {
-      DatacenterAsyncStorageLayout.beforeVolumeAnalyze(sd, nsInfo, startOpt);
+      if (location.getStorageType() != StorageType.PROVIDED) {
+        DatacenterAsyncStorageLayout.beforeVolumeAnalyze(sd, nsInfo, startOpt);
+      }
       StorageState curState = sd.analyzeStorage(startOpt, this, true);
       // sd is locked but not opened
       switch (curState) {
