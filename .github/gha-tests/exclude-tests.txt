@@ -41,8 +41,6 @@
 **/org/apache/hadoop/hdfs/server/namenode/ha/TestObserverReadProxyProvider.java
 **/org/apache/hadoop/hdfs/server/namenode/web/resources/TestWebHdfsDataLocality.java
 
-# hadoop-hdfs-httpfs
-
 # hadoop-yarn-common
 **/org/apache/hadoop/yarn/util/TestProcfsBasedProcessTree.java
 
@@ -68,18 +66,8 @@
 **/org/apache/hadoop/yarn/server/nodemanager/containermanager/logaggregation/TestLogAggregationService.java
 **/org/apache/hadoop/yarn/server/nodemanager/containermanager/monitor/TestContainersMonitor.java
 
-# hadoop-yarn-server-tests
-
-# hadoop-yarn-services-core
-
 # hadoop-yarn-client
 **/org/apache/hadoop/yarn/client/api/impl/TestAMRMClient.java
-
-# hadoop-mapreduce-client-shuffle
-
-# hadoop-mapreduce-client-app
-
-# hadoop-mapreduce-client-jobclient
 
 # hadoop-hdfs-rbf
 **/org/apache/hadoop/hdfs/server/federation/router/TestConnectionManager.java
@@ -87,17 +75,8 @@
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterNamenodeHeartbeat.java
 **/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncRpcClient.java
 
-# hadoop-yarn-server-timelineservice-documentstore
-
-# hadoop-yarn-applications-catalog-webapp
-# skip module because it uses com.github.searls:jasmine-maven-plugin:2.1:test and requires Web Browser
-
 # hadoop-streaming
 **/org/apache/hadoop/streaming/TestMultipleArchiveFiles.java
-
-# hadoop-gridmix
-
-# hadoop-extras
 
 # hadoop-sls
 **/org/apache/hadoop/yarn/sls/TestSLSDagAMSimulator.java
