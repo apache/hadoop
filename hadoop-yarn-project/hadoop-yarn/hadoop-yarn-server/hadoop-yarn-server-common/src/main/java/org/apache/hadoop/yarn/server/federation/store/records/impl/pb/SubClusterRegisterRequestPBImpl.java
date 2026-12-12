@@ -116,11 +116,11 @@ public class SubClusterRegisterRequestPBImpl extends SubClusterRegisterRequest {
   @Override
   public void setSubClusterInfo(SubClusterInfo subClusterInfo) {
     maybeInitBuilder();
+    this.subClusterInfo = subClusterInfo;
     if (subClusterInfo == null) {
       builder.clearSubClusterInfo();
       return;
     }
-    this.subClusterInfo = subClusterInfo;
     builder.setSubClusterInfo(convertToProtoFormat(subClusterInfo));
   }
 

@@ -124,11 +124,11 @@ public class SetSubClusterPolicyConfigurationRequestPBImpl
   public void setPolicyConfiguration(
       SubClusterPolicyConfiguration policyConfiguration) {
     maybeInitBuilder();
+    this.subClusterPolicy = policyConfiguration;
     if (policyConfiguration == null) {
       builder.clearPolicyConfiguration();
       return;
     }
-    this.subClusterPolicy = policyConfiguration;
     builder.setPolicyConfiguration(convertToProtoFormat(policyConfiguration));
   }
 

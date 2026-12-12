@@ -128,11 +128,11 @@ public class ApplicationHomeSubClusterPBImpl extends ApplicationHomeSubCluster {
   @Override
   public void setApplicationId(ApplicationId applicationId) {
     maybeInitBuilder();
+    this.applicationId = applicationId;
     if (applicationId == null) {
       builder.clearApplicationId();
       return;
     }
-    this.applicationId = applicationId;
     builder.setApplicationId(convertToProtoFormat(applicationId));
   }
 
@@ -152,11 +152,11 @@ public class ApplicationHomeSubClusterPBImpl extends ApplicationHomeSubCluster {
   @Override
   public void setHomeSubCluster(SubClusterId paramHomeSubCluster) {
     maybeInitBuilder();
+    this.homeSubCluster = paramHomeSubCluster;
     if (paramHomeSubCluster == null) {
       builder.clearHomeSubCluster();
       return;
     }
-    this.homeSubCluster = paramHomeSubCluster;
     builder.setHomeSubCluster(convertToProtoFormat(paramHomeSubCluster));
   }
 
@@ -183,11 +183,11 @@ public class ApplicationHomeSubClusterPBImpl extends ApplicationHomeSubCluster {
   @Override
   public void setApplicationSubmissionContext(ApplicationSubmissionContext context) {
     maybeInitBuilder();
+    this.applicationSubmissionContext = context;
     if (context == null) {
       builder.clearAppSubmitContext();
       return;
     }
-    this.applicationSubmissionContext = context;
     builder.setAppSubmitContext(convertToProtoFormat(context));
   }
 

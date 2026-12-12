@@ -121,11 +121,10 @@ public class ReservationUpdateRequestPBImpl extends ReservationUpdateRequest {
   @Override
   public void setReservationId(ReservationId reservationId) {
     maybeInitBuilder();
+    this.reservationId = reservationId;
     if (reservationId == null) {
       builder.clearReservationId();
-      return;
     }
-    this.reservationId = reservationId;
   }
 
   private ReservationIdPBImpl convertFromProtoFormat(ReservationIdProto p) {

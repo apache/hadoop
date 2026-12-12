@@ -20,6 +20,7 @@ package org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb;
 
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
 import org.apache.hadoop.util.Preconditions;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.FederationQueueWeightProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.QueryFederationQueuePoliciesResponseProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.QueryFederationQueuePoliciesResponseProtoOrBuilder;
@@ -53,6 +54,7 @@ public class QueryFederationQueuePoliciesResponsePBImpl
       maybeInitBuilder();
     }
     if (this.federationQueueWeights != null) {
+      builder.clearFederationQueueWeights();
       for (FederationQueueWeight federationQueueWeight : federationQueueWeights) {
         FederationQueueWeightPBImpl federationQueueWeightPBImpl =
             (FederationQueueWeightPBImpl) federationQueueWeight;
@@ -140,6 +142,7 @@ public class QueryFederationQueuePoliciesResponsePBImpl
 
   @Override
   public void setPageSize(int pageSize) {
+    maybeInitBuilder();
     Preconditions.checkNotNull(builder);
     builder.setPageSize(pageSize);
   }
@@ -182,11 +185,11 @@ public class QueryFederationQueuePoliciesResponsePBImpl
       federationQueueWeights = new ArrayList<>();
     }
     if(pfederationQueueWeights == null) {
+      federationQueueWeights.clear();
       builder.clearFederationQueueWeights();
       return;
     }
-    federationQueueWeights.clear();
-    federationQueueWeights.addAll(pfederationQueueWeights);
+    ProtoUtils.replaceContents(federationQueueWeights, pfederationQueueWeights);
   }
 
   @Override

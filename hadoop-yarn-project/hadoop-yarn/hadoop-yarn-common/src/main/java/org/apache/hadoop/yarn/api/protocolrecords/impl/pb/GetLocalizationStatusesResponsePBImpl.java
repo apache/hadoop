@@ -129,7 +129,7 @@ public class GetLocalizationStatusesResponsePBImpl extends
         new ArrayList<ContainerLocalizationStatusesProto>();
 
     this.localizationStatuses.forEach((containerId, statuses) -> {
-      if (statuses != null && !statuses.isEmpty()) {
+      if (statuses != null) {
         ContainerLocalizationStatusesProto.Builder clProtoBuilder =
             ContainerLocalizationStatusesProto.newBuilder();
         statuses.forEach(status -> {

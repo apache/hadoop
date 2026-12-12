@@ -68,11 +68,11 @@ public class GetClusterNodesRequestPBImpl extends GetClusterNodesRequest {
   @Override
   public synchronized void setNodeStates(final EnumSet<NodeState> states) {
     initNodeStates();
-    this.states.clear();
     if (states == null) {
+      this.states.clear();
       return;
     }
-    this.states.addAll(states);
+    ProtoUtils.replaceContents(this.states, states);
   }
   
   private void mergeLocalToProto() {

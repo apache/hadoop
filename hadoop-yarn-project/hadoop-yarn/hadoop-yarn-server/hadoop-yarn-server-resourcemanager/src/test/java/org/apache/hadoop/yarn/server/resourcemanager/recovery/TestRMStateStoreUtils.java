@@ -23,12 +23,17 @@ import java.util.Map;
 import org.apache.hadoop.io.DataInputBuffer;
 import org.apache.hadoop.io.DataOutputBuffer;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.security.Credentials;
 import org.apache.hadoop.yarn.security.client.RMDelegationTokenIdentifier;
 import org.apache.hadoop.yarn.server.resourcemanager.recovery.records.RMDelegationTokenIdentifierData;
 import org.apache.hadoop.yarn.server.resourcemanager.recovery.records.impl.pb.ApplicationAttemptStateDataPBImpl;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class TestRMStateStoreUtils {
 
@@ -95,4 +100,55 @@ public class TestRMStateStoreUtils {
     assertEquals(12345, identifier.getSequenceNumber());
     assertEquals(42, identifierData.getRenewDate());
   }
+
+  @Test
+  public void testClearCachedAttemptTokens() {
+    ApplicationAttemptStateDataPBImpl state = new ApplicationAttemptStateDataPBImpl();
+    state.setAppAttemptTokens(new Credentials());
+    ApplicationAttemptStateDataPBImpl restored =
+        new ApplicationAttemptStateDataPBImpl(state.getProto());
+    assertNotNull(restored.getAppAttemptTokens());
+    restored.setAppAttemptTokens(null);
+    assertNull(restored.getAppAttemptTokens());
+    assertFalse(restored.getProto().hasAppAttemptTokens());
+  }
+
+  @Test
+  public void testSerializeUpdatedAttemptUsageMaps() {
+    ApplicationAttemptStateDataPBImpl attempt = new ApplicationAttemptStateDataPBImpl();
+    attempt.setResourceSecondsMap(Map.of("gpu", 2L));
+    attempt.setPreemptedResourceSecondsMap(Map.of("gpu", 1L));
+    ApplicationAttemptStateDataPBImpl restored =
+        new ApplicationAttemptStateDataPBImpl(attempt.getProto());
+    // Reading a sparse map exposes default zero values for memory and vcores.
+    assertEquals(0L, restored.getResourceSecondsMap().get("vcores"));
+    assertEquals(0L, restored.getPreemptedResourceSecondsMap().get("vcores"));
+    assertEquals(attempt.getProto(), restored.getProto());
+    restored.getResourceSecondsMap().put("gpu", 3L);
+    restored.getPreemptedResourceSecondsMap().clear();
+    ApplicationAttemptStateDataPBImpl updated =
+        new ApplicationAttemptStateDataPBImpl(restored.getProto());
+    assertEquals(3L, updated.getResourceSecondsMap().get("gpu"));
+    assertEquals(0, restored.getProto().getPreemptedResourceUsageMapCount());
+  }
+
+  @Test
+  public void testRetrySerializeAfterInvalidUsageEntry() {
+    ApplicationAttemptStateDataPBImpl attempt = new ApplicationAttemptStateDataPBImpl();
+    attempt.setResourceSecondsMap(Map.of("gpu", 2L));
+    attempt.setPreemptedResourceSecondsMap(Map.of("gpu", 1L));
+    ApplicationAttemptStateDataPBImpl restored =
+        new ApplicationAttemptStateDataPBImpl(attempt.getProto());
+    restored.getResourceSecondsMap().put("bad", null);
+    assertThrows(NullPointerException.class, restored::getProto);
+    restored.getResourceSecondsMap().remove("bad");
+    restored.getPreemptedResourceSecondsMap().put("bad", null);
+    assertThrows(NullPointerException.class, restored::getProto);
+    restored.getPreemptedResourceSecondsMap().remove("bad");
+    ApplicationAttemptStateDataPBImpl retried =
+        new ApplicationAttemptStateDataPBImpl(restored.getProto());
+    assertEquals(2L, retried.getResourceSecondsMap().get("gpu"));
+    assertEquals(1L, retried.getPreemptedResourceSecondsMap().get("gpu"));
+  }
+
 }

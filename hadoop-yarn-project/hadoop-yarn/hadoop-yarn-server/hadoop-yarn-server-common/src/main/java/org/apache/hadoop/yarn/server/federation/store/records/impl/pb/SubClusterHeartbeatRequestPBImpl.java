@@ -120,11 +120,11 @@ public class SubClusterHeartbeatRequestPBImpl
   @Override
   public void setSubClusterId(SubClusterId subClusterId) {
     maybeInitBuilder();
+    this.subClusterId = subClusterId;
     if (subClusterId == null) {
       builder.clearSubClusterId();
       return;
     }
-    this.subClusterId = subClusterId;
     builder.setSubClusterId(convertToProtoFormat(subClusterId));
   }
 

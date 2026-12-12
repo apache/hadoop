@@ -515,7 +515,7 @@ public class ApplicationReportPBImpl extends ApplicationReport {
       builder.getAmRmToken())) {
       builder.setAmRmToken(convertToProtoFormat(this.amRmToken));
     }
-    if (this.applicationTags != null && !this.applicationTags.isEmpty()) {
+    if (this.applicationTags != null) {
       builder.clearApplicationTags();
       builder.addAllApplicationTags(this.applicationTags);
     }
@@ -717,8 +717,7 @@ public class ApplicationReportPBImpl extends ApplicationReport {
       return;
     }
     initApplicationTimeout();
-    this.applicationTimeouts.clear();
-    this.applicationTimeouts.putAll(timeouts);
+    ProtoUtils.replaceContents(this.applicationTimeouts, timeouts);
   }
 
   private void initApplicationTimeout() {

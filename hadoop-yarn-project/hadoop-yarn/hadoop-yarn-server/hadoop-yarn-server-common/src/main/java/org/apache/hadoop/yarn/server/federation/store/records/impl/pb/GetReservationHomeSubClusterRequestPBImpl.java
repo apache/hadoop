@@ -121,11 +121,11 @@ public class GetReservationHomeSubClusterRequestPBImpl
   @Override
   public void setReservationId(ReservationId paramReservationId) {
     maybeInitBuilder();
+    this.reservationId = paramReservationId;
     if (paramReservationId == null) {
       builder.clearReservationId();
       return;
     }
-    this.reservationId = paramReservationId;
     builder.setReservationId(convertToProtoFormat(paramReservationId));
   }
 

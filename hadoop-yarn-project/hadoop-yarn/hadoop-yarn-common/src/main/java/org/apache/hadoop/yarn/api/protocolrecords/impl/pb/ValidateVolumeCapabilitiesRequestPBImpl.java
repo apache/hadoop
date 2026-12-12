@@ -21,6 +21,7 @@ import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.yarn.api.protocolrecords.ValidateVolumeCapabilitiesRequest;
 import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.CsiAdaptorProtos;
+import org.apache.hadoop.yarn.proto.YarnProtos.StringStringMapProto;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -53,7 +54,13 @@ public class ValidateVolumeCapabilitiesRequestPBImpl extends
   @Override
   public void setVolumeAttributes(Map<String, String> attributes) {
     Preconditions.checkNotNull(builder);
-    builder.addAllVolumeAttributes(ProtoUtils.convertToProtoFormat(attributes));
+    if (attributes == null) {
+      return;
+    }
+    List<StringStringMapProto> entries =
+        ProtoUtils.convertToProtoFormat(attributes);
+    builder.clearVolumeAttributes();
+    builder.addAllVolumeAttributes(entries);
   }
 
   @Override

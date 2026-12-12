@@ -32,6 +32,7 @@ import org.apache.hadoop.yarn.api.records.ResourceRequest;
 import org.apache.hadoop.yarn.api.records.SchedulingRequest;
 import org.apache.hadoop.yarn.api.records.UpdateContainerRequest;
 import org.apache.hadoop.yarn.api.records.impl.pb.ContainerIdPBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.api.records.impl.pb.ResourceBlacklistRequestPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.ResourceRequestPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.SchedulingRequestPBImpl;
@@ -168,8 +169,7 @@ public class AllocateRequestPBImpl extends AllocateRequest {
       return;
     }
     initAsks();
-    this.ask.clear();
-    this.ask.addAll(resourceRequests);
+    ProtoUtils.replaceContents(this.ask, resourceRequests);
   }
   
   @Override
@@ -184,8 +184,7 @@ public class AllocateRequestPBImpl extends AllocateRequest {
       return;
     }
     initUpdateRequests();
-    this.updateRequests.clear();
-    this.updateRequests.addAll(updateRequests);
+    ProtoUtils.replaceContents(this.updateRequests, updateRequests);
   }
 
   @Override
@@ -197,13 +196,14 @@ public class AllocateRequestPBImpl extends AllocateRequest {
   @Override
   public void setSchedulingRequests(
       List<SchedulingRequest> schedulingRequests) {
+    maybeInitBuilder();
     if (schedulingRequests == null) {
       builder.clearSchedulingRequests();
+      this.schedulingRequests = null;
       return;
     }
     initSchedulingRequests();
-    this.schedulingRequests.clear();
-    this.schedulingRequests.addAll(schedulingRequests);
+    ProtoUtils.replaceContents(this.schedulingRequests, schedulingRequests);
   }
 
   @Override
@@ -386,8 +386,7 @@ public class AllocateRequestPBImpl extends AllocateRequest {
       return;
     }
     initReleases();
-    this.release.clear();
-    this.release.addAll(releaseContainers);
+    ProtoUtils.replaceContents(this.release, releaseContainers);
   }
   
   private void initReleases() {

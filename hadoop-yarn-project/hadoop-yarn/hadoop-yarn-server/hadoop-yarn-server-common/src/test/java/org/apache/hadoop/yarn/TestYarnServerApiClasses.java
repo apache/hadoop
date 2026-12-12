@@ -65,6 +65,8 @@ import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.DistributedSche
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.FederationQueueWeightPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.NodeHeartbeatRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.NodeHeartbeatResponsePBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.QueryFederationQueuePoliciesRequestPBImpl;
+import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.QueryFederationQueuePoliciesResponsePBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.RegisterDistributedSchedulingAMResponsePBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.RegisterNodeManagerRequestPBImpl;
 import org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb.RegisterNodeManagerResponsePBImpl;
@@ -633,5 +635,86 @@ public class TestYarnServerApiClasses {
     key.setKeyId(1);
     return key;
 
+  }
+
+  @Test
+  public void testRegistrationResourceRoundTrip() {
+    RegisterNodeManagerResponsePBImpl response = new RegisterNodeManagerResponsePBImpl();
+    Resource resource = Resource.newInstance(4096, 4);
+    response.setResource(resource);
+    assertEquals(resource,
+        new RegisterNodeManagerResponsePBImpl(response.getProto()).getResource());
+  }
+
+  @Test
+  public void testFederationQueueFiltersSerializeIndependently() {
+    QueryFederationQueuePoliciesRequestPBImpl request =
+        new QueryFederationQueuePoliciesRequestPBImpl();
+    request.setQueue("root.a");
+    request.setQueues(List.of("root.b"));
+    assertEquals("root.a", request.getProto().getQueue());
+    assertEquals(List.of("root.b"), request.getProto().getQueuesList());
+    QueryFederationQueuePoliciesRequestPBImpl restored =
+        new QueryFederationQueuePoliciesRequestPBImpl(request.getProto());
+    restored.setQueues(List.of());
+    assertEquals(0, restored.getProto().getQueuesCount());
+    assertEquals("root.a", restored.getProto().getQueue());
+  }
+
+  @Test
+  public void testRestoredPolicyPageUpdateAndClear() {
+    QueryFederationQueuePoliciesResponsePBImpl response =
+        new QueryFederationQueuePoliciesResponsePBImpl();
+    response.setFederationQueueWeights(List.of(new FederationQueueWeightPBImpl()));
+    QueryFederationQueuePoliciesResponsePBImpl restored =
+        new QueryFederationQueuePoliciesResponsePBImpl(response.getProto());
+    restored.setPageSize(7);
+    assertEquals(1, restored.getFederationQueueWeights().size());
+    assertEquals(1, restored.getProto().getFederationQueueWeightsCount());
+    // A repeated getProto() must not append the cached weights again.
+    assertEquals(1, restored.getProto().getFederationQueueWeightsCount());
+    restored.setFederationQueueWeights(null);
+    assertEquals(0, restored.getProto().getFederationQueueWeightsCount());
+    assertEquals(7, restored.getProto().getPageSize());
+  }
+
+  @Test
+  public void testReplaceRunningApplicationsOnRegistration() {
+    RegisterNodeManagerRequestPBImpl request = new RegisterNodeManagerRequestPBImpl();
+    ApplicationId first = ApplicationId.newInstance(1, 1);
+    ApplicationId second = ApplicationId.newInstance(1, 2);
+    request.setRunningApplications(List.of(first));
+    RegisterNodeManagerRequestPBImpl restored =
+        new RegisterNodeManagerRequestPBImpl(request.getProto());
+    restored.setRunningApplications(List.of(second));
+    assertEquals(List.of(second),
+        new RegisterNodeManagerRequestPBImpl(restored.getProto()).getRunningApplications());
+  }
+
+  @Test
+  public void testClearHeartbeatCollectors() {
+    ApplicationId app = ApplicationId.newInstance(1, 1);
+    Map<ApplicationId, AppCollectorData> collectors =
+        Map.of(app, AppCollectorData.newInstance(app, "host:1234"));
+    NodeHeartbeatRequestPBImpl request = new NodeHeartbeatRequestPBImpl();
+    request.setRegisteringCollectors(collectors);
+    NodeHeartbeatRequestPBImpl restoredRequest = new NodeHeartbeatRequestPBImpl(request.getProto());
+    restoredRequest.setRegisteringCollectors(Map.of());
+    assertEquals(0, restoredRequest.getProto().getRegisteringCollectorsCount());
+    restoredRequest = new NodeHeartbeatRequestPBImpl(request.getProto());
+    restoredRequest.setRegisteringCollectors(null);
+    assertNull(restoredRequest.getRegisteringCollectors());
+    assertEquals(0, restoredRequest.getProto().getRegisteringCollectorsCount());
+
+    NodeHeartbeatResponsePBImpl response = new NodeHeartbeatResponsePBImpl();
+    response.setAppCollectors(collectors);
+    NodeHeartbeatResponsePBImpl restoredResponse =
+        new NodeHeartbeatResponsePBImpl(response.getProto());
+    restoredResponse.setAppCollectors(Map.of());
+    assertEquals(0, restoredResponse.getProto().getAppCollectorsCount());
+    restoredResponse = new NodeHeartbeatResponsePBImpl(response.getProto());
+    restoredResponse.setAppCollectors(null);
+    assertNull(restoredResponse.getAppCollectors());
+    assertEquals(0, restoredResponse.getProto().getAppCollectorsCount());
   }
 }
