@@ -32,7 +32,7 @@ public interface DataNodeLockManager<T extends AutoCloseDataSetLock> {
    * 3. block pool level -&gt; volume -&gt; dir
    */
   enum LockLevel {
-    BLOCK_POOl,
+    BLOCK_POOL,
     VOLUME,
     DIR
   }
