@@ -169,6 +169,7 @@ public class ClusterMetricsInfo {
         .getContainerAssignedPerSecond();
     this.rmEventQueueSize = clusterMetrics.getRmEventQueueSize();
     this.schedulerEventQueueSize = clusterMetrics.getSchedulerEventQueueSize();
+    this.utilizedMB = clusterMetrics.getUtilizedMB();
     this.utilizedVirtualCores = clusterMetrics.getUtilizedVirtualCores();
   }
 
