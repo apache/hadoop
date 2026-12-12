@@ -75,7 +75,12 @@ class ErasureCodingWork extends BlockReconstructionWork {
     } else {
       LOG.warn("ErasureCodingWork could not need choose targets for {}", getBlock());
     }
-    setTargets(chosenTargets);
+    if (chosenTargets.length > getAdditionalReplRequired()) {
+      setTargets(Arrays.copyOfRange(chosenTargets, 0, getAdditionalReplRequired()));
+    } else {
+      setTargets(chosenTargets);
+    }
+
   }
 
   /**
