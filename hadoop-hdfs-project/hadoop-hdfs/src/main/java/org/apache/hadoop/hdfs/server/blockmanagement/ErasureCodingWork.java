@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,6 +36,7 @@ class ErasureCodingWork extends BlockReconstructionWork {
   private final byte[] liveBusyBlockIndices;
   private final byte[] excludeReconstructedIndices;
   private final String blockPoolId;
+  private List<DatanodeStorageInfo> placementStorages;
 
   public ErasureCodingWork(String blockPoolId, BlockInfo block,
       BlockCollection bc,
@@ -56,6 +58,11 @@ class ErasureCodingWork extends BlockReconstructionWork {
 
   byte[] getLiveBlockIndices() {
     return liveBlockIndices;
+  }
+
+  /** Use the same reported copies as placement verification when choosing relief. */
+  void setPlacementStorages(List<DatanodeStorageInfo> storages) {
+    placementStorages = storages;
   }
 
   @Override
@@ -136,6 +143,63 @@ class ErasureCodingWork extends BlockReconstructionWork {
     return max.get(0);
   }
 
+  /**
+   * Assign an index to each useful target, updating the planned placement after
+   * every assignment. A copy must relieve an over-budget rack or occupy a rack
+   * the group does not yet use. Targets that cannot improve placement are unused.
+   */
+  private DatanodeStorageInfo[] addPlacementRelievingCopies(
+      DatanodeStorageInfo[] targets, BlockInfoStriped block) {
+    Map<Byte, Set<String>> domainsPerIndex = new HashMap<>();
+    for (DatanodeStorageInfo storage : placementStorages) {
+      byte index = block.getStorageBlockIndex(storage);
+      if (index >= 0) {
+        domainsPerIndex.computeIfAbsent(index, k -> new HashSet<>())
+            .add(storage.getDatanodeDescriptor().getNetworkLocation());
+      }
+    }
+    List<DatanodeStorageInfo> used = new ArrayList<>();
+    for (DatanodeStorageInfo target : targets) {
+      String rack = target.getDatanodeDescriptor().getNetworkLocation();
+      Set<String> occupied = new HashSet<>();
+      domainsPerIndex.values().forEach(occupied::addAll);
+      Map<String, Integer> soleCopies =
+          BlockPlacementPolicyErasureCoding.soleCopiesPerDomain(domainsPerIndex);
+      int bestSource = -1;
+      int bestScore = 0;
+      for (int i = 0; i < getSrcNodes().length; i++) {
+        Set<String> domains = domainsPerIndex.get(liveBlockIndices[i]);
+        if (domains == null || domains.contains(rack)) {
+          continue;
+        }
+        int score = 0;
+        if (domains.size() == 1) {
+          int exposure = soleCopies.get(domains.iterator().next());
+          if (exposure > block.getParityBlockNum()) {
+            score = 2 + exposure;
+          } else if (!occupied.contains(rack) && exposure > 1) {
+            score = 2;
+          }
+        }
+        if (score == 0 && !occupied.contains(rack)) {
+          score = 1;
+        }
+        if (score > bestScore || (score > 0 && score == bestScore
+            && !getSrcNodes()[bestSource].isInService()
+            && getSrcNodes()[i].isInService())) {
+          bestScore = score;
+          bestSource = i;
+        }
+      }
+      if (bestSource >= 0) {
+        createReplicationWork(bestSource, target);
+        used.add(target);
+        domainsPerIndex.get(liveBlockIndices[bestSource]).add(rack);
+      }
+    }
+    return used.toArray(new DatanodeStorageInfo[0]);
+  }
+
   @Override
   boolean addTaskToDatanode(NumberReplicas numberReplicas) {
     final DatanodeStorageInfo[] targets = getTargets();
@@ -147,11 +211,15 @@ class ErasureCodingWork extends BlockReconstructionWork {
     // targets are trimmed to those so that pending reconstruction only waits
     // for copies that were actually requested.
     if (hasNotEnoughRack()) {
-      // if we already have all the internal blocks, but not enough racks,
-      // we only need to replicate one internal block to a new rack
-      int sourceIndex = chooseSource4SimpleReplication();
-      createReplicationWork(sourceIndex, targets[0]);
-      setTargets(Arrays.copyOf(targets, 1));
+      if (placementStorages != null) {
+        setTargets(addPlacementRelievingCopies(targets, stripedBlk));
+        flag = getTargets().length > 0;
+      } else {
+        // Location-only policies need one copy on an additional rack.
+        int sourceIndex = chooseSource4SimpleReplication();
+        createReplicationWork(sourceIndex, targets[0]);
+        setTargets(Arrays.copyOf(targets, 1));
+      }
     } else if ((numberReplicas.decommissioning() > 0 ||
         numberReplicas.liveEnteringMaintenanceReplicas() > 0) &&
         hasAllInternalBlocks()) {

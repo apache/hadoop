@@ -115,7 +115,9 @@ import org.apache.hadoop.hdfs.server.protocol.StorageReceivedDeletedBlocks;
 import org.apache.hadoop.hdfs.server.protocol.StorageReport;
 import org.apache.hadoop.hdfs.server.protocol.VolumeFailureSummary;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
+import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicyInfo;
 import org.apache.hadoop.hdfs.server.namenode.CacheManager;
+import org.apache.hadoop.hdfs.server.namenode.ErasureCodingPolicyManager;
 
 import static org.apache.hadoop.hdfs.util.StripedBlockUtil.getInternalBlockLength;
 
@@ -464,6 +466,9 @@ public class BlockManager implements BlockStatsMXBean {
 
   /** for block replicas placement */
   private volatile BlockPlacementPolicies placementPolicies;
+  /** Policy and eligible schemas observed by the redundancy monitor. */
+  private BlockPlacementPolicy lastEcPlacementPolicy;
+  private Set<Byte> lastRackFaultTolerantEcPolicies = new HashSet<>();
   private final BlockStoragePolicySuite storagePolicySuite;
 
   /** Check whether name system is running before terminating */
@@ -861,7 +866,14 @@ public class BlockManager implements BlockStatsMXBean {
         new BlockPlacementPolicies(conf, datanodeManager.getFSClusterStats(),
             datanodeManager.getNetworkTopology(),
             datanodeManager.getHost2DatanodeMap());
-    placementPolicies = bpp;
+    // Repair validation and excess selection must use one policy throughout
+    // their global-lock critical sections, including during runtime opt-in.
+    namesystem.writeLock(RwLockMode.GLOBAL);
+    try {
+      placementPolicies = bpp;
+    } finally {
+      namesystem.writeUnlock(RwLockMode.GLOBAL, "refreshBlockPlacementPolicy");
+    }
   }
 
   /** Dump meta data to out. */
@@ -2301,6 +2313,11 @@ public class BlockManager implements BlockStatsMXBean {
       // Violates placement policy. Needed on a new rack or domain etc.
       BlockPlacementStatus placementStatus = getBlockPlacementStatus(block);
       additionalReplRequired = placementStatus.getAdditionalReplicasRequired();
+      if (additionalReplRequired <= 0) {
+        LOG.warn("Skipping placement repair for {}: {}", block,
+            placementStatus.getErrorDescription());
+        return null;
+      }
     }
 
     final BlockCollection bc = getBlockCollection(block);
@@ -2397,15 +2414,25 @@ public class BlockManager implements BlockStatsMXBean {
     BlockPlacementStatus placementStatus = getBlockPlacementStatus(block);
     if ((numReplicas.liveReplicas() >= requiredRedundancy) &&
         (!placementStatus.isPlacementPolicySatisfied())) {
-      BlockPlacementStatus newPlacementStatus =
-          getBlockPlacementStatus(block, targets);
-      if (!newPlacementStatus.isPlacementPolicySatisfied() &&
-          (newPlacementStatus.getAdditionalReplicasRequired() >=
-              placementStatus.getAdditionalReplicasRequired())) {
-        // If the new targets do not meet the placement policy, or at least
-        // reduce the number of replicas needed, then no use continuing.
-        rw.resetTargets();
-        return false;
+      if (isEcRackFaultToleranceEnabled(block)) {
+        if (placementStatus.getAdditionalReplicasRequired() <= 0) {
+          LOG.warn("Skipping placement repair for {}: {}", block,
+              placementStatus.getErrorDescription());
+          rw.resetTargets();
+          return false;
+        }
+        // A location alone is not evidence of relief. Index-aware repair
+        // validates a source index for each target before submitting work.
+        ((ErasureCodingWork) rw).setPlacementStorages(getPlacementStorages(block));
+      } else {
+        BlockPlacementStatus newPlacementStatus =
+            getBlockPlacementStatus(block, targets);
+        if (!newPlacementStatus.isPlacementPolicySatisfied() &&
+            (newPlacementStatus.getAdditionalReplicasRequired() >=
+                placementStatus.getAdditionalReplicasRequired())) {
+          rw.resetTargets();
+          return false;
+        }
       }
       // mark that the reconstruction work is to replicate internal block to a
       // new rack.
@@ -2599,16 +2626,22 @@ public class BlockManager implements BlockStatsMXBean {
 
     BitSet liveBitSet = null;
     BitSet decommissioningBitSet = null;
+    BitSet maintenanceBitSet = null;
     if (isStriped) {
       int blockNum = ((BlockInfoStriped) block).getTotalBlockNum();
       liveBitSet = new BitSet(blockNum);
       decommissioningBitSet = new BitSet(blockNum);
+      maintenanceBitSet = new BitSet(blockNum);
     }
 
     for (DatanodeStorageInfo storage : blocksMap.getStorages(block)) {
       final DatanodeDescriptor node = getDatanodeDescriptorFromStorage(storage);
       final StoredReplicaState state = checkReplicaOnStorage(numReplicas, block,
           storage, corruptReplicas.getNodes(block), false);
+      if (isStriped && !isExcess(node, block)) {
+        recordMaintenanceIndex(maintenanceBitSet, state,
+            ((BlockInfoStriped) block).getStorageBlockIndex(storage));
+      }
       if (state == StoredReplicaState.LIVE) {
         if (storage.getStorageType() == StorageType.PROVIDED) {
           storage = new DatanodeStorageInfo(node, storage.getStorageID(),
@@ -2690,6 +2723,10 @@ public class BlockManager implements BlockStatsMXBean {
       if (ThreadLocalRandom.current().nextBoolean()) {
         srcNodes.set(0, node);
       }
+    }
+
+    if (isStriped) {
+      countMaintenanceOnlyReplicas(numReplicas, liveBitSet, maintenanceBitSet);
     }
 
     // Pick a live decommissioned replica, if nothing else is available.
@@ -4165,7 +4202,8 @@ public class BlockManager implements BlockStatsMXBean {
    * appropriate queues if necessary, and returns a result code indicating
    * what happened with it.
    */
-  private MisReplicationResult processMisReplicatedBlock(BlockInfo block) {
+  @VisibleForTesting
+  MisReplicationResult processMisReplicatedBlock(BlockInfo block) {
     if (block.isDeleted()) {
       // block does not belong to any file
       addToInvalidates(block);
@@ -4185,7 +4223,12 @@ public class BlockManager implements BlockStatsMXBean {
       if (neededReconstruction.add(block, numCurrentReplica,
           num.readOnlyReplicas(), num.outOfServiceReplicas(),
           expectedRedundancy)) {
-        return MisReplicationResult.UNDER_REPLICATED;
+        // Reclaim duplicates that protect nothing even while the group needs
+        // repair, so they do not occupy capacity needed for useful copies.
+        if (!isEcRackFaultToleranceEnabled(block)
+            || !shouldProcessExtraRedundancy(num, expectedRedundancy)) {
+          return MisReplicationResult.UNDER_REPLICATED;
+        }
       }
     }
 
@@ -4226,7 +4269,8 @@ public class BlockManager implements BlockStatsMXBean {
    * Process blocks with redundant replicas. If there are replicas in
    * stale storages, mark them in the postponedMisreplicatedBlocks.
    */
-  private void processExtraRedundancyBlock(final BlockInfo block,
+  @VisibleForTesting
+  void processExtraRedundancyBlock(final BlockInfo block,
       final short replication, final DatanodeDescriptor addedNode,
       DatanodeDescriptor delNodeHint) {
     if (!processExtraRedundancyBlockWithoutPostpone(block, replication,
@@ -4336,13 +4380,10 @@ public class BlockManager implements BlockStatsMXBean {
   }
 
   /**
-   * We want block group has every internal block, but we have redundant
-   * internal blocks (which have the same index).
-   * In this method, we delete the redundant internal blocks until only one
-   * left for each index.
-   *
-   * The block placement policy will make sure that the left internal blocks are
-   * spread across racks and also try hard to pick one with least free space.
+   * Reclaim redundant copies of internal blocks according to the configured
+   * placement policy. Index-aware rack protection may require keeping more
+   * than one copy of an index until a copy can be removed without weakening
+   * the group's observed placement.
    */
   private void chooseExcessRedundancyStriped(BlockCollection bc,
       final Collection<DatanodeStorageInfo> nonExcess,
@@ -4373,12 +4414,18 @@ public class BlockManager implements BlockStatsMXBean {
       return;
     }
 
-    // use delHint only if delHint is duplicated
+    BlockPlacementPolicy placementPolicy = placementPolicies.getPolicy(STRIPED);
+    boolean protectPlacement = placementPolicy.isEcRackFaultToleranceEnabled(
+        sblk.getErasureCodingPolicy());
+
+    // A deletion hint must name a duplicate that does not protect placement.
     final DatanodeStorageInfo delStorageHint =
         DatanodeStorageInfo.getDatanodeStorageInfo(nonExcess, delNodeHint);
     if (delStorageHint != null) {
       Integer index = storage2index.get(delStorageHint);
-      if (index != null && duplicated.get(index)) {
+      if (index != null && duplicated.get(index)
+          && (!protectPlacement || !removalWouldReduceSafety(sblk, nonExcess,
+              delStorageHint, placementPolicy))) {
         processChosenExcessRedundancy(nonExcess, delStorageHint, storedBlock);
         logEmptyExcessType = false;
       }
@@ -4398,8 +4445,8 @@ public class BlockManager implements BlockStatsMXBean {
       return;
     }
 
-    BlockPlacementPolicy placementPolicy = placementPolicies.getPolicy(STRIPED);
-    // for each duplicated index, delete some replicas until only one left
+    // Retain protective copies under index-aware policies. Other policies keep
+    // their own selection of excess replicas.
     for (int targetIndex = duplicated.nextSetBit(0); targetIndex >= 0;
          targetIndex = duplicated.nextSetBit(targetIndex + 1)) {
       List<DatanodeStorageInfo> candidates = new ArrayList<>();
@@ -4409,7 +4456,10 @@ public class BlockManager implements BlockStatsMXBean {
           candidates.add(storage);
         }
       }
-      if (candidates.size() > 1) {
+      if (protectPlacement) {
+        chooseExcessRedundancyStripedIndex(sblk, nonExcess, candidates,
+            excessTypes, placementPolicy);
+      } else if (candidates.size() > 1) {
         List<DatanodeStorageInfo> replicasToDelete = placementPolicy
             .chooseReplicasToDelete(nonExcess, candidates, (short) 1,
                 excessTypes, null, null);
@@ -4428,6 +4478,56 @@ public class BlockManager implements BlockStatsMXBean {
       }
       duplicated.clear(targetIndex);
     }
+  }
+
+  /** Revalidate after every deletion, including deletions of other indices. */
+  private void chooseExcessRedundancyStripedIndex(BlockInfoStriped block,
+      Collection<DatanodeStorageInfo> nonExcess,
+      List<DatanodeStorageInfo> candidates, List<StorageType> excessTypes,
+      BlockPlacementPolicy policy) {
+    while (candidates.size() > 1) {
+      List<DatanodeStorageInfo> reclaimable = new ArrayList<>();
+      for (DatanodeStorageInfo candidate : candidates) {
+        if (!removalWouldReduceSafety(block, nonExcess, candidate, policy)) {
+          reclaimable.add(candidate);
+        }
+      }
+      if (reclaimable.isEmpty()) {
+        return;
+      }
+      List<DatanodeStorageInfo> chosen = policy.chooseReplicasToDelete(
+          nonExcess, reclaimable, reclaimable.size() - 1, excessTypes, null, null);
+      if (chosen != null && chosen.isEmpty()) {
+        return;
+      }
+      if (chosen == null || chosen.size() != 1
+          || !reclaimable.contains(chosen.get(0))) {
+        LOG.warn("Skipping excess EC deletion for {}: expected one "
+            + "reclaimable replica, got {}", block, chosen);
+        return;
+      }
+      processChosenExcessRedundancy(nonExcess, chosen.get(0), block);
+      candidates.remove(chosen.get(0));
+    }
+  }
+
+  /** Compare reported in-service copies, excluding copies already made excess. */
+  private boolean removalWouldReduceSafety(BlockInfoStriped block,
+      Collection<DatanodeStorageInfo> nonExcess, DatanodeStorageInfo excluded,
+      BlockPlacementPolicy policy) {
+    List<DatanodeStorageInfo> withCopy = new ArrayList<>(nonExcess);
+    List<DatanodeStorageInfo> withoutCopy = new ArrayList<>(withCopy);
+    withoutCopy.remove(excluded);
+    DatanodeInfo[] before = withCopy.stream()
+        .map(DatanodeStorageInfo::getDatanodeDescriptor)
+        .toArray(DatanodeInfo[]::new);
+    DatanodeInfo[] after = withoutCopy.stream()
+        .map(DatanodeStorageInfo::getDatanodeDescriptor)
+        .toArray(DatanodeInfo[]::new);
+    return policy.isPlacementLessSafe(after,
+        BlockPlacementPolicyErasureCoding.indicesOf(block, withoutCopy), before,
+        BlockPlacementPolicyErasureCoding.indicesOf(block, withCopy),
+        block.getRealTotalBlockNum(), block.getParityBlockNum());
   }
 
   private void processChosenExcessRedundancy(
@@ -4813,12 +4913,37 @@ public class BlockManager implements BlockStatsMXBean {
       boolean inStartupSafeMode) {
     BitSet liveBitSet = new BitSet(block.getTotalBlockNum());
     BitSet decommissioningBitSet = new BitSet(block.getTotalBlockNum());
+    BitSet maintenanceBitSet = new BitSet(block.getTotalBlockNum());
     for (StorageAndBlockIndex si : block.getStorageAndIndexInfos()) {
       StoredReplicaState state = checkReplicaOnStorage(counters, block,
           si.getStorage(), nodesCorrupt, inStartupSafeMode);
+      if (!isExcess(si.getStorage().getDatanodeDescriptor(), block)) {
+        recordMaintenanceIndex(maintenanceBitSet, state, si.getBlockIndex());
+      }
       countLiveAndDecommissioningReplicas(counters, state, liveBitSet,
           decommissioningBitSet, si.getBlockIndex());
     }
+    countMaintenanceOnlyReplicas(counters, liveBitSet, maintenanceBitSet);
+  }
+
+  private void recordMaintenanceIndex(BitSet indices, StoredReplicaState state,
+      byte index) {
+    if (state == StoredReplicaState.MAINTENANCE_FOR_READ
+        || state == StoredReplicaState.MAINTENANCE_NOT_FOR_READ) {
+      if (index >= 0) {
+        indices.set(index);
+      } else {
+        LOG.warn("Ignoring maintenance replica without a valid EC internal-block index");
+      }
+    }
+  }
+
+  /** Preserve physical replica counters while deriving the EC maintenance allowance. */
+  private void countMaintenanceOnlyReplicas(NumberReplicas counters,
+      BitSet liveIndices, BitSet maintenanceIndices) {
+    maintenanceIndices.andNot(liveIndices);
+    counters.set(StoredReplicaState.MAINTENANCE_ONLY_INDICES,
+        maintenanceIndices.cardinality());
   }
 
   /**
@@ -5127,13 +5252,38 @@ public class BlockManager implements BlockStatsMXBean {
         .isPlacementPolicySatisfied();
   }
 
-  BlockPlacementStatus getBlockPlacementStatus(BlockInfo storedBlock) {
+  /**
+   * Placement of the reported replicas, including maintenance replicas but
+   * excluding decommissioning, decommissioned and corrupt replicas.
+   * The caller must hold the block manager read lock.
+   */
+  public BlockPlacementStatus getBlockPlacementStatus(BlockInfo storedBlock) {
     return getBlockPlacementStatus(storedBlock, null);
+  }
+
+  /** Whether the configured EC policy enables index-aware repair for a group. */
+  public boolean isEcRackFaultToleranceEnabled(BlockInfo block) {
+    return block.isStriped() && placementPolicies.getPolicy(STRIPED)
+        .isEcRackFaultToleranceEnabled(
+            ((BlockInfoStriped) block).getErasureCodingPolicy());
   }
 
   BlockPlacementStatus getBlockPlacementStatus(BlockInfo storedBlock,
       DatanodeStorageInfo[] additionalStorage) {
+    final boolean striped = storedBlock.isStriped();
+    final BlockInfoStriped stripedBlock =
+        striped ? (BlockInfoStriped) storedBlock : null;
+    final boolean indexAware = isEcRackFaultToleranceEnabled(storedBlock);
+    if (indexAware && additionalStorage != null) {
+      String error = "Cannot verify EC placement with proposed targets "
+          + "without reported internal-block indices";
+      LOG.warn("Skipping placement repair for {}: {}", storedBlock, error);
+      return BlockPlacementStatusErasureCoding.unverifiable(error);
+    }
     List<DatanodeDescriptor> liveNodes = new ArrayList<>();
+    // For a striped block, the internal-block index each location holds, kept
+    // in step with liveNodes so the EC policy can reason about per-domain loss.
+    List<Byte> liveIndices = indexAware ? new ArrayList<>() : null;
     if (additionalStorage != null) {
       // additionalNodes, are potential new targets for the block. If there are
       // any passed, include them when checking the placement policy to see if
@@ -5142,8 +5292,6 @@ public class BlockManager implements BlockStatsMXBean {
         liveNodes.add(getDatanodeDescriptorFromStorage(s));
       }
     }
-    Collection<DatanodeDescriptor> corruptNodes = corruptReplicas
-        .getNodes(storedBlock);
     for (DatanodeStorageInfo storage : blocksMap.getStorages(storedBlock)) {
       if (storage.getStorageType() == StorageType.PROVIDED
           && storage.getState() == State.NORMAL) {
@@ -5166,21 +5314,44 @@ public class BlockManager implements BlockStatsMXBean {
           }
         };
       }
-      final DatanodeDescriptor cur = getDatanodeDescriptorFromStorage(storage);
-      // Nodes under maintenance should be counted as valid replicas from
-      // rack policy point of view.
-      if (!cur.isDecommissionInProgress() && !cur.isDecommissioned()
-          && ((corruptNodes == null) || !corruptNodes.contains(cur))) {
-        liveNodes.add(cur);
+    }
+    for (DatanodeStorageInfo storage : getPlacementStorages(storedBlock)) {
+      liveNodes.add(getDatanodeDescriptorFromStorage(storage));
+      if (indexAware) {
+        liveIndices.add((byte) stripedBlock.getStorageBlockIndex(storage));
       }
     }
     DatanodeInfo[] locs = liveNodes.toArray(new DatanodeInfo[liveNodes.size()]);
-    BlockType blockType = storedBlock.getBlockType();
     BlockPlacementPolicy placementPolicy = placementPolicies
-        .getPolicy(blockType);
-    int numReplicas = blockType == STRIPED ? ((BlockInfoStriped) storedBlock)
-        .getRealTotalBlockNum() : storedBlock.getReplication();
-    return placementPolicy.verifyBlockPlacement(locs, numReplicas);
+        .getPolicy(storedBlock.getBlockType());
+    if (indexAware) {
+      byte[] indices = new byte[liveIndices.size()];
+      for (int i = 0; i < indices.length; i++) {
+        indices[i] = liveIndices.get(i);
+      }
+      return placementPolicy.verifyBlockPlacement(
+          locs, indices, stripedBlock.getRealTotalBlockNum(),
+          stripedBlock.getErasureCodingPolicy());
+    }
+    return placementPolicy.verifyBlockPlacement(locs, striped
+        ? stripedBlock.getRealTotalBlockNum() : storedBlock.getReplication());
+  }
+
+  /**
+   * Reported storages used for placement: maintenance replicas count, while
+   * decommissioning, decommissioned and corrupt replicas do not.
+   */
+  List<DatanodeStorageInfo> getPlacementStorages(BlockInfo block) {
+    Collection<DatanodeDescriptor> corruptNodes = corruptReplicas.getNodes(block);
+    List<DatanodeStorageInfo> storages = new ArrayList<>();
+    for (DatanodeStorageInfo storage : blocksMap.getStorages(block)) {
+      DatanodeDescriptor node = storage.getDatanodeDescriptor();
+      if (!node.isDecommissionInProgress() && !node.isDecommissioned()
+          && (corruptNodes == null || !corruptNodes.contains(node))) {
+        storages.add(storage);
+      }
+    }
+    return storages;
   }
 
   boolean isNeededReconstructionForMaintenance(BlockInfo storedBlock,
@@ -5210,8 +5381,10 @@ public class BlockManager implements BlockStatsMXBean {
   public short getExpectedLiveRedundancyNum(BlockInfo block,
       NumberReplicas numberReplicas) {
     final short expectedRedundancy = getExpectedRedundancyNum(block);
+    final int maintenanceAllowance = block.isStriped()
+        ? numberReplicas.maintenanceOnlyReplicas() : numberReplicas.maintenanceReplicas();
     return (short)Math.max(expectedRedundancy -
-        numberReplicas.maintenanceReplicas(),
+        maintenanceAllowance,
         getMinMaintenanceStorageNum(block));
   }
 
@@ -5397,6 +5570,41 @@ public class BlockManager implements BlockStatsMXBean {
   }
 
   /**
+   * Policy refresh and rack growth can make previously accepted groups need
+   * repair without changing their block reports. Reuse the bounded asynchronous
+   * queue scan when the configured policy or eligible schemas change.
+   */
+  private void rescanIfEcPlacementChanged() {
+    namesystem.writeLock(RwLockMode.GLOBAL);
+    try {
+      if (!isPopulatingReplQueues()) {
+        return;
+      }
+      BlockPlacementPolicy policy = placementPolicies.getPolicy(STRIPED);
+      Set<Byte> eligible = new HashSet<>();
+      for (ErasureCodingPolicyInfo info :
+          ErasureCodingPolicyManager.getInstance().getPolicies()) {
+        if (policy.isEcRackFaultToleranceEnabled(info.getPolicy())) {
+          eligible.add(info.getPolicy().getId());
+        }
+      }
+      boolean changed = policy != lastEcPlacementPolicy
+          || !eligible.equals(lastRackFaultTolerantEcPolicies);
+      boolean rescan = changed && (!eligible.isEmpty()
+          || !lastRackFaultTolerantEcPolicies.isEmpty());
+      lastEcPlacementPolicy = policy;
+      lastRackFaultTolerantEcPolicies = eligible;
+      if (rescan) {
+        LOG.info("EC placement policy or eligible topologies changed; "
+            + "rechecking block placement");
+        processMisReplicatedBlocks();
+      }
+    } finally {
+      namesystem.writeUnlock(RwLockMode.GLOBAL, "rescanIfEcPlacementChanged");
+    }
+  }
+
+  /**
    * Periodically calls computeBlockRecoveryWork().
    */
   private class RedundancyMonitor implements Runnable {
@@ -5407,6 +5615,7 @@ public class BlockManager implements BlockStatsMXBean {
         try {
           // Process recovery work only when active NN is out of safe mode.
           if (isPopulatingReplQueues()) {
+            rescanIfEcPlacementChanged();
             computeDatanodeWork();
             processPendingReconstructions();
             rescanPostponedMisreplicatedBlocks();

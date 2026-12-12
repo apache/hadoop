@@ -829,9 +829,21 @@ public class NamenodeFsck implements DataEncryptionKeyFactory {
       }
 
       // count mis replicated blocks
-      BlockPlacementStatus blockPlacementStatus = bpPolicies.getPolicy(
-          lBlk.getBlockType()).verifyBlockPlacement(lBlk.getLocations(),
-          targetFileReplication);
+      final BlockPlacementStatus blockPlacementStatus;
+      if (storedBlock.isStriped()) {
+        // Read locations are not the placement view: they include departing
+        // replicas and omit replicas in maintenance that placement still counts.
+        namenode.getNamesystem().readLock(RwLockMode.BM);
+        try {
+          blockPlacementStatus = blockManager.getBlockPlacementStatus(storedBlock);
+        } finally {
+          namenode.getNamesystem().readUnlock(RwLockMode.BM,
+              "fsckVerifyEcPlacement");
+        }
+      } else {
+        blockPlacementStatus = bpPolicies.getPolicy(lBlk.getBlockType())
+            .verifyBlockPlacement(lBlk.getLocations(), targetFileReplication);
+      }
       if (!blockPlacementStatus.isPlacementPolicySatisfied()) {
         res.numMisReplicatedBlocks++;
         misReplicatedPerFile++;
