@@ -336,6 +336,10 @@ public class ClusterMetricsInfo {
     this.allocatedMB = allocatedMB;
   }
 
+  public void setPendingMB(long pendingMB) {
+    this.pendingMB = pendingMB;
+  }
+
   public void setReservedVirtualCores(long reservedVirtualCores) {
     this.reservedVirtualCores = reservedVirtualCores;
   }
@@ -346,6 +350,10 @@ public class ClusterMetricsInfo {
 
   public void setAllocatedVirtualCores(long allocatedVirtualCores) {
     this.allocatedVirtualCores = allocatedVirtualCores;
+  }
+
+  public void setPendingVirtualCores(long pendingVirtualCores) {
+    this.pendingVirtualCores = pendingVirtualCores;
   }
 
   public void setContainersAllocated(int containersAllocated) {
