@@ -197,7 +197,7 @@ public class RegistryAdminService extends RegistryOperationsService {
     if (registrySecurity.isSecureRegistry()) {
       ACL sasl = registrySecurity.createSaslACLFromCurrentUser(ZooDefs.Perms.ALL);
       registrySecurity.addSystemACL(sasl);
-      LOG.info("Registry System ACLs:",
+      LOG.info("Registry System ACLs: {}",
           RegistrySecurity.aclsToString(
           registrySecurity.getSystemACLs()));
     }

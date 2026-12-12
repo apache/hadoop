@@ -184,8 +184,8 @@ public class AbfsClientHandler implements Closeable {
       final AbfsClientContext abfsClientContext) throws IOException {
     URL dfsUrl = changeUrlFromBlobToDfs(baseUrl);
     LOG.debug(
-        "Creating AbfsDfsClient with access token provider: %s and "
-            + "SAS token provider: %s using the URL: %s",
+        "Creating AbfsDfsClient with access token provider: {} and "
+            + "SAS token provider: {} using the URL: {}",
         tokenProvider, sasTokenProvider, dfsUrl);
     return new AbfsDfsClient(dfsUrl, creds, abfsConfiguration,
         tokenProvider, sasTokenProvider, encryptionContextProvider,
@@ -214,8 +214,8 @@ public class AbfsClientHandler implements Closeable {
       final AbfsClientContext abfsClientContext) throws IOException {
     URL blobUrl = changeUrlFromDfsToBlob(baseUrl);
     LOG.debug(
-        "Creating AbfsBlobClient with access token provider: %s and "
-            + "SAS token provider: %s using the URL: %s",
+        "Creating AbfsBlobClient with access token provider: {} and "
+            + "SAS token provider: {} using the URL: {}",
         tokenProvider, sasTokenProvider, blobUrl);
     return new AbfsBlobClient(blobUrl, creds, abfsConfiguration,
         tokenProvider, sasTokenProvider, encryptionContextProvider,
