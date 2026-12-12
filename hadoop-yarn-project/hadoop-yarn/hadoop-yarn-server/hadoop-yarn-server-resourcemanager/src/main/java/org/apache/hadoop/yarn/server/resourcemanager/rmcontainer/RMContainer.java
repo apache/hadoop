@@ -92,6 +92,12 @@ public interface RMContainer extends EventHandler<RMContainerEvent>,
 
   ContainerRequest getContainerRequest();
 
+  /**
+   * Atomically gets and clears the request retained for container recovery.
+   * @return the retained request, or null if it has already been cleared
+   */
+  ContainerRequest getAndClearContainerRequest();
+
   String getNodeHttpAddress();
 
   Map<String, List<Map<String, String>>> getExposedPorts();
