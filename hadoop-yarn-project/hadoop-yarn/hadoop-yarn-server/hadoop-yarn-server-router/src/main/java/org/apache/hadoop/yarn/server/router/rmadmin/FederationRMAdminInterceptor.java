@@ -1146,6 +1146,7 @@ public class FederationRMAdminInterceptor extends AbstractRMAdminRequestIntercep
       return DeleteFederationApplicationResponse.newInstance(
           "applicationId = " + applicationId + " delete success.");
     } catch (Exception e) {
+      routerMetrics.incrDeleteFederationApplicationFailedRetrieved();
       RouterServerUtil.logAndThrowException(e,
           "Unable to deleteFederationApplication due to exception. " + e.getMessage());
     }
@@ -1234,6 +1235,7 @@ public class FederationRMAdminInterceptor extends AbstractRMAdminRequestIntercep
       return DeleteFederationQueuePoliciesResponse.newInstance(
          "queues = " + StringUtils.join(queues, ",") + " delete success.");
     } catch (Exception e) {
+      routerMetrics.incrDeleteFederationPoliciesByQueuesRetrieved();
       RouterServerUtil.logAndThrowException(e,
           "Unable to deleteFederationPoliciesByQueues due to exception. " + e.getMessage());
     }
