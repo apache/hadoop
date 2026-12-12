@@ -173,6 +173,15 @@ public class Client implements AutoCloseable {
     EXTERNAL_CALL_HANDLER.set(externalHandler);
   }
 
+  /** Releases per-invocation state before reusing a logical deadline worker. */
+  static void clearCallIdAndRetryCount() {
+    callId.remove();
+    retryCount.remove();
+    EXTERNAL_CALL_HANDLER.remove();
+    asynchronousMode.remove();
+    ASYNC_RPC_RESPONSE.remove();
+  }
+
   public static int getCallId() {
     return callId.get() != null ? callId.get() : nextCallId();
   }
@@ -335,6 +344,7 @@ public class Client implements AutoCloseable {
     final RPC.RpcKind rpcKind;      // Rpc EngineKind
     private final Object externalHandler;
     private AlignmentContext alignmentContext;
+    private final RpcCallDeadline deadline = RpcCallDeadline.current();
 
     private Call(RPC.RpcKind rpcKind, Writable param) {
       this.rpcKind = rpcKind;
@@ -519,10 +529,28 @@ public class Client implements AutoCloseable {
      * @param call to add
      * @return true if the call was added.
      */
-    private synchronized boolean addCall(Call call) {
+    private synchronized boolean addCall(Call call) throws IOException {
       if (shouldCloseConnection.get())
         return false;
+      if (call.deadline != null) {
+        call.deadline.check();
+      }
       calls.put(call.id, call);
+      if (call.deadline != null) {
+        AutoCloseable registration = call.deadline.onCancel(() -> {
+          if (calls.remove(call.id, call)) {
+            RpcCallDeadline.pendingRpcCancelled();
+          }
+          call.setException(new SocketTimeoutException("Logical RPC read deadline exceeded"));
+        });
+        call.rpcResponseFuture.whenComplete((value, error) -> {
+          try {
+            registration.close();
+          } catch (Exception impossible) {
+            LOG.debug("Unable to release deadline registration", impossible);
+          }
+        });
+      }
       notify();
       return true;
     }
@@ -1177,6 +1205,10 @@ public class Client implements AutoCloseable {
                 LOG.debug("{} sending #{} {}", getName(), call.id, call.rpcRequest);
               }
               // RpcRequestHeader + RpcRequest
+              if (pair.getLeft().deadline != null &&
+                  pair.getLeft().deadline.remainingNanos() == 0) {
+                continue;
+              }
               ipcStreams.sendRequest(buf.toByteArray());
               ipcStreams.flush();
             }
@@ -1205,6 +1237,9 @@ public class Client implements AutoCloseable {
      */
     public void sendRpcRequest(final Call call)
         throws InterruptedException, IOException {
+      if (call.deadline != null) {
+        call.deadline.check();
+      }
       if (shouldCloseConnection.get()) {
         return;
       }
@@ -1231,6 +1266,9 @@ public class Client implements AutoCloseable {
       // prevent a race condition between checking the shouldCloseConnection
       // and the stopping of the polling thread
       while (!shouldCloseConnection.get()) {
+        if (call.deadline != null) {
+          call.deadline.check();
+        }
         if (rpcRequestQueue.offer(Pair.of(call, buf), 1, TimeUnit.SECONDS)) {
           break;
         }
@@ -1261,10 +1299,12 @@ public class Client implements AutoCloseable {
         if (status == RpcStatusProto.SUCCESS) {
           Writable value = packet.newInstance(valueClass, conf);
           final Call call = calls.remove(callId);
-          if (call.alignmentContext != null) {
-            call.alignmentContext.receiveResponseState(header);
+          if (call != null) {
+            if (call.alignmentContext != null) {
+              call.alignmentContext.receiveResponseState(header);
+            }
+            call.setRpcResponse(value);
           }
-          call.setRpcResponse(value);
         }
         // verify that packet length was correct
         if (packet.remaining() > 0) {
@@ -1284,7 +1324,9 @@ public class Client implements AutoCloseable {
           RemoteException re = new RemoteException(exceptionClassName, errorMsg, erCode);
           if (status == RpcStatusProto.ERROR) {
             final Call call = calls.remove(callId);
-            call.setException(re);
+            if (call != null) {
+              call.setException(re);
+            }
           } else if (status == RpcStatusProto.FATAL) {
             // Close the connection
             markClosed(re);
@@ -1514,6 +1556,10 @@ public class Client implements AutoCloseable {
       ConnectionId remoteId, int serviceClass,
       AtomicBoolean fallbackToSimpleAuth, AlignmentContext alignmentContext)
       throws IOException {
+    RpcCallDeadline.checkCurrent();
+    if (RpcCallDeadline.current() != null && isAsynchronousMode()) {
+      throw new IOException("Logical read deadlines require synchronous IPC");
+    }
     final Call call = createCall(rpcKind, rpcRequest);
     call.setAlignmentContext(alignmentContext);
     final Connection connection = getConnection(remoteId, call, serviceClass,
@@ -1536,6 +1582,10 @@ public class Client implements AutoCloseable {
       if (isAsynchronousMode() && isAsyncCallCheckEabled()) {
         releaseAsyncCall();
       }
+      if (call.deadline != null) {
+        connection.calls.remove(call.id, call);
+        call.setException(e instanceof IOException ? (IOException) e : new IOException(e));
+      }
       throw e;
     }
 
@@ -1554,7 +1604,14 @@ public class Client implements AutoCloseable {
       ASYNC_RPC_RESPONSE.set(result);
       return null;
     } else {
-      return getRpcResponse(call, connection);
+      try {
+        return getRpcResponse(call, connection);
+      } finally {
+        if (call.deadline != null && !call.rpcResponseFuture.isDone()) {
+          connection.calls.remove(call.id, call);
+          call.setException(new InterruptedIOException("Deadline-scoped RPC abandoned"));
+        }
+      }
     }
   }
 
