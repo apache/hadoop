@@ -496,12 +496,24 @@ public class BlockManager implements BlockStatsMXBean {
   /**
    * Timeout for excess redundancy block.
    */
-  private long excessRedundancyTimeout;
+  private volatile long excessRedundancyTimeout;
 
   /**
    * Limits number of blocks used to check for excess redundancy timeout.
    */
-  private long excessRedundancyTimeoutCheckLimit;
+  private volatile long excessRedundancyTimeoutCheckLimit;
+
+  /**
+   * Minimum interval between two checks for timed-out excess redundancy
+   * blocks. 0 means the check runs in every RedundancyMonitor iteration.
+   */
+  private volatile long excessRedundancyTimeoutCheckIntervalMs;
+
+  /**
+   * Monotonic time of the last check for timed-out excess redundancy blocks.
+   * Only accessed by the RedundancyMonitor thread.
+   */
+  private long lastExcessRedundancyTimeoutCheckMs = Time.monotonicNow();
 
   public BlockManager(final Namesystem namesystem, boolean haEnabled,
       final Configuration conf) throws IOException {
@@ -619,6 +631,9 @@ public class BlockManager implements BlockStatsMXBean {
     setExcessRedundancyTimeoutCheckLimit(conf.getLong(
         DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT,
         DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT_DEFAULT));
+    setExcessRedundancyTimeoutCheckInterval(conf.getLong(
+        DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_KEY,
+        DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_DEFAULT));
 
     printInitialConfigs();
   }
@@ -3120,9 +3135,59 @@ public class BlockManager implements BlockStatsMXBean {
     }
   }
 
-  @VisibleForTesting
-  long getExcessRedundancyTimeoutCheckLimit() {
+  /**
+   * @return the limit number of blocks for checking excess redundancy timeout.
+   */
+  public long getExcessRedundancyTimeoutCheckLimit() {
     return excessRedundancyTimeoutCheckLimit;
+  }
+
+  /**
+   * @return the timeout (in seconds) for excess redundancy blocks.
+   */
+  public long getExcessRedundancyTimeout() {
+    return TimeUnit.MILLISECONDS.toSeconds(excessRedundancyTimeout);
+  }
+
+  /**
+   * Sets the minimum interval (in seconds) between two checks for timed-out
+   * excess redundancy blocks. If the provided interval is less than or equal
+   * to 0, the check runs in every iteration of the RedundancyMonitor.
+   *
+   * @param intervalSec The minimum interval (in seconds) between two checks.
+   */
+  public void setExcessRedundancyTimeoutCheckInterval(long intervalSec) {
+    this.excessRedundancyTimeoutCheckIntervalMs =
+        intervalSec <= 0 ? 0 : TimeUnit.SECONDS.toMillis(intervalSec);
+  }
+
+  /**
+   * @return the minimum interval (in seconds) between two checks for
+   * timed-out excess redundancy blocks, 0 if the check runs in every
+   * iteration of the RedundancyMonitor.
+   */
+  public long getExcessRedundancyTimeoutCheckInterval() {
+    return TimeUnit.MILLISECONDS.toSeconds(excessRedundancyTimeoutCheckIntervalMs);
+  }
+
+  /**
+   * Process timed-out blocks in the excess redundancy map if the check
+   * interval has elapsed since the last check. The check sorts the excess
+   * blocks of every datanode while holding the write lock, so it is not run
+   * in every iteration of the RedundancyMonitor.
+   *
+   * @return true if the check was run.
+   */
+  @VisibleForTesting
+  boolean processTimedOutExcessBlocksIfNeeded() {
+    final long now = Time.monotonicNow();
+    final long intervalMs = excessRedundancyTimeoutCheckIntervalMs;
+    if (intervalMs > 0 && now - lastExcessRedundancyTimeoutCheckMs < intervalMs) {
+      return false;
+    }
+    lastExcessRedundancyTimeoutCheckMs = now;
+    processTimedOutExcessBlocks();
+    return true;
   }
 
   /**
@@ -5410,7 +5475,7 @@ public class BlockManager implements BlockStatsMXBean {
             computeDatanodeWork();
             processPendingReconstructions();
             rescanPostponedMisreplicatedBlocks();
-            processTimedOutExcessBlocks();
+            processTimedOutExcessBlocksIfNeeded();
             lastRedundancyCycleTS.set(Time.monotonicNow());
           }
           TimeUnit.MILLISECONDS.sleep(redundancyRecheckIntervalMs);
