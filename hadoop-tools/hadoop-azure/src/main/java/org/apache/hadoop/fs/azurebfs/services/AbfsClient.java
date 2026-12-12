@@ -192,6 +192,7 @@ public abstract class AbfsClient implements Closeable {
   private final String fileSystemId;
 
   private AbfsServiceType abfsServiceType;
+  private final AbfsSessionManager sessionManager;
 
   /**
    * logging the rename failure if metadata is in an incomplete state.
@@ -220,7 +221,7 @@ public abstract class AbfsClient implements Closeable {
     this.renameResilience = abfsConfiguration.getRenameResilience();
     this.fileSystemId = abfsClientContext.getFileSystemId();
     this.abfsServiceType = abfsServiceType;
-
+    this.sessionManager =   new AbfsSessionManager(this, abfsConfiguration);
     if (encryptionContextProvider != null) {
       this.encryptionContextProvider = encryptionContextProvider;
       // Version update needed to support x-ms-encryption-context header
@@ -309,6 +310,19 @@ public abstract class AbfsClient implements Closeable {
     LOG.trace("primaryUserGroup is {}", this.primaryUserGroup);
   }
 
+  /**
+   * @return the {@link AbfsSessionManager} owned by this client; never {@code null}.
+   */
+  public AbfsSessionManager getSessionManager() {
+    return sessionManager;
+  }
+
+  /**
+   * @return {@code true} if session authentication is enabled by configuration.
+   */
+  public boolean isSessionAuthEnabled() {
+    return abfsConfiguration.isSessionAuthEnabled();
+  }
 
   /**
    * Constructs an AbfsClient instance with all authentication and configuration options.
@@ -350,6 +364,9 @@ public abstract class AbfsClient implements Closeable {
     }
     if (abfsApacheHttpClient != null) {
       abfsApacheHttpClient.close();
+    }
+    if (sessionManager != null) {
+      sessionManager.close();
     }
     if (intercept != null) {
       IOUtils.cleanupWithLogger(LOG, intercept);
@@ -1738,6 +1755,15 @@ public abstract class AbfsClient implements Closeable {
   public abstract byte[] encodeAttribute(String value) throws UnsupportedEncodingException;
 
   /**
+   * Creates a storage session and returns the corresponding session credentials.
+   *
+   * @param tracingContext tracing context associated with the request.
+   * @return session credentials returned by the storage service.
+   * @throws AzureBlobFileSystemException if the session creation request fails.
+   */
+  public abstract SessionCredentials createSession(final TracingContext tracingContext) throws AzureBlobFileSystemException;
+
+  /**
    * Decode attribute with decoding based on Endpoint used.
    * @param value to be decoded
    * @return decoded value
@@ -1825,5 +1851,13 @@ public abstract class AbfsClient implements Closeable {
         entryPath,
         entry.eTag(),
         encryptionContext);
+  }
+
+  /**
+   * @return the Azure Storage account name used for request signing and
+   *     canonical resource construction.
+   */
+  public String getAccountName() {
+    return accountName;
   }
 }
