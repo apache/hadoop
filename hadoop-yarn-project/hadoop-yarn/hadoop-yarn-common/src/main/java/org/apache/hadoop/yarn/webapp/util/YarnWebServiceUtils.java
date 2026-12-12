@@ -17,13 +17,21 @@
 */
 package org.apache.hadoop.yarn.webapp.util;
 
+import java.io.StringWriter;
+import java.util.Collections;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 import javax.ws.rs.ProcessingException;
 import javax.ws.rs.client.Client;
 import javax.ws.rs.client.ClientBuilder;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import javax.xml.bind.JAXBContext;
+import javax.xml.bind.Marshaller;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import org.eclipse.persistence.jaxb.JAXBContextFactory;
+import org.eclipse.persistence.jaxb.MarshallerProperties;
 import org.apache.hadoop.conf.Configuration;
 import org.codehaus.jettison.json.JSONObject;
 import org.codehaus.jettison.json.JSONException;
@@ -37,7 +45,13 @@ public final class YarnWebServiceUtils {
 
   private YarnWebServiceUtils() {}
 
-  private static ObjectMapper mapper = new ObjectMapper();
+  /**
+   * JAXB contexts are expensive to build (reflection/metadata scan), so they
+   * are cached per class. Marshalling into a {@code Marshaller} remains
+   * per-call, as marshallers are not thread-safe.
+   */
+  private static final Map<Class<?>, JAXBContext> JAXB_CONTEXTS =
+      new ConcurrentHashMap<>();
 
   /**
    * Utility function to get NodeInfo by calling RM WebService.
@@ -75,7 +89,38 @@ public final class YarnWebServiceUtils {
     }
   }
 
+  /**
+   * Serializes the given JAXB bean as JSON in the JAXB element-name notation.
+   *
+   * The request bodies consumed by the RM web services endpoints are
+   * deserialized with the MOXy/JAXB resolver (see RMWebApp and
+   * JAXBContextResolver), so they expect JAXB element names (for example
+   * {@code add-queue}) and the JAXB map entry notation. Serializing with a
+   * plain Jackson {@code ObjectMapper} emits bean names instead, which the RM
+   * parses into an empty mutation while still answering HTTP 200 (YARN-12082),
+   * hence the MOXy marshaller is used here.
+   *
+   * @param obj the JAXB bean to serialize.
+   * @param klass the JAXB class of the bean.
+   * @return the JSON representation without a root wrapper element.
+   * @throws Exception if the bean cannot be serialized.
+   */
   public static String toJson(Object obj, Class<?> klass) throws Exception {
-    return mapper.writerFor(klass).writeValueAsString(obj);
+    JAXBContext context = JAXB_CONTEXTS.get(klass);
+    if (context == null) {
+      JAXBContext created = JAXBContextFactory.createContext(
+          new Class<?>[]{klass},
+          Collections.singletonMap(MarshallerProperties.JSON_INCLUDE_ROOT,
+              false));
+      JAXBContext previous = JAXB_CONTEXTS.putIfAbsent(klass, created);
+      context = (previous != null) ? previous : created;
+    }
+    Marshaller marshaller = context.createMarshaller();
+    marshaller.setProperty(MarshallerProperties.MEDIA_TYPE,
+        MediaType.APPLICATION_JSON);
+    marshaller.setProperty(MarshallerProperties.JSON_INCLUDE_ROOT, false);
+    StringWriter writer = new StringWriter();
+    marshaller.marshal(obj, writer);
+    return writer.toString();
   }
 }

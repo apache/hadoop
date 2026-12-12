@@ -19,7 +19,6 @@
 package org.apache.hadoop.yarn.client.cli;
 
 import org.glassfish.jersey.internal.inject.AbstractBinder;
-import org.glassfish.jersey.jettison.JettisonFeature;
 import org.glassfish.jersey.server.ResourceConfig;
 import org.glassfish.jersey.test.JerseyTest;
 import org.glassfish.jersey.test.TestProperties;
@@ -51,6 +50,7 @@ import org.apache.hadoop.yarn.server.resourcemanager.scheduler.MutableConfSchedu
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.MutableConfigurationProvider;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.JAXBContextResolver;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.RMWebServices;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.JsonProviderFeature;
 import org.apache.hadoop.yarn.webapp.GenericExceptionHandler;
 import org.apache.hadoop.yarn.webapp.dao.QueueConfigInfo;
 import org.apache.hadoop.yarn.webapp.dao.SchedConfUpdateInfo;
@@ -91,8 +91,11 @@ public class TestSchedConfCLI extends JerseyTest {
     config.register(new JerseyBinder());
     config.register(RMWebServices.class);
     config.register(GenericExceptionHandler.class);
-    config.register(GenericExceptionHandler.class);
-    config.register(new JettisonFeature()).register(JAXBContextResolver.class);
+    // The production RMWebApp registers JsonProviderFeature (custom MOXy
+    // JSON providers) rather than JettisonFeature; the scheduler-conf
+    // endpoint must deserialize the CLI request body the same way (YARN-12082).
+    config.register(JsonProviderFeature.class);
+    config.register(JAXBContextResolver.class);
     return config;
   }
 
@@ -185,6 +188,34 @@ public class TestSchedConfCLI extends JerseyTest {
     assertEquals(0, exitCode, "SchedConfCLI failed to run");
     assertTrue(sysOutStream.toString().contains("testqueue"),
         "Failed to get scheduler configuration");
+  }
+
+  @Test
+  @Timeout(value = 10)
+  public void testUpdateSchedulerConf() throws Exception {
+    // End-to-end regression for YARN-12082: the CLI serializes the mutation
+    // with YarnWebServiceUtils.toJson and PUTs it to the RM endpoint, which
+    // deserializes with the MOXy/JAXB resolver. The mutation must NOT be
+    // silently parsed as empty.
+    SchedConfUpdateInfo schedUpdateInfo = new SchedConfUpdateInfo();
+    cli.addQueues("root.newqueue:a1=aVal1", schedUpdateInfo);
+    HashMap<String, String> globalUpdates = new HashMap<>();
+    globalUpdates.put("schedKey1", "schedVal1");
+    schedUpdateInfo.setGlobalParams(globalUpdates);
+
+    int exitCode = cli.updateSchedulerConfOnRMNode(
+        target().getUri().toString(), schedUpdateInfo);
+    assertEquals(0, exitCode, "SchedConfCLI update failed");
+
+    ResourceScheduler scheduler = rm.getResourceScheduler();
+    MutableConfigurationProvider provider =
+        ((MutableConfScheduler) scheduler).getMutableConfProvider();
+    Configuration schedulerConf = provider.getConfiguration();
+    assertEquals("aVal1",
+        schedulerConf.get("yarn.scheduler.capacity.root.newqueue.a1"),
+        "queue mutation was applied as an empty no-op (YARN-12082)");
+    assertEquals("schedVal1", schedulerConf.get("schedKey1"),
+        "global mutation was applied as an empty no-op (YARN-12082)");
   }
 
   @Test

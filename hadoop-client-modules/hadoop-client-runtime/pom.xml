@@ -241,6 +241,15 @@
                       </excludes>
                     </filter>
                     <filter>
+                      <!-- skip EclipseLink license/readme info, same handling as jetty's about.html above -->
+                      <artifact>org.eclipse.persistence:*</artifact>
+                      <excludes>
+                        <exclude>about.html</exclude>
+                        <exclude>license.html</exclude>
+                        <exclude>readme.html</exclude>
+                      </excludes>
+                    </filter>
+                    <filter>
                       <!-- skip docs on formats used in kerby -->
                       <artifact>org.apache.kerby:kerb-util</artifact>
                       <excludes>
