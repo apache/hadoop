@@ -112,6 +112,7 @@ public class ContainerCleanup implements Runnable {
         + " from pid file {}", containerIdStr, pidFilePath != null ?
         pidFilePath : "null");
     // however the container process may have already started
+    boolean dockerRemovalPending = false;
     try {
 
       // get process id from pid file if available
@@ -145,10 +146,15 @@ public class ContainerCleanup implements Runnable {
         }
       }
 
-      // rm container in docker
       if (DockerLinuxContainerRuntime.isDockerContainerRequested(conf,
           container.getLaunchContext().getEnvironment())) {
-        rmDockerContainerDelayed();
+        if (processId == null) {
+          // Preserve cleanup for containers without a PID file.
+          rmDockerContainerDelayed();
+        } else {
+          // Wait for container-executor to finish collecting the exit code.
+          dockerRemovalPending = true;
+        }
       }
     } catch (Exception e) {
       String message =
@@ -177,6 +183,14 @@ public class ContainerCleanup implements Runnable {
     } catch (IOException ioe) {
       LOG.warn("{} exception trying to reap container. Ignoring.", containerId,
           ioe);
+    } finally {
+      if (dockerRemovalPending) {
+        try {
+          rmDockerContainerDelayed();
+        } catch (RuntimeException e) {
+          LOG.warn("Unable to schedule Docker removal for {}", containerId, e);
+        }
+      }
     }
   }
 
