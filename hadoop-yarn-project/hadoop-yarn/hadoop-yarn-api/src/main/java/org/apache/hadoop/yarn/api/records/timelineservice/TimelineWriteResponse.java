@@ -101,6 +101,13 @@ public class TimelineWriteResponse {
      */
     public static final int IO_EXCEPTION = 1;
 
+    /**
+     * Error code returned when an entity in a posted batch is skipped
+     * because it is invalid: it is null or it lacks an identifier or a
+     * type. The remaining entities in the batch are accepted.
+     */
+    public static final int INVALID_ENTITY = 2;
+
     private String entityId;
     private String entityType;
     private int errorCode;
