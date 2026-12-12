@@ -103,6 +103,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.text.CaseUtils;
 import org.apache.hadoop.hdfs.protocol.ECTopologyVerifierResult;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
@@ -3111,14 +3112,20 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     checkOperation(OperationCategory.WRITE);
     writeLock(RwLockMode.GLOBAL);
     LocatedBlock lb;
+    BlockInfo blockInfo;
     try {
       checkOperation(OperationCategory.WRITE);
-      lb = FSDirWriteFileOp.storeAllocatedBlock(
+      Pair<LocatedBlock, BlockInfo> pair = FSDirWriteFileOp.storeAllocatedBlock(
           this, src, fileId, clientName, previous, targets);
+      lb = pair.getLeft();
+      blockInfo = pair.getRight();
     } finally {
       writeUnlock(RwLockMode.GLOBAL, operationName);
     }
     getEditLog().logSync();
+    if (blockInfo != null) {
+      FSDirWriteFileOp.logAllocatedBlock(src, blockInfo);
+    }
     return lb;
   }
 
@@ -5860,6 +5867,24 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
   public int getNumDecommissioningDataNodes() {
     return getBlockManager().getDatanodeManager().getDecommissioningNodes()
         .size();
+  }
+
+  /**
+   * Sum of the low redundancy blocks tracked for each datanode that is in
+   * decommissioning state, i.e. the blocks that still have to be sufficiently
+   * replicated before the decommissioning datanodes can be decommissioned.
+   * This is the total of the per node value reported by
+   * {@link #getDecomNodes()}.
+   */
+  @Metric({"DecommissioningLowRedundancyBlocks",
+      "Number of low redundancy blocks on datanodes in decommissioning state"})
+  public long getDecommissioningLowRedundancyBlocks() {
+    long blocks = 0;
+    for (DatanodeDescriptor node :
+        getBlockManager().getDatanodeManager().getDecommissioningNodes()) {
+      blocks += node.getLeavingServiceStatus().getUnderReplicatedBlocks();
+    }
+    return blocks;
   }
 
   @Override // FSNamesystemMBean

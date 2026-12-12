@@ -300,6 +300,53 @@ public class TestNameNodeMetrics {
   }
 
   /**
+   * Test the metric for the number of low redundancy blocks on the
+   * decommissioning DataNodes.
+   */
+  @Test
+  public void testDecommissioningLowRedundancyBlocks() throws Exception {
+    final String metric = "DecommissioningLowRedundancyBlocks";
+    // Stop the RedundancyMonitor so that the blocks are not reconstructed.
+    BlockManagerTestUtil.stopRedundancyThread(bm);
+
+    // The only replica of each block is on one DataNode.
+    final int blockCount = 4;
+    final Path file = getTestPath("testDecommissioningLowRedundancyBlocks");
+    createFile(file, blockCount * BLOCK_SIZE, (short) 1);
+    final LocatedBlocks blocks =
+        fs.getClient().getLocatedBlocks(file.toString(), 0, blockCount * BLOCK_SIZE);
+    final DatanodeDescriptor dn = bm.getDatanodeManager()
+        .getDatanode(blocks.get(0).getLocations()[0]);
+    final int blocksOnDn = dn.numBlocks();
+    assertTrue(blocksOnDn > 0);
+
+    List<DataNode> dataNodes = cluster.getDataNodes();
+    String[] dnAddresses = new String[DATANODE_COUNT];
+    for (int i = 0; i < DATANODE_COUNT; i++) {
+      dnAddresses[i] = bm.getDatanodeManager()
+          .getDatanode(dataNodes.get(i).getDatanodeId()).getXferAddr();
+    }
+    hostsFileWriter.initIncludeHosts(dnAddresses);
+    bm.getDatanodeManager().refreshNodes(CONF);
+    assertGauge(metric, 0L, getMetrics(NS_METRICS));
+
+    // Decommission the DataNode. Its blocks can not be reconstructed, so it
+    // stays in decommissioning state with all of its blocks low redundancy.
+    hostsFileWriter.initExcludeHost(dn.getXferAddr());
+    bm.getDatanodeManager().refreshNodes(CONF);
+    BlockManagerTestUtil.recheckDecommissionState(bm.getDatanodeManager());
+    assertTrue(dn.isDecommissionInProgress());
+    assertGauge("NumDecommissioningDataNodes", 1, getMetrics(NS_METRICS));
+    assertGauge(metric, (long) blocksOnDn, getMetrics(NS_METRICS));
+
+    // Stop the decommission.
+    hostsFileWriter.initExcludeHosts(new ArrayList<>());
+    bm.getDatanodeManager().refreshNodes(CONF);
+    assertGauge("NumDecommissioningDataNodes", 0, getMetrics(NS_METRICS));
+    assertGauge(metric, 0L, getMetrics(NS_METRICS));
+  }
+
+  /**
    * Test metrics associated with liveness and decommission status of DataNodes.
    */
   @Test
@@ -818,6 +865,7 @@ public class TestNameNodeMetrics {
     Random random = new Random();
     int retryCount = 0;
     while (retryCount < 5) {
+      MiniDFSCluster cluster2 = null;
       try {
         int basePort = 10060 + random.nextInt(100) * 2;
         MiniDFSNNTopology topology = new MiniDFSNNTopology()
@@ -836,7 +884,7 @@ public class TestNameNodeMetrics {
             1);
         // Poll and follow ANN txns very often, for purpose of testing.
         conf2.setInt(DFSConfigKeys.DFS_HA_TAILEDITS_PERIOD_KEY, 1);
-        MiniDFSCluster cluster2 = new MiniDFSCluster.Builder(conf2)
+        cluster2 = new MiniDFSCluster.Builder(conf2)
             .nnTopology(topology).numDataNodes(1).build();
         cluster2.waitActive();
         DistributedFileSystem fs2 = cluster2.getFileSystem(0);
@@ -877,11 +925,14 @@ public class TestNameNodeMetrics {
             cluster2.getNameNode(1).getNamesystem()
                 .getTransactionsSinceLastCheckpoint(),
             "SBN failed to track 2 added txns after the ckpt.");
-        cluster2.shutdown();
         break;
       } catch (Exception e) {
         LOG.warn("Unable to set up HA cluster, exception thrown: " + e);
         retryCount++;
+      } finally {
+        if (cluster2 != null) {
+          cluster2.shutdown();
+        }
       }
     }
   }
