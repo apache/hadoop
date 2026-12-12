@@ -533,7 +533,11 @@ public final class RouterYarnClientUtils {
     Map<NodeAttributeKey, List<NodeToAttributeValue>> nodeAttributeMap = new HashMap<>();
     for (GetAttributesToNodesResponse response : responses) {
       if (response != null && response.getAttributesToNodes() != null) {
-        nodeAttributeMap.putAll(response.getAttributesToNodes());
+        for (Map.Entry<NodeAttributeKey, List<NodeToAttributeValue>> entry :
+            response.getAttributesToNodes().entrySet()) {
+          nodeAttributeMap.computeIfAbsent(entry.getKey(), key -> new ArrayList<>())
+              .addAll(entry.getValue());
+        }
       }
     }
     return GetAttributesToNodesResponse.newInstance(nodeAttributeMap);

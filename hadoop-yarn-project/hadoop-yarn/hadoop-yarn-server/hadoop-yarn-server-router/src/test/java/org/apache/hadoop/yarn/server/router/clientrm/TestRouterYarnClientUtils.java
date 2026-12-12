@@ -649,6 +649,10 @@ public class TestRouterYarnClientUtils {
         NodeToAttributeValue.newInstance("node2", docker.getAttributeValue());
     lists2.add(attributeValue2);
     map2.put(docker.getAttributeKey(), lists2);
+    List<NodeToAttributeValue> lists3 = new ArrayList<>();
+    NodeToAttributeValue attributeValue3 = NodeToAttributeValue.newInstance("node3", "amd");
+    lists3.add(attributeValue3);
+    map2.put(gpu.getAttributeKey(), lists3);
     GetAttributesToNodesResponse response2 = GetAttributesToNodesResponse.newInstance(map2);
 
     // empty response3
@@ -673,7 +677,11 @@ public class TestRouterYarnClientUtils {
     Map<NodeAttributeKey, List<NodeToAttributeValue>> attrs = response.getAttributesToNodes();
 
     NodeAttributeKey gpuKey = gpu.getAttributeKey();
+    assertEquals(2, attrs.get(gpuKey).size());
     assertEquals(attributeValue1.toString(), attrs.get(gpuKey).get(0).toString());
+    assertEquals(attributeValue3.toString(), attrs.get(gpuKey).get(1).toString());
+    assertEquals(1, response1.getAttributesToNodes().get(gpuKey).size());
+    assertEquals(1, response2.getAttributesToNodes().get(gpuKey).size());
 
     NodeAttributeKey dockerKey = docker.getAttributeKey();
     assertEquals(attributeValue2.toString(), attrs.get(dockerKey).get(0).toString());
