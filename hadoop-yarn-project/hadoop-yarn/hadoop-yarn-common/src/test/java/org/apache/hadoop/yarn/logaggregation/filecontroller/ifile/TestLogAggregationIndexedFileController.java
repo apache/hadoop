@@ -48,6 +48,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configured;
 import org.apache.hadoop.fs.AbstractFileSystem;
+import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileContext;
 import org.apache.hadoop.fs.FileStatus;
@@ -702,6 +703,44 @@ public class TestLogAggregationIndexedFileController
     assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
         .contains(firstLog).hasSize(2);
     assertReadableLogs(restarted, containerId, nextContainer);
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testIncompleteRollingFooterStartsNewFile() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    clock.setTime(1000);
+
+    LogAggregationIndexedFileController writer = newControllerWithClock(clock);
+    writer.initialize(ifileConf, "IFile");
+    uploadAppLogsWithController(writer, appId, containerId, user, true);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    Path firstLog = findAggregatedLogFile(appDir);
+    assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+        .containsExactly(firstLog);
+
+    // Simulate an older writer that removed its checkpoint before the footer was durable.
+    byte[] incompleteLog = new byte[Math.toIntExact(fs.getFileStatus(firstLog).getLen()) - 1];
+    try (FSDataInputStream in = fs.open(firstLog)) {
+      in.readFully(incompleteLog);
+    }
+    try (FSDataOutputStream out = fs.create(firstLog, true)) {
+      out.write(incompleteLog);
+    }
+
+    clock.setTime(1001);
+    LogAggregationIndexedFileController restarted = newControllerWithClock(clock);
+    restarted.initialize(ifileConf, "IFile");
+    ContainerId nextContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+    uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
+
+    assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+        .contains(firstLog).hasSize(2);
+    assertEquals(incompleteLog.length, fs.getFileStatus(firstLog).getLen());
+    assertReadableLogs(restarted, nextContainer);
   }
 
   private LogAggregationIndexedFileController newControllerWithClock(Clock clock) {

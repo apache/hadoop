@@ -20,6 +20,7 @@ package org.apache.hadoop.yarn.logaggregation.filecontroller.ifile;
 
 import org.apache.hadoop.classification.VisibleForTesting;
 
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -43,6 +44,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.apache.commons.lang3.SerializationException;
 import org.apache.commons.lang3.SerializationUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.classification.InterfaceAudience.Private;
@@ -350,12 +352,18 @@ public class LogAggregationIndexedFileController
       // no committed index, so it can still use the configured compression.
       long fileLength = session.fc.getFileStatus(currentRemoteLogFile).getLen();
       if (fileLength > UUID_LENGTH) {
-        IndexedLogsMeta committedLogsMeta =
-            loadIndexedLogsMeta(currentRemoteLogFile, fileLength, appId);
-        if (compressAlgo.getName().equals(committedLogsMeta.getCompressName())) {
-          session.indexedLogsMeta = committedLogsMeta;
-          lastCommittedLogFileLength = fileLength;
-        } else {
+        try {
+          IndexedLogsMeta committedLogsMeta =
+              loadIndexedLogsMeta(currentRemoteLogFile, fileLength, appId);
+          if (compressAlgo.getName().equals(committedLogsMeta.getCompressName())) {
+            session.indexedLogsMeta = committedLogsMeta;
+            lastCommittedLogFileLength = fileLength;
+          } else {
+            createdNew = true;
+          }
+        } catch (InvalidLogFooterException e) {
+          LOG.warn("Starting a new aggregated log file because {} has an invalid footer",
+              currentRemoteLogFile, e);
           createdNew = true;
         }
       }
@@ -974,62 +982,67 @@ public class LogAggregationIndexedFileController
         this.remoteRootLogDir, this.remoteRootLogDirSuffix);
   }
 
+  private static final class InvalidLogFooterException extends IOException {
+    private static final long serialVersionUID = 1L;
+
+    InvalidLogFooterException(String message) {
+      super(message);
+    }
+
+    InvalidLogFooterException(String message, Throwable cause) {
+      super(message, cause);
+    }
+  }
+
   @Private
   public IndexedLogsMeta loadIndexedLogsMeta(Path remoteLogPath, long end,
       ApplicationId appId) throws IOException {
     FileContext fileContext =
         FileContext.getFileContext(remoteLogPath.toUri(), conf);
-    FSDataInputStream fsDataIStream = null;
+    FSDataInputStream fsDataIStream = fileContext.open(remoteLogPath);
     try {
-      fsDataIStream = fileContext.open(remoteLogPath);
       if (end == 0) {
         return null;
       }
       long fileLength = end < 0 ? fileContext.getFileStatus(
           remoteLogPath).getLen() : end;
 
-      fsDataIStream.seek(fileLength - Integer.SIZE/ Byte.SIZE - UUID_LENGTH);
-      int offset = fsDataIStream.readInt();
-      // If the offset/log meta size is larger than 64M,
-      // output a warn message for better debug.
-      if (offset > 64 * 1024 * 1024) {
-        LOG.warn("The log meta size read from " + remoteLogPath
-            + " is " + offset);
+      long footerOffset = fileLength - Integer.BYTES - UUID_LENGTH;
+      if (footerOffset <= UUID_LENGTH) {
+        throw new InvalidLogFooterException("Missing log footer in " + remoteLogPath);
+      }
+      fsDataIStream.seek(footerOffset);
+      int metadataLength = fsDataIStream.readInt();
+      if (metadataLength <= 0 || metadataLength > footerOffset - UUID_LENGTH) {
+        throw new InvalidLogFooterException("Invalid log metadata length "
+            + metadataLength + " in " + remoteLogPath);
+      }
+      if (metadataLength > 64 * 1024 * 1024) {
+        LOG.warn("The log meta size read from {} is {}", remoteLogPath, metadataLength);
       }
 
-      // Load UUID and make sure the UUID is correct.
       byte[] uuidRead = new byte[UUID_LENGTH];
       fsDataIStream.readFully(uuidRead);
-      int uuidReadLen = uuidRead.length;
       // Derive the expected UUID from the application being read. Do not use
       // the instance field, which may hold a UUID from a different application
       // when this controller is reused across requests.
-      byte[] expectedUuid = createUUID(appId);
-      if (uuidReadLen != UUID_LENGTH || !Arrays.equals(expectedUuid, uuidRead)) {
-        if (LOG.isDebugEnabled()) {
-          LOG.debug("the length of loaded UUID:{}", uuidReadLen);
-          LOG.debug("the loaded UUID:{}", new String(uuidRead,
-              StandardCharsets.UTF_8));
-          LOG.debug("the expected UUID:{}", new String(expectedUuid,
-              StandardCharsets.UTF_8));
-        }
-        throw new IOException("The UUID from "
+      if (!Arrays.equals(createUUID(appId), uuidRead)) {
+        throw new InvalidLogFooterException("The UUID from "
             + remoteLogPath + " is not correct. The offset of loaded UUID is "
             + (fileLength - UUID_LENGTH));
       }
 
-      // Load Log Meta
-      byte[] array = new byte[offset];
-      fsDataIStream.seek(
-          fileLength - offset - Integer.SIZE/ Byte.SIZE - UUID_LENGTH);
-      fsDataIStream.readFully(array);
-      int actual = array.length;
-      if (actual != offset) {
-        throw new IOException("Error on loading log meta from "
-            + remoteLogPath);
+      byte[] metadata = new byte[metadataLength];
+      fsDataIStream.seek(footerOffset - metadataLength);
+      fsDataIStream.readFully(metadata);
+      Object decoded = SerializationUtils.deserialize(metadata);
+      if (!(decoded instanceof IndexedLogsMeta)) {
+        throw new InvalidLogFooterException("Invalid log metadata in " + remoteLogPath);
       }
-      return (IndexedLogsMeta)SerializationUtils
-          .deserialize(array);
+      return (IndexedLogsMeta) decoded;
+    } catch (EOFException | SerializationException e) {
+      throw new InvalidLogFooterException("Incomplete or invalid log footer in "
+          + remoteLogPath, e);
     } finally {
       IOUtils.cleanupWithLogger(LOG, fsDataIStream);
     }
