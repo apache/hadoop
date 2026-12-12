@@ -53,20 +53,13 @@ public class FederationProtocolPBTranslator<P extends GeneratedMessageV3,
    * @throws IllegalArgumentException If the given proto message is not instance of the class of
    * the proto handler this translator holds.
    */
-  @SuppressWarnings("unchecked")
   public void setProto(Message p) throws IllegalArgumentException {
-    if (protoClass.isInstance(p)) {
-      if (this.builder != null) {
-        // Merge with builder
-        this.builder.mergeFrom((P) p);
-      } else {
-        // Store proto
-        this.proto = (P) p;
-      }
-    } else {
+    if (!protoClass.isInstance(p)) {
       throw new IllegalArgumentException(
           "Cannot decode proto type " + p.getClass().getName());
     }
+    this.proto = protoClass.cast(p);
+    this.builder = null;
   }
 
   /**
@@ -141,7 +134,14 @@ public class FederationProtocolPBTranslator<P extends GeneratedMessageV3,
   @SuppressWarnings("unchecked")
   public void readInstance(String base64String) throws IOException {
     byte[] bytes = Base64.decodeBase64(base64String);
-    Message msg = getBuilder().mergeFrom(bytes).build();
-    this.proto = (P) msg;
+    // Parse first, so a failed read keeps this record's fields. parseFrom
+    // reports missing required fields as an IOException, which the ZooKeeper
+    // driver treats as a corrupt record.
+    P p = (P) getProtoOrBuilder().getDefaultInstanceForType()
+        .getParserForType().parseFrom(bytes);
+    // Keep the builder populated: the first setter on a record shared by the
+    // State Store cache must not expose an empty one to other readers.
+    this.builder = (B) p.toBuilder();
+    this.proto = p;
   }
 }
