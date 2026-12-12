@@ -136,6 +136,10 @@ public class AuxServices extends AbstractService
     this.delService = deletionService;
     this.userUGI = getRemoteUgi();
     this.mapper = new ObjectMapper();
+    // Tolerating unknown properties here is mirrored by the REST PUT path's
+    // Jackson mapper in NMJsonProvider.JACKSON_MAPPER, so the manifest-file
+    // path and the auxiliary-services REST path keep accepting the same
+    // wire format; if this configuration changes, update NMJsonProvider too.
     mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     // Obtain services from configuration in init()
   }
