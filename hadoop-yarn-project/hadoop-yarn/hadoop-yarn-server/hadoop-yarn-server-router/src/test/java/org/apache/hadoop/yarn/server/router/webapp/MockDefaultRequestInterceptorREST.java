@@ -188,6 +188,7 @@ public class MockDefaultRequestInterceptorREST
   // This property allows us to write tests for specific scenario as YARN RM
   // down e.g. network issue, failover.
   private boolean isRunning = true;
+  private boolean throwNotFoundOnAbsentNode = true;
   private Map<ApplicationId, ApplicationReport> applicationMap = new HashMap<>();
   public static final String APP_STATE_RUNNING = "RUNNING";
 
@@ -315,15 +316,33 @@ public class MockDefaultRequestInterceptorREST
     if (!isRunning) {
       throw new RuntimeException("RM is stopped");
     }
-    NodeInfo node = null;
     SubClusterId subCluster = getSubClusterId();
     String subClusterId = subCluster.getId();
     if (nodeId == null || nodeId.contains(subClusterId) || nodeId.contains("test")) {
-      node = new NodeInfo();
+      NodeInfo node = new NodeInfo();
       node.setId(nodeId);
-      node.setLastHealthUpdate(Integer.parseInt(getSubClusterId().getId()));
+      node.setLastHealthUpdate(Integer.parseInt(subClusterId));
+      return node;
     }
-    return node;
+    if (throwNotFoundOnAbsentNode) {
+      // A real RM answers HTTP 404 for a node it does not host, and
+      // RouterWebServiceUtil.retrieveException() converts that answer into a
+      // NotFoundException. Throwing it mirrors production behavior
+      // (YARN-12069 review).
+      throw new NotFoundException(
+          "node " + nodeId + " not found in subcluster " + subClusterId);
+    }
+    return null;
+  }
+
+  /**
+   * Switches the absent-node behavior of {@link #getNode(String)}. By default
+   * the mock throws {@link NotFoundException} like a real RM; when set to
+   * {@code false} it returns {@code null} instead, keeping coverage of the
+   * defensive null-response path (YARN-12069 review).
+   */
+  public void setThrowNotFoundOnAbsentNode(boolean throwNotFoundOnAbsentNode) {
+    this.throwNotFoundOnAbsentNode = throwNotFoundOnAbsentNode;
   }
 
   @Override
