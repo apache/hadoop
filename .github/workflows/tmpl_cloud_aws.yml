@@ -91,6 +91,7 @@ jobs:
     runs-on: ${{ inputs.runner_os }}
     needs: [ precondition ]
     permissions:
+      contents: read
       packages: write
     outputs:
       uid: ${{ steps.build_img.outputs.uid }}

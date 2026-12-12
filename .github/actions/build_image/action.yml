@@ -36,6 +36,12 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Check for existing image
+      id: image-exists
+      uses: $/.github/actions/image/exists
+      with:
+        image-name: gha-build-${{ inputs.os }}
+        tag-pattern: ctx=type=raw,value=ctx-${{ hashFiles( 'dev-support/docker/**' ) }}
     - name: Login to GitHub Container Registry
       uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
       with:
@@ -46,25 +52,34 @@ runs:
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
     - name: Build and push ${{ inputs.os }} base build image for ${{ inputs.branch }}
       id: docker_build_base
+      if: ${{ steps.image-exists.outputs.hit == '' }}
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: ./dev-support/docker/
         file: ./dev-support/docker/Dockerfile_${{ inputs.os }}
         push: true
-        tags: ${{ inputs.build_image_url }}-base
+        tags: ${{ steps.image-exists.outputs.miss }}
         cache-from: type=registry,ref=ghcr.io/apache/hadoop/gha-build-${{ inputs.os }}-image-cache:${{ inputs.branch }}
+    - name: Set up Outputs
+      id: variables
+      shell: bash
+      run: |
+        echo "uid=$(id -u "${USER}")" >> $GITHUB_OUTPUT
+        echo "gid=$(id -g "${USER}")" >> $GITHUB_OUTPUT
     - name: User-specific Dockerfile
       shell: bash
       run: |
-        USER_ID=$(id -u "${USER}")
-        GROUP_ID=$(id -g "${USER}")
         cat > /tmp/Dockerfile.gha <<UserSpecificDocker
-        FROM ${{ inputs.build_image_url }}-base
+        FROM ${base_image}
         RUN rm -f /var/log/faillog /var/log/lastlog
         RUN groupadd --non-unique -g ${GROUP_ID} ${USER}
         RUN useradd -g ${GROUP_ID} -u ${USER_ID} -k /root -m ${USER}
         RUN echo "${USER} ALL=NOPASSWD: ALL" > "/etc/sudoers.d/hadoop-build-${USER_ID}"
         UserSpecificDocker
+      env:
+        base_image: ${{ steps.image-exists.outputs.hit || steps.image-exists.outputs.miss }}
+        USER_ID: ${{ steps.variables.outputs.uid }}
+        GROUP_ID: ${{ steps.variables.outputs.gid }}
     - name: Build and push ${{ inputs.os }} build image for ${{ inputs.branch }}
       id: docker_build_gha
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -73,8 +88,3 @@ runs:
         file: /tmp/Dockerfile.gha
         push: true
         tags: ${{ inputs.build_image_url }}
-    - name: Set up Outputs
-      id: variables
-      shell: bash
-      run: |
-        echo "uid=$(id -u "${USER}")" >> $GITHUB_OUTPUT

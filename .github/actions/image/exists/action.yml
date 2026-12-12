@@ -1,0 +1,116 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+name: Check image existence
+
+description: >
+  Check if Docker image exists in GitHub Container Registry.
+
+inputs:
+  image-name:
+    description: >
+      Name of the image without repository, e.g. hadoop/gha-build-ubuntu_24
+    required: true
+  tag-pattern:
+    description: >
+      Single pattern for docker/metadata-action to generate the image.
+      See https://github.com/docker/metadata-action#tags-input
+    required: true
+  check-apache:
+    description: >
+      Also check Apache repo, if running in fork.
+    default: 'true'
+
+outputs:
+  hit:
+    description: >
+      The image that was found to exist, if any, otherwise empty.
+      e.g. ghcr.io/apache/hadoop/gha-build-ubuntu_24:429bf2ee95ad823179d320aa2570f1ad2ef57ccd
+    value: ${{ steps.output.outputs.hit }}
+
+  miss:
+    description: >
+      The tag to build if the image was not found, otherwise empty.
+    value: ${{ steps.output.outputs.miss }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate pattern
+      id: validate
+      shell: bash
+      run: |
+        if [[ $(echo $PATTERN | wc -w) != "1" ]]; then
+          echo "Single pattern expected, got: $PATTERN" >&2
+          exit 1
+        fi
+      env:
+        PATTERN: ${{ inputs.tag-pattern }}
+
+    - name: Generate Image ID
+      id: tag
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+      with:
+        images: |
+          ghcr.io/${{ github.repository_owner }}/${{ inputs.image-name }}
+        tags: |
+          ${{ inputs.tag-pattern }}
+
+    - name: Check if image exists
+      id: exists
+      if: steps.tag.outputs.tags != ''
+      shell: bash
+      run: |
+        if docker manifest inspect "$DOCKER_METADATA_OUTPUT_TAGS"; then
+          echo "image=$DOCKER_METADATA_OUTPUT_TAGS" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Generate Image ID for Apache
+      id: apache-tag
+      if: >
+        github.repository_owner != 'apache'
+        && steps.exists.outputs.image == ''
+        && inputs.check-apache == 'true'
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+      with:
+        images: |
+          ghcr.io/apache/${{ inputs.image-name }}
+        tags: |
+          ${{ inputs.tag-pattern }}
+
+    - name: Check if image exists in Apache repo
+      id: apache-exists
+      if: steps.apache-tag.outputs.tags != ''
+      shell: bash
+      run: |
+        if docker manifest inspect "$DOCKER_METADATA_OUTPUT_TAGS"; then
+          echo "image=$DOCKER_METADATA_OUTPUT_TAGS" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Set outputs
+      id: output
+      shell: bash
+      run: |
+        set -x
+        if [[ -n "$hit" ]]; then
+          echo "hit=$hit" >> $GITHUB_OUTPUT
+        else
+          echo "miss=$miss" >> $GITHUB_OUTPUT
+        fi
+      env:
+        hit: ${{ steps.exists.outputs.image || steps.apache-exists.outputs.image }}
+        miss: ${{ steps.tag.outputs.tags }}
