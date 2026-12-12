@@ -298,3 +298,24 @@ be performed.
         <name>dfs.client.failover.observer.auto-msync-period.<nameservice></name>
         <value>500ms</value>
     </property>
+
+
+### Prefer an Observer in the client's datacenter
+
+Clients using `ObserverReadProxyProvider` can opt in to prioritizing Observer
+endpoints in their datacenter. Configure these client-side properties for the
+logical nameservice (replace `ns` and the NameNode IDs with your own):
+
+| Property | Example |
+| --- | --- |
+| `dfs.client.failover.observer.locality.enabled.ns` | `true` |
+| `dfs.client.failover.observer.locality.datacenter.ns` | `dc2` |
+| `dfs.namenode.datacenter.ns.nn1` | `dc1` |
+| `dfs.namenode.datacenter.ns.nn2` | `dc2` |
+
+The preference is disabled by default. Candidates with matching labels
+are tried first when selecting an Observer. Unlabeled endpoints remain eligible
+in the existing fallback order. This does not change Observer consistency,
+NameNode roles, or Active routing for writes. The client datacenter label
+is explicit. The setting is incompatible with DNS endpoint expansion through
+`dfs.client.failover.resolve-needed`.
