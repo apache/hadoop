@@ -1347,7 +1347,7 @@ public final class HttpServer2 implements FilterContainer {
       LOG.info("Web server is in development mode. Resources "
           + "will be read from the source tree.");
       try {
-        resourceUrl = webResourceDevLocation.getParentFile().toURI().toURL();
+        resourceUrl = webResourceDevLocation.toURI().toURL();
       } catch (MalformedURLException e) {
         throw new FileNotFoundException("Mailformed URL while finding the "
             + "web resource dir:" + e.getMessage());
@@ -1361,8 +1361,22 @@ public final class HttpServer2 implements FilterContainer {
             " not found in CLASSPATH");
       }
     }
-    String urlString = resourceUrl.toString();
-    return urlString.substring(0, urlString.lastIndexOf('/'));
+    return getParentUrl(resourceUrl);
+  }
+
+  /**
+   * Get the URL of the directory that contains a webapp directory.
+   * @param appDir the webapp directory URL, which has a trailing slash when it
+   *   comes from the source tree or a multi-release jar
+   * @return the parent directory URL, without a trailing slash
+   */
+  @VisibleForTesting
+  static String getParentUrl(URL appDir) {
+    String url = appDir.toString();
+    if (url.endsWith("/")) {
+      url = url.substring(0, url.length() - 1);
+    }
+    return url.substring(0, url.lastIndexOf('/'));
   }
 
   /**

@@ -19,10 +19,20 @@ package org.apache.hadoop.http;
 
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.FileNotFoundException;
+import java.io.OutputStream;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.jar.Attributes;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 
 /**
  * Test webapp loading
@@ -60,6 +70,40 @@ public class TestHttpServerWebapps extends HttpServerFunctionalTest {
       fail("Expected an exception, got " + serverDescription);
     } catch (FileNotFoundException expected) {
       LOG.debug("Expected exception " + expected, expected);
+    }
+  }
+
+  @TempDir
+  private Path tempDir;
+
+  @Test
+  public void testWebAppsPathInJar() throws Exception {
+    assertWebAppsPathInJar(false);
+  }
+
+  @Test
+  public void testWebAppsPathInMultiReleaseJar() throws Exception {
+    assertWebAppsPathInJar(true);
+  }
+
+  private void assertWebAppsPathInJar(boolean multiRelease) throws Exception {
+    Manifest manifest = new Manifest();
+    manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+    if (multiRelease) {
+      manifest.getMainAttributes().put(Attributes.Name.MULTI_RELEASE, "true");
+    }
+    Path jar = tempDir.resolve(multiRelease ? "multi-release.jar" : "single-release.jar");
+    try (OutputStream os = Files.newOutputStream(jar);
+         JarOutputStream out = new JarOutputStream(os, manifest)) {
+      out.putNextEntry(new JarEntry("webapps/"));
+      out.putNextEntry(new JarEntry("webapps/test/"));
+      out.putNextEntry(new JarEntry("webapps/test/index.html"));
+    }
+    try (URLClassLoader loader = new URLClassLoader(new URL[] {jar.toUri().toURL()}, null)) {
+      URL appDir = loader.getResource("webapps/test");
+      assertNotNull(appDir);
+      String parent = HttpServer2.getParentUrl(appDir);
+      assertTrue(parent.startsWith("jar:") && parent.endsWith(".jar!/webapps"), parent);
     }
   }
 
