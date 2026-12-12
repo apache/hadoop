@@ -18,8 +18,11 @@
 package org.apache.hadoop.yarn.server.timelineservice.collector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -34,6 +37,7 @@ import javax.ws.rs.core.Response;
 import org.glassfish.hk2.utilities.binding.AbstractBinder;
 import org.glassfish.jersey.server.ResourceConfig;
 import org.glassfish.jersey.test.TestProperties;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -92,6 +96,11 @@ public class TestTimelineCollectorWebService extends JerseyTestBase {
     }
   }
 
+  @BeforeEach
+  void resetCollectorMock() {
+    reset(COLLECTOR);
+  }
+
   @Test
   void putEntitiesReads34Shape() throws Exception {
     Response response = target().path("ws/v2/timeline").path("entities")
@@ -114,5 +123,104 @@ public class TestTimelineCollectorWebService extends JerseyTestBase {
     assertEquals("YARN_CONTAINER", entity.getType());
     assertEquals(TimelineMetricOperation.SUM,
         entity.getMetrics().iterator().next().getRealtimeAggregationOp());
+  }
+
+  @Test
+  void putEntitiesSkipsNullEntityInBatch() throws Exception {
+    Response response = target().path("ws/v2/timeline").path("entities")
+        .queryParam("appid", APP_ID.toString())
+        .request(MediaType.APPLICATION_JSON)
+        .put(Entity.entity("{\"entities\":[null,{\"type\":\"YARN_CONTAINER\","
+            + "\"id\":\"container_1425016501000_2002_01_000001\"}]}",
+            MediaType.APPLICATION_JSON));
+    assertEquals(200, response.getStatus());
+
+    ArgumentCaptor<TimelineEntities> captor =
+        ArgumentCaptor.forClass(TimelineEntities.class);
+    verify(COLLECTOR, times(1)).putEntities(captor.capture(),
+        any(UserGroupInformation.class));
+    assertEquals(1, captor.getValue().getEntities().size());
+    assertEquals("container_1425016501000_2002_01_000001",
+        captor.getValue().getEntities().get(0).getId());
+    String body = response.readEntity(String.class);
+    assertTrue(body.contains("\"errorcode\":2"));
+  }
+
+  @Test
+  void putEntitiesSkipsEntitiesWithoutIdOrType() throws Exception {
+    Response response = target().path("ws/v2/timeline").path("entities")
+        .queryParam("appid", APP_ID.toString())
+        .request(MediaType.APPLICATION_JSON)
+        .put(Entity.entity("{\"entities\":[{\"type\":\"YARN_CONTAINER\"},"
+            + "{\"id\":\"container_1425016501000_2002_01_000002\"},"
+            + "{\"type\":\"YARN_CONTAINER\","
+            + "\"id\":\"container_1425016501000_2002_01_000001\"}]}",
+            MediaType.APPLICATION_JSON));
+    assertEquals(200, response.getStatus());
+
+    ArgumentCaptor<TimelineEntities> captor =
+        ArgumentCaptor.forClass(TimelineEntities.class);
+    verify(COLLECTOR, times(1)).putEntities(captor.capture(),
+        any(UserGroupInformation.class));
+    assertEquals(1, captor.getValue().getEntities().size());
+    assertEquals("container_1425016501000_2002_01_000001",
+        captor.getValue().getEntities().get(0).getId());
+    String body = response.readEntity(String.class);
+    assertTrue(body.contains("\"errorcode\":2"));
+  }
+
+  @Test
+  void putEntitiesAcceptsBatchWithOnlyInvalidEntities() throws Exception {
+    Response response = target().path("ws/v2/timeline").path("entities")
+        .queryParam("appid", APP_ID.toString())
+        .request(MediaType.APPLICATION_JSON)
+        .put(Entity.entity("{\"entities\":[null]}",
+            MediaType.APPLICATION_JSON));
+    assertEquals(200, response.getStatus());
+
+    ArgumentCaptor<TimelineEntities> captor =
+        ArgumentCaptor.forClass(TimelineEntities.class);
+    verify(COLLECTOR, times(1)).putEntities(captor.capture(),
+        any(UserGroupInformation.class));
+    assertTrue(captor.getValue().getEntities().isEmpty());
+    String body = response.readEntity(String.class);
+    assertTrue(body.contains("\"errorcode\":2"));
+  }
+
+  @Test
+  void putEntitiesAcceptsBodyWithoutEntitiesList() throws Exception {
+    Response response = target().path("ws/v2/timeline").path("entities")
+        .queryParam("appid", APP_ID.toString())
+        .request(MediaType.APPLICATION_JSON)
+        .put(Entity.entity("{}", MediaType.APPLICATION_JSON));
+    assertEquals(200, response.getStatus());
+
+    ArgumentCaptor<TimelineEntities> captor =
+        ArgumentCaptor.forClass(TimelineEntities.class);
+    verify(COLLECTOR, times(1)).putEntities(captor.capture(),
+        any(UserGroupInformation.class));
+    assertTrue(captor.getValue().getEntities().isEmpty());
+  }
+
+  @Test
+  void putEntitiesAsyncSkipsInvalidEntities() throws Exception {
+    Response response = target().path("ws/v2/timeline").path("entities")
+        .queryParam("appid", APP_ID.toString())
+        .queryParam("async", "true")
+        .request(MediaType.APPLICATION_JSON)
+        .put(Entity.entity("{\"entities\":[null,{\"type\":\"YARN_CONTAINER\","
+            + "\"id\":\"container_1425016501000_2002_01_000001\"}]}",
+            MediaType.APPLICATION_JSON));
+    assertEquals(200, response.getStatus());
+
+    ArgumentCaptor<TimelineEntities> captor =
+        ArgumentCaptor.forClass(TimelineEntities.class);
+    verify(COLLECTOR, times(1)).putEntitiesAsync(captor.capture(),
+        any(UserGroupInformation.class));
+    assertEquals(1, captor.getValue().getEntities().size());
+    assertEquals("container_1425016501000_2002_01_000001",
+        captor.getValue().getEntities().get(0).getId());
+    String body = response.readEntity(String.class);
+    assertTrue(body.contains("\"errorcode\":2"));
   }
 }
