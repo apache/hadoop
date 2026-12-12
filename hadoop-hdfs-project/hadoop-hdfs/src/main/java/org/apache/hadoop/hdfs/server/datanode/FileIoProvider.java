@@ -48,6 +48,7 @@ import java.io.Flushable;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.CopyOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -146,10 +147,33 @@ public class FileIoProvider {
    */
   public void sync(
       @Nullable FsVolumeSpi volume, FileOutputStream fos) throws IOException {
+    sync(volume, fos.getChannel());
+  }
+
+  /** Sync an already opened non-creating file channel using native IO accounting. */
+  public void sync(@Nullable FsVolumeSpi volume, FileChannel channel) throws IOException {
     final long begin = profilingEventHook.beforeFileIo(volume, SYNC, 0);
     try {
       faultInjectorEventHook.beforeFileIo(volume, SYNC, 0);
-      IOUtils.fsync(fos.getChannel(), false);
+      IOUtils.fsync(channel, false);
+      profilingEventHook.afterFileIo(volume, SYNC, begin, 0);
+    } catch (Exception e) {
+      onFailure(volume, begin);
+      throw e;
+    }
+  }
+
+  /** Directory sync for async evidence: errors/unsupported platforms must propagate. */
+  public void dirSyncStrict(@Nullable FsVolumeSpi volume, File dir) throws IOException {
+    final long begin = profilingEventHook.beforeFileIo(volume, SYNC, 0);
+    try {
+      faultInjectorEventHook.beforeFileIo(volume, SYNC, 0);
+      if (!dir.isDirectory()) {
+        throw new IOException("Async sync path is not an existing directory");
+      }
+      try (FileChannel channel = FileChannel.open(dir.toPath(), StandardOpenOption.READ)) {
+        channel.force(true);
+      }
       profilingEventHook.afterFileIo(volume, SYNC, begin, 0);
     } catch (Exception e) {
       onFailure(volume, begin);

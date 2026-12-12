@@ -31,6 +31,16 @@ import org.apache.hadoop.hdfs.protocol.RollingUpgradeInfo;
 @InterfaceAudience.Private
 @InterfaceStability.Stable
 public interface NameNodeMXBean {
+  /** @return the latest JSON sample of delivery attempts and local scheduling counters. */
+  default String getDatacenterAsyncDelivery() {
+    return "{\"supported\":false}";
+  }
+
+  /** @return the latest JSON sample of committed reclamation backlog and local worker counters. */
+  default String getDatacenterAsyncReclamation() {
+    return "{\"supported\":false}";
+  }
+
 
   /**
    * Gets the version of Hadoop.

@@ -43,6 +43,7 @@ message DatanodeRegistrationProto {
   required StorageInfoProto storageInfo = 2;  // Node information
   required ExportedBlockKeysProto keys = 3;   // Block keys
   required string softwareVersion = 4;        // Software version of the DN, e.g. "2.0.0"
+  optional bool datacenterMovementGuardEnabled = 5 [default = false];
 }
 
 /**
@@ -430,7 +431,49 @@ message SlowDiskReportProto {
  * Protocol used from datanode to the namenode
  * See the request and response for details of rpc call.
  */
+message CheckDatacenterBlockMovementRequestProto {
+  required DatanodeRegistrationProto target = 1;
+  required ExtendedBlockProto block = 2;
+  required string sourceUuid = 3;
+  required StorageTypeProto storageType = 4;
+}
+
+message CheckDatacenterBlockMovementResponseProto {
+  required bool allowed = 1;
+}
+
+/** A DN-incarnation-bound authority witness, never a file/block write grant. */
+message DatacenterAsyncAuthorityRequestProto {
+  required DatanodeRegistrationProto registration = 1;
+  required string challenge = 2;
+  required uint64 notAfterMs = 3;
+  required uint32 protocolVersion = 4;
+}
+message DatacenterAsyncAuthorityResponseProto {
+  required bytes authorityProof = 1;
+}
+
+message DatacenterAsyncInstallationRequestProto {
+  required DatanodeRegistrationProto registration = 1;
+  required string boot = 2;
+  required bytes authorityWitness = 3;
+  required uint32 protocolVersion = 4;
+  // 0: floor only; 1: bound fresh packet writer92 and checkpoint93.
+  optional uint32 freshWriterProtocol = 5 [default = 0];
+}
+message DatacenterAsyncInstallationResponseProto {
+}
+
 service DatanodeProtocolService {
+  rpc confirmDatacenterAsyncInstallation(DatacenterAsyncInstallationRequestProto)
+      returns(DatacenterAsyncInstallationResponseProto);
+
+  rpc requestDatacenterAsyncAuthority(DatacenterAsyncAuthorityRequestProto)
+      returns(DatacenterAsyncAuthorityResponseProto);
+
+  rpc checkDatacenterBlockMovement(CheckDatacenterBlockMovementRequestProto)
+      returns(CheckDatacenterBlockMovementResponseProto);
+
   /**
    * Register a datanode at a namenode
    */

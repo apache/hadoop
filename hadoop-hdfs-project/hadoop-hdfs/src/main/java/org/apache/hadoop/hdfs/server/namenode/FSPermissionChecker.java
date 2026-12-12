@@ -109,10 +109,18 @@ public class FSPermissionChecker implements AccessControlEnforcer {
       INodeAttributeProvider attributeProvider,
       boolean useAuthorizationWithContextAPI,
       long accessControlEnforcerReportingThresholdMs) {
+    this(fsOwner, supergroup, callerUgi, attributeProvider, useAuthorizationWithContextAPI,
+        accessControlEnforcerReportingThresholdMs, callerUgi.getGroupsSet());
+  }
+
+  private FSPermissionChecker(String fsOwner, String supergroup,
+      UserGroupInformation callerUgi, INodeAttributeProvider attributeProvider,
+      boolean useAuthorizationWithContextAPI, long accessControlEnforcerReportingThresholdMs,
+      Collection<String> boundGroups) {
     this.fsOwner = fsOwner;
     this.supergroup = supergroup;
     this.callerUgi = callerUgi;
-    this.groups = callerUgi.getGroupsSet();
+    this.groups = boundGroups;
     user = callerUgi.getShortUserName();
     isSuper = user.equals(fsOwner) || groups.contains(supergroup);
     this.attributeProvider = attributeProvider;
@@ -129,6 +137,22 @@ public class FSPermissionChecker implements AccessControlEnforcer {
     }
     this.accessControlEnforcerReportingThresholdMs
         = accessControlEnforcerReportingThresholdMs;
+  }
+
+  /** Restrict an already-native checker to an attested immutable static membership. */
+  FSPermissionChecker forAutonomousRead(String expectedPrincipal, String expectedOwner,
+      String expectedSupergroup, java.util.Set<String> expectedGroups)
+      throws AccessControlException {
+    if (attributeProvider != null || expectedGroups == null
+        || !callerUgi.getUserName().equals(expectedPrincipal) || !fsOwner.equals(expectedOwner)
+        || !supergroup.equals(expectedSupergroup)
+        || !new java.util.HashSet<>(groups).equals(expectedGroups)) {
+      throw new AccessControlException("Unattested autonomous permission checker");
+    }
+    java.util.Set<String> frozen = java.util.Collections.unmodifiableSet(
+        new java.util.HashSet<>(expectedGroups));
+    return new FSPermissionChecker(fsOwner, supergroup, callerUgi, null,
+        authorizeWithContext, accessControlEnforcerReportingThresholdMs, frozen);
   }
 
   private String checkAccessControlEnforcerSlowness(

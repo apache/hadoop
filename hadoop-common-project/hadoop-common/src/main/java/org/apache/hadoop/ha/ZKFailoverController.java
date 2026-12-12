@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hadoop.HadoopIllegalArgumentException;
 import org.apache.hadoop.classification.InterfaceAudience;
@@ -110,6 +111,7 @@ public abstract class ZKFailoverController {
 
   private HealthMonitor healthMonitor;
   private ActiveStandbyElector elector;
+  private final AtomicInteger explicitGracefulFailovers = new AtomicInteger();
   protected ZKFCRpcServer rpcServer;
 
   private State lastHealthState = State.INITIALIZING;
@@ -635,8 +637,13 @@ public abstract class ZKFailoverController {
       UserGroupInformation.getLoginUser().doAs(new PrivilegedExceptionAction<Void>() {
         @Override
         public Void run() throws Exception {
-          doGracefulFailover();
-          return null;
+          explicitGracefulFailovers.incrementAndGet();
+          try {
+            doGracefulFailover();
+            return null;
+          } finally {
+            explicitGracefulFailovers.decrementAndGet();
+          }
         }
         
       });
@@ -948,10 +955,27 @@ public abstract class ZKFailoverController {
     return rpcServer;
   }
 
+  /** Optional nonblocking preference; never replaces election or fencing. */
+  protected void checkPromotionPreference() throws ServiceFailedException {
+  }
+
+  protected void electionStandbyObserved() {
+  }
+
+  protected void electionNeutralObserved() {
+  }
+
   /**
    * Callbacks from elector
    */
   class ElectorCallbacks implements ActiveStandbyElectorCallback {
+    @Override
+    public void prepareToBecomeActive() throws ServiceFailedException {
+      if (explicitGracefulFailovers.get() == 0) {
+        checkPromotionPreference();
+      }
+    }
+
     @Override
     public void becomeActive() throws ServiceFailedException {
       ZKFailoverController.this.becomeActive();
@@ -960,10 +984,12 @@ public abstract class ZKFailoverController {
     @Override
     public void becomeStandby() {
       ZKFailoverController.this.becomeStandby();
+      electionStandbyObserved();
     }
 
     @Override
     public void enterNeutralMode() {
+      electionNeutralObserved();
     }
 
     @Override

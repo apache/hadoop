@@ -439,6 +439,9 @@ class FSDirRenameOp {
     Pair<Optional<QuotaCounts>, Optional<QuotaCounts>> quotaPair =
         verifyQuotaForRename(fsd, srcIIP, dstIIP);
 
+    if (dstInode != null) {
+      fsd.getFSNamesystem().getDatacenterAsyncNamespace().requireRemovalSupported(dstInode);
+    }
     RenameOperation tx = new RenameOperation(fsd, srcIIP, dstIIP, quotaPair);
 
     boolean undoRemoveSrc = true;

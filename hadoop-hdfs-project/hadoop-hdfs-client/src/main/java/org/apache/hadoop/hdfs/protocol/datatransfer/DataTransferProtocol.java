@@ -43,6 +43,23 @@ import org.slf4j.LoggerFactory;
 public interface DataTransferProtocol {
   Logger LOG = LoggerFactory.getLogger(DataTransferProtocol.class);
 
+  /** Distinct initial packet-write protocol;unsupported peers must not fall back. */
+  default void writeDatacenterAsyncBlock(DatacenterAsyncWriteRequest request) throws IOException {
+    throw new IOException("Native async packet writer is not enabled");
+  }
+
+  /** Existing-byte checkpoint only; no legacy operation fallback. */
+  default void checkpointDatacenterAsyncPrefix(DatacenterAsyncPrefixRequest request)
+      throws IOException {
+    throw new IOException("Native async prefix checkpoint is not enabled");
+  }
+
+  /** Copy into private quarantine only; unsupported peers must refuse. */
+  default void stageDatacenterAsyncDelivery(DatacenterAsyncDeliveryRequest request)
+      throws IOException {
+    throw new IOException("Native async delivery quarantine is not enabled");
+  }
+
   /** Version for data transfers between clients and datanodes
    * This should change when serialization of DatanodeInfo, not just
    * when protocol changes. It is not very obvious.
@@ -72,6 +89,12 @@ public interface DataTransferProtocol {
       final long length,
       final boolean sendChecksum,
       final CachingStrategy cachingStrategy) throws IOException;
+
+  /** Exact-version autonomous block operation; never downgrades to ordinary READ. */
+  default void readBlockAtCut(ExtendedBlock block, Token<BlockTokenIdentifier> token,
+      String clientName, long offset, long length, CachingStrategy caching) throws IOException {
+    throw new IOException("READ_BLOCK_AT_CUT is not supported by this endpoint");
+  }
 
   /**
    * Write a block to a datanode pipeline.

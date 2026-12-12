@@ -77,6 +77,19 @@ public class LocatedBlock {
   // else false. If block has few corrupt replicas, they are filtered and
   // their locations are not part of this object
   private boolean corrupt;
+  private boolean profileMovementRequired;
+  private long confirmedAsyncReadLength = -1;
+
+  public long getConfirmedAsyncReadLength() {
+    return confirmedAsyncReadLength;
+  }
+
+  public void setConfirmedAsyncReadLength(long length) {
+    if (length <= 0 || length != getBlockSize() || isStriped()) {
+      throw new IllegalArgumentException("Invalid confirmed async read length");
+    }
+    confirmedAsyncReadLength = length;
+  }
   private Token<BlockTokenIdentifier> blockToken = new Token<>();
 
   // use one instance of the Provided comparator as it uses no state.
@@ -90,6 +103,14 @@ public class LocatedBlock {
   // Used when there are no locations
   static final DatanodeInfoWithStorage[] EMPTY_LOCS =
       new DatanodeInfoWithStorage[0];
+
+  public boolean isProfileMovementRequired() {
+    return profileMovementRequired;
+  }
+
+  public void setProfileMovementRequired(boolean required) {
+    profileMovementRequired = required;
+  }
 
   public LocatedBlock(ExtendedBlock b, DatanodeInfo[] locs) {
     // By default, startOffset is unknown(-1) and corrupt is false.

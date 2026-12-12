@@ -108,6 +108,7 @@ final class FSDirAppendOp {
                 + clientMachine);
       }
       final INodeFile file = INodeFile.valueOf(inode, path, true);
+      file.validateDatacenterFilePolicy(fsd.getBlockManager());
 
       if (file.isStriped() && !newBlock) {
         throw new UnsupportedOperationException(

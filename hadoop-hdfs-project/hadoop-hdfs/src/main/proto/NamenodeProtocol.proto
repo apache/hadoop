@@ -49,6 +49,7 @@ message GetBlocksRequestProto {
   optional uint64 minBlockSize = 3 [default = 10485760];
   optional uint64 timeInterval = 4 [default = 0];
   optional StorageTypeProto storageType = 5;
+  optional bool profileMovementAware = 6 [default = false];
 }
 
  
@@ -57,6 +58,16 @@ message GetBlocksRequestProto {
  */
 message GetBlocksResponseProto {
   required BlocksWithLocationsProto blocks = 1; // List of blocks
+  optional bool profileMovementSupported = 2 [default = false];
+}
+
+message GetBlockMovementInfoRequestProto {
+  required ExtendedBlockProto block = 1;
+  required DatanodeIDProto source = 2;
+}
+
+message GetBlockMovementInfoResponseProto {
+  required BlockWithLocationsProto block = 1;
 }
 
 /**
@@ -243,6 +254,9 @@ service NamenodeProtocolService {
    * of blocks adding up to given size.
    */
   rpc getBlocks(GetBlocksRequestProto) returns(GetBlocksResponseProto);
+
+  rpc getBlockMovementInfo(GetBlockMovementInfoRequestProto)
+      returns(GetBlockMovementInfoResponseProto);
 
   /**
    * Get the current block keys

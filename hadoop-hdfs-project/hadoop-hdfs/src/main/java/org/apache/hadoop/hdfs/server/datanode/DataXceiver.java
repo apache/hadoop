@@ -19,6 +19,7 @@ package org.apache.hadoop.hdfs.server.datanode;
 
 import org.apache.hadoop.classification.VisibleForTesting;
 import org.apache.hadoop.hdfs.DFSUtil;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.thirdparty.protobuf.ByteString;
 import javax.crypto.SecretKey;
@@ -60,6 +61,7 @@ import org.apache.hadoop.hdfs.server.datanode.DataNode.ShortCircuitFdsUnsupporte
 import org.apache.hadoop.hdfs.server.datanode.DataNode.ShortCircuitFdsVersionException;
 import org.apache.hadoop.hdfs.server.datanode.ShortCircuitRegistry.NewShmInfo;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration;
+import org.apache.hadoop.hdfs.server.datanode.fsdataset.FinalizedReplicaRead;
 import org.apache.hadoop.hdfs.shortcircuit.ShortCircuitShm.SlotId;
 import org.apache.hadoop.io.IOUtils;
 import org.apache.hadoop.net.NetUtils;
@@ -72,6 +74,7 @@ import org.apache.hadoop.util.Time;
 import org.slf4j.Logger;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -316,7 +319,8 @@ class DataXceiver extends Receiver implements Runnable {
         } else {
           LOG.info("{}; {}", s, t.toString());
         }
-      } else if (op == Op.READ_BLOCK && t instanceof SocketTimeoutException) {
+      } else if ((op == Op.READ_BLOCK || op == Op.READ_BLOCK_AT_CUT)
+          && t instanceof SocketTimeoutException) {
         String s1 =
             "Likely the client has stopped reading, disconnecting it";
         s1 += " (" + s + ")";
@@ -587,16 +591,44 @@ class DataXceiver extends Receiver implements Runnable {
       final long length,
       final boolean sendChecksum,
       final CachingStrategy cachingStrategy) throws IOException {
+    readBlockOperation(block, blockToken, clientName, blockOffset, length, sendChecksum,
+        cachingStrategy, false);
+  }
+
+  @Override
+  public void readBlockAtCut(ExtendedBlock block, Token<BlockTokenIdentifier> token,
+      String clientName, long offset, long length, CachingStrategy caching) throws IOException {
+    if (!datanode.getConf().getBoolean(
+        DatacenterConfigKeys.DATANODE_AUTONOMOUS_READS_ENABLED, false)
+        || !datanode.isBlockTokenEnabled) {
+      sendResponse(ERROR, "Autonomous block reads require explicit enablement and block tokens");
+      throw new IOException("Autonomous block reads are disabled or lack block-token security");
+    }
+    if (offset < 0 || length < 0 || offset > block.getNumBytes()
+        || length > block.getNumBytes() - offset) {
+      sendResponse(ERROR, "Invalid autonomous block range");
+      throw new IOException("Invalid autonomous block range");
+    }
+    readBlockOperation(block, token, clientName, offset, length, true, caching, true);
+  }
+
+  @SuppressWarnings("checkstyle:ParameterNumber") // Preserve ordinary read signature/behavior.
+  private void readBlockOperation(ExtendedBlock block, Token<BlockTokenIdentifier> blockToken,
+      String clientName, long blockOffset, long length, boolean sendChecksum,
+      CachingStrategy cachingStrategy, boolean autonomous) throws IOException {
     previousOpClientName = clientName;
     long read = 0;
     updateCurrentThreadName("Sending block " + block);
     OutputStream baseStream = getOutputStream();
     DataOutputStream out = getBufferedOutputStream();
-    checkAccess(out, true, block, blockToken, Op.READ_BLOCK,
-        BlockTokenIdentifier.AccessMode.READ);
+    checkAccess(out, true, block, blockToken,
+        autonomous ? Op.READ_BLOCK_AT_CUT : Op.READ_BLOCK,
+        autonomous ? BlockTokenIdentifier.AccessMode.READ_AT_CUT
+            : BlockTokenIdentifier.AccessMode.READ);
 
     // send the block
     BlockSender blockSender = null;
+    FinalizedReplicaRead captured = null;
     DatanodeRegistration dnR = 
       datanode.getDNRegistrationForBP(block.getBlockPoolId());
     final String clientTraceFmt = clientName.length() > 0 && CLIENT_TRACE_LOG.isInfoEnabled() ?
@@ -606,9 +638,20 @@ class DataXceiver extends Receiver implements Runnable {
 
     try {
       try {
-        blockSender = new BlockSender(block, blockOffset, length,
-            true, false, sendChecksum, datanode, clientTraceFmt,
-            cachingStrategy);
+        if (autonomous) {
+          // checkAccess already verified the exact bytes/signature. This object
+          // is handler-owned; no client can mutate it between validation and use.
+          BlockTokenIdentifier permit = new BlockTokenIdentifier();
+          permit.readFields(new DataInputStream(new ByteArrayInputStream(
+              blockToken.getIdentifier())));
+          captured = datanode.data.pinFinalizedReplicaRead(block, permit.getExpiryDate());
+          DataNodeFaultInjector.get().afterAutonomousReadCapture(block);
+          blockSender = BlockSender.forAutonomousRead(captured, block, blockOffset, length,
+              datanode, cachingStrategy);
+        } else {
+          blockSender = new BlockSender(block, blockOffset, length,
+              true, false, sendChecksum, datanode, clientTraceFmt, cachingStrategy);
+        }
       } catch(IOException e) {
         String msg = "opReadBlock " + block + " received exception " + e; 
         LOG.info(msg);
@@ -667,10 +710,15 @@ class DataXceiver extends Receiver implements Runnable {
       // never gets a chance to do validation, and hence will never report
       // the block as bad. For some classes of IO exception, the DN should
       // report the block as bad, via the handleBadBlock() method
-      datanode.handleBadBlock(block, ioe, false);
+      // An old private capture is not evidence that the CURRENT live replica
+      // is corrupt after append/recovery. Never report it as current corruption.
+      if (!autonomous) {
+        datanode.handleBadBlock(block, ioe, false);
+      }
       throw ioe;
     } finally {
       IOUtils.closeStream(blockSender);
+      IOUtils.closeStream(captured);
     }
 
     //update metrics
@@ -679,8 +727,147 @@ class DataXceiver extends Receiver implements Runnable {
   }
 
   @Override
+  public void stageDatacenterAsyncDelivery(org.apache.hadoop.hdfs.protocol.datatransfer
+      .DatacenterAsyncDeliveryRequest request) throws IOException {
+    var intent = request.getIntent();
+    var pool = intent.getCapacity().getBlockPoolId();
+    var member = intent.getMembers().get(0);
+    var service = datanode.getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !datanode.isDatacenterAsyncStorageActivated(pool)
+        || !datanode.getDatanodeUuid().equals(member.getDatanodeUuid())) {
+      throw new IOException("Delivery target is not an activated native DN");
+    }
+    datanode.getBlockPoolTokenSecretManager().verifyDatacenterAsyncTransportToken(pool,
+        request.getToken(), intent.getCapacity(), member.getStorageId());
+    Thread receiver = Thread.currentThread();
+    java.io.Closeable abort = () -> {
+      // Closing an NIO channel alone need not wake its selector promptly on every platform.
+      // Interrupt this dedicated xceiver as well; epoch drain still waits for its finally.
+      receiver.interrupt();
+      peer.close();
+    };
+    byte[] existing = controller.inspectExistingDelivery(request, abort);
+    if (existing != null) {
+      var output = getBufferedOutputStream();
+      output.writeByte(3);
+      output.writeInt(existing.length);
+      output.write(existing);
+      output.flush();
+      return;
+    }
+    try (var stage = controller.openDeliveryStage(intent, request.getGrant(), abort)) {
+      var output = getBufferedOutputStream();
+      output.writeByte(1); // Authenticated and admitted, not a block-write permission.
+      output.flush();
+      long received = 0;
+      while (true) {
+        int length = in.readInt();
+        if (length == 0) {
+          stage.finish();
+          var purpose = org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+              .fromBytes(request.getGrant()).getClaims().getPurpose();
+          if (purpose == org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof.Purpose
+              .DELIVERY_FINALIZED_GRANT) {
+            byte[] receipt = controller.publishDelivery(stage);
+            output.writeByte(3);
+            output.writeInt(receipt.length);
+            output.write(receipt);
+          } else if (purpose == org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+              .Purpose.DELIVERY_PREFIX_GRANT) {
+            byte[] receipt = controller.publishPrefixDelivery(stage);
+            output.writeByte(3);
+            output.writeInt(receipt.length);
+            output.write(receipt);
+          } else {
+            output.writeByte(2);
+            output.write(org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof
+                .fromBytes(request.getGrant()).getClaims().getContentDigest());
+          }
+          output.flush(); // Only signed publication receipt may be proposed for QJM credit.
+          break;
+        }
+        if (length < 0 || length > org.apache.hadoop.hdfs.protocol.datatransfer
+            .DatacenterAsyncDeliveryRequest.MAX_CHUNK_BYTES
+            || length > intent.getCapacity().getNumBytes() - received) {
+          throw new IOException("Oversized delivery chunk or changed cut");
+        }
+        long offset = in.readLong();
+        int sumsLength = in.readInt();
+        int expected = ((length - 1) / intent.getChecksum().getBytesPerChecksum() + 1) * 4;
+        if (offset != received || sumsLength != expected) {
+          throw new IOException("Delivery offset/checksum frame mismatch");
+        }
+        byte[] bytes = new byte[length];
+        byte[] sums = new byte[sumsLength];
+        in.readFully(bytes);
+        in.readFully(sums);
+        stage.append(offset, bytes, sums);
+        received += length;
+      }
+    }
+  }
+
+  @Override
+  public void checkpointDatacenterAsyncPrefix(org.apache.hadoop.hdfs.protocol.datatransfer
+      .DatacenterAsyncPrefixRequest request) throws IOException {
+    var prefix = request.getPrefix();
+    var pool = prefix.getBlockPoolId();
+    var service = datanode.getBPOfferService(pool);
+    var controller = service == null ? null : service.getAsyncAuthorityController();
+    if (controller == null || !datanode.isDatacenterAsyncStorageActivated(pool)
+        || !datanode.getDatanodeUuid().equals(request.getReceiver())) {
+      throw new IOException("Checkpoint receiver is not an activated native DN");
+    }
+    datanode.getBlockPoolTokenSecretManager().verifyDatacenterAsyncTransportToken(pool,
+        request.getToken(), prefix, request.getStorage());
+    long deadline = org.apache.hadoop.util.Time.now() + 30000;
+    byte[] receipt = request.isFinalizedSuccessor()
+        ? controller.finalizedReceipt(request.getGrant(), prefix, true, deadline,
+            request.usesFinalizedInspectionGrant())
+        : controller.prefixReceipt(request.getGrant(), prefix, request.getSync(),
+            deadline, request.getBoundary());
+    org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncPrefixRequest.writeReceipt(
+        getBufferedOutputStream(), receipt);
+  }
+
+  @Override
+  public void writeDatacenterAsyncBlock(
+      org.apache.hadoop.hdfs.protocol.datatransfer.DatacenterAsyncWriteRequest request)
+      throws IOException {
+    BPOfferService service = datanode.getBPOfferService(
+        request.getIntent().getCapacity().getBlockPoolId());
+    if (service == null) {
+      throw new IOException("Unknown native async packet block pool");
+    }
+    try (DatacenterAsyncPacketWriteContext context = service.openDatacenterAsyncPacketWriter(
+        request, peer)) {
+      var stage = BlockConstructionStage.PIPELINE_SETUP_CREATE;
+      if (request.isResume()) {
+        context.enableResumedPacketIo();
+        stage = BlockConstructionStage.PIPELINE_SETUP_STREAMING_RECOVERY;
+      }
+      var write = request.getWrite();
+      var cache = write.getCachingStrategy();
+      CachingStrategy caching = new CachingStrategy(cache.hasDropBehind() ? cache.getDropBehind()
+          : null, cache.hasReadahead() ? cache.getReadahead() : null);
+      var targets = PBHelperClient.convert(write.getTargetsList());
+      writeBlockInternal(PBHelperClient.convert(write.getHeader().getBaseHeader().getBlock()),
+          PBHelperClient.convertStorageType(write.getStorageType()),
+          PBHelperClient.convert(write.getHeader().getBaseHeader().getToken()),
+          write.getHeader().getClientName(), targets,
+          PBHelperClient.convertStorageTypes(write.getTargetStorageTypesList(), targets.length),
+          null, stage, write.getPipelineSize(), write.getMinBytesRcvd(), write.getMaxBytesRcvd(), 0,
+          org.apache.hadoop.hdfs.protocol.datatransfer.DataTransferProtoUtil.fromProto(
+              write.getRequestedChecksum()), caching, false, false, new boolean[targets.length],
+          write.getStorageId(), write.getTargetStorageIdsList().toArray(new String[0]), context);
+      context.complete();
+    }
+  }
+
+  @Override
   public void writeBlock(final ExtendedBlock block,
-      final StorageType storageType, 
+      final StorageType storageType,
       final Token<BlockTokenIdentifier> blockToken,
       final String clientname,
       final DatanodeInfo[] targets,
@@ -698,6 +885,34 @@ class DataXceiver extends Receiver implements Runnable {
       final boolean[] targetPinnings,
       final String storageId,
       final String[] targetStorageIds) throws IOException {
+    writeBlockInternal(block, storageType, blockToken, clientname, targets, targetStorageTypes,
+        srcDataNode, stage, pipelineSize, minBytesRcvd, maxBytesRcvd, latestGenerationStamp,
+        requestedChecksum, cachingStrategy, allowLazyPersist, pinning, targetPinnings,
+        storageId, targetStorageIds, null);
+  }
+
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings({"checkstyle:MethodLength", "checkstyle:ParameterNumber"})
+  private void writeBlockInternal(final ExtendedBlock block,
+      final StorageType storageType,
+      final Token<BlockTokenIdentifier> blockToken,
+      final String clientname,
+      final DatanodeInfo[] targets,
+      final StorageType[] targetStorageTypes,
+      final DatanodeInfo srcDataNode,
+      final BlockConstructionStage stage,
+      final int pipelineSize,
+      final long minBytesRcvd,
+      final long maxBytesRcvd,
+      final long latestGenerationStamp,
+      DataChecksum requestedChecksum,
+      CachingStrategy cachingStrategy,
+      boolean allowLazyPersist,
+      final boolean pinning,
+      final boolean[] targetPinnings,
+      final String storageId,
+      final String[] targetStorageIds, DatacenterAsyncPacketWriteContext asyncWrite)
+      throws IOException {
     previousOpClientName = clientname;
     updateCurrentThreadName("Receiving block " + block);
     final boolean isDatanode = clientname.length() == 0;
@@ -729,9 +944,13 @@ class DataXceiver extends Receiver implements Runnable {
     } else {
       storageIds = new String[0];
     }
-    checkAccess(replyOut, isClient, block, blockToken, Op.WRITE_BLOCK,
-        BlockTokenIdentifier.AccessMode.WRITE,
-        storageTypes, storageIds);
+    if (asyncWrite == null) {
+      checkAccess(replyOut, isClient, block, blockToken, Op.WRITE_BLOCK,
+          BlockTokenIdentifier.AccessMode.WRITE, storageTypes, storageIds);
+    } else {
+      // The factory already verified the transport MAC and the bound writer MAC.
+      asyncWrite.check();
+    }
 
     // check single target for transfer-RBW/Finalized
     if (isTransfer && targets.length > 0) {
@@ -756,8 +975,9 @@ class DataXceiver extends Receiver implements Runnable {
     // forward the original version of the block to downstream mirrors, so
     // make a copy here.
     final ExtendedBlock originalBlock = new ExtendedBlock(block);
-    if (block.getNumBytes() == 0) {
-      block.setNumBytes(dataXceiverServer.estimateBlockSize);
+    if (block.getNumBytes() == 0 && (asyncWrite == null || !asyncWrite.getRequest().isResume())) {
+      block.setNumBytes(asyncWrite == null ? dataXceiverServer.estimateBlockSize
+          : asyncWrite.getCapacity().getNumBytes());
     }
     LOG.info("Receiving {} src: {} dest: {}",
         block, remoteAddress, localAddress);
@@ -775,12 +995,17 @@ class DataXceiver extends Receiver implements Runnable {
       if (isDatanode || 
           stage != BlockConstructionStage.PIPELINE_CLOSE_RECOVERY) {
         // open a block receiver
-        setCurrentBlockReceiver(getBlockReceiver(block, storageType, in,
-            peer.getRemoteAddressString(),
-            peer.getLocalAddressString(),
-            stage, latestGenerationStamp, minBytesRcvd, maxBytesRcvd,
-            clientname, srcDataNode, datanode, requestedChecksum,
-            cachingStrategy, allowLazyPersist, pinning, storageId));
+        setCurrentBlockReceiver(asyncWrite == null
+            ? getBlockReceiver(block, storageType, in, peer.getRemoteAddressString(),
+                peer.getLocalAddressString(), stage, latestGenerationStamp, minBytesRcvd,
+                maxBytesRcvd,
+                clientname, srcDataNode, datanode, requestedChecksum, cachingStrategy,
+                allowLazyPersist, pinning, storageId)
+            : new BlockReceiver(block, storageType, in, peer.getRemoteAddressString(),
+                peer.getLocalAddressString(), stage, latestGenerationStamp, minBytesRcvd,
+                maxBytesRcvd,
+                clientname, srcDataNode, datanode, requestedChecksum, cachingStrategy,
+                allowLazyPersist, pinning, storageId, asyncWrite));
         replica = blockReceiver.getReplica();
       } else {
         replica = datanode.data.recoverClose(
@@ -814,6 +1039,9 @@ class DataXceiver extends Receiver implements Runnable {
           while (true) {
             try {
               mirrorSock = datanode.newSocket();
+              if (asyncWrite != null) {
+                asyncWrite.addAbortable(mirrorSock);
+              }
               NetUtils.connect(mirrorSock, mirrorTarget, timeoutValue);
               mirrorSock.setTcpNoDelay(
                   dnConf.getDataTransferServerTcpNoDelay());
@@ -861,7 +1089,25 @@ class DataXceiver extends Receiver implements Runnable {
             // Older clients may not have provided any targetStorageIds
             targetStorageId = targetStorageIds[0];
           }
-          if (targetPinnings != null && targetPinnings.length > 0) {
+          if (asyncWrite != null) {
+            var base = asyncWrite.getRequest().getWrite().getHeader().getBaseHeader().toBuilder()
+                .setBlock(PBHelperClient.convert(originalBlock)).setToken(PBHelperClient
+                .convert(blockToken));
+            var forward = asyncWrite.getRequest().getWrite().toBuilder()
+                .setHeader(asyncWrite.getRequest().getWrite().getHeader().toBuilder()
+                .setBaseHeader(base))
+                .setStorageType(PBHelperClient.convertStorageType(targetStorageTypes[0]))
+                .setStorageId(targetStorageId).clearTargets().clearTargetStorageTypes()
+                .clearTargetStorageIds().clearTargetPinnings()
+                .addAllTargets(PBHelperClient.convert(targets, 1))
+                .addAllTargetStorageTypes(PBHelperClient.convertStorageTypes(targetStorageTypes, 1))
+                .addAllTargetStorageIds(java.util.Arrays.asList(targetStorageIds)
+                    .subList(1, targetStorageIds.length)).build();
+            var request = asyncWrite.getRequest();
+            var downstream = request.forwardTo(forward,
+                targets[0].getDatanodeUuid());
+            new Sender(mirrorOut).writeDatacenterAsyncBlock(downstream);
+          } else if (targetPinnings != null && targetPinnings.length > 0) {
             new Sender(mirrorOut).writeBlock(originalBlock, targetStorageTypes[0],
                 blockToken, clientname, targets, targetStorageTypes,
                 srcDataNode, stage, pipelineSize, minBytesRcvd, maxBytesRcvd,
@@ -1117,6 +1363,7 @@ class DataXceiver extends Receiver implements Runnable {
     DataOutputStream reply = getBufferedOutputStream();
     checkAccess(reply, true, block, blockToken, Op.COPY_BLOCK,
         BlockTokenIdentifier.AccessMode.COPY);
+    datanode.data.checkLegacyReplicaMutationAllowed(block, "legacy COPY_BLOCK");
 
     if (datanode.data.getPinning(block)) {
       String msg = "Not able to copy block " + block.getBlockId() + " " +
@@ -1141,7 +1388,11 @@ class DataXceiver extends Receiver implements Runnable {
     try {
       // check if the block exists or not
       blockSender = new BlockSender(block, 0, -1, false, false, true, datanode, 
-          null, CachingStrategy.newDropBehind());
+          null, CachingStrategy.newDropBehind(), dnConf.isDatacenterMovementGuardEnabled());
+
+      if (dnConf.isDatacenterMovementGuardEnabled()) {
+        DataNodeFaultInjector.get().afterCopyBlockSenderCreated(block);
+      }
 
       OutputStream baseStream = getOutputStream();
 
@@ -1187,9 +1438,11 @@ class DataXceiver extends Receiver implements Runnable {
     datanode.metrics.addCopyBlockOp(elapsed());
   }
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   @Override
   public void replaceBlock(final ExtendedBlock block,
-      final StorageType storageType, 
+      final StorageType storageType,
       final Token<BlockTokenIdentifier> blockToken,
       final String delHint,
       final DatanodeInfo proxySource,
@@ -1210,6 +1463,10 @@ class DataXceiver extends Receiver implements Runnable {
       return;
     }
 
+    if (dnConf.isDatacenterMovementGuardEnabled()) {
+      setCurrentBlockReceiver(null);
+    }
+    DatacenterMovementTargetGuard.Lease movementLease = null;
     Socket proxySock = null;
     DataOutputStream proxyOut = null;
     Status opStatus = SUCCESS;
@@ -1217,6 +1474,22 @@ class DataXceiver extends Receiver implements Runnable {
     DataInputStream proxyReply = null;
     boolean IoeDuringCopyBlockOperation = false;
     try {
+      if (dnConf.isDatacenterMovementGuardEnabled()) {
+        long admissionTimeout = dnConf.getDatacenterMovementGuardTimeoutMs();
+        DatacenterMovementGuard.requireAdmission(admissionTimeout, () -> {
+          BPOfferService pool = datanode.getBPOfferService(block.getBlockPoolId());
+          org.apache.hadoop.hdfs.protocolPB.DatanodeProtocolClientSideTranslatorPB active =
+              pool == null ? null : pool.getActiveNN();
+          return active != null && active.checkDatacenterBlockMovement(
+              datanode.getDNRegistrationForBP(block.getBlockPoolId()), block, delHint, storageType);
+        });
+        DataNodeFaultInjector.get().afterDatacenterMovementAdmission(block);
+        movementLease = datanode.getDatacenterMovementTargetGuard().acquire(block);
+        if (movementLease == null) {
+          throw new IOException("Concurrent guarded REPLACE_BLOCK already in progress for "
+              + block);
+        }
+      }
       // Move the block to different storage in the same datanode
       if (proxySource.equals(datanode.getDatanodeId())) {
         ReplicaInfo oldReplica = datanode.data.moveBlockAcrossStorage(block,
@@ -1331,8 +1604,25 @@ class DataXceiver extends Receiver implements Runnable {
         }
       }
       
-      // now release the thread resource
-      dataXceiverServer.balanceThrottler.release();
+      // Finish guarded cleanup before releasing the per-block gate or replying:
+      // a retry must not race another receiver's temporary-file/map lifecycle.
+      try {
+        if (movementLease != null) {
+          try {
+            IOUtils.closeStream(proxyOut);
+            proxyOut = null;
+            IOUtils.closeStream(blockReceiver);
+            setCurrentBlockReceiver(null);
+            IOUtils.closeStream(proxyReply);
+            proxyReply = null;
+          } finally {
+            movementLease.close();
+          }
+        }
+      } finally {
+        // Keep the local gate bounded by actual balancing permits, including cleanup.
+        dataXceiverServer.balanceThrottler.release();
+      }
       
       // send response back
       try {
@@ -1527,7 +1817,7 @@ class DataXceiver extends Receiver implements Runnable {
   }
 
   private void incrReadWriteOpMetrics(Op op) {
-    if (Op.READ_BLOCK.equals(op)) {
+    if (Op.READ_BLOCK.equals(op) || Op.READ_BLOCK_AT_CUT.equals(op)) {
       datanode.getMetrics().incrDataNodeReadActiveXceiversCount();
     } else if (Op.WRITE_BLOCK.equals(op)) {
       datanode.getMetrics().incrDataNodeWriteActiveXceiversCount();
@@ -1535,7 +1825,7 @@ class DataXceiver extends Receiver implements Runnable {
   }
 
   private void decrReadWriteOpMetrics(Op op) {
-    if (Op.READ_BLOCK.equals(op)) {
+    if (Op.READ_BLOCK.equals(op) || Op.READ_BLOCK_AT_CUT.equals(op)) {
       datanode.getMetrics().decrDataNodeReadActiveXceiversCount();
     } else if (Op.WRITE_BLOCK.equals(op)) {
       datanode.getMetrics().decrDataNodeWriteActiveXceiversCount();

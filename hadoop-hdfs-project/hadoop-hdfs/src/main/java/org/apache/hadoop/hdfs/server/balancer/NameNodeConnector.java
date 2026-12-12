@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.hadoop.fs.StorageType;
+import org.apache.hadoop.hdfs.client.DatacenterConfigKeys;
 import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.thirdparty.com.google.common.util.concurrent.RateLimiter;
 import org.apache.hadoop.ha.HAServiceProtocol;
@@ -254,6 +255,51 @@ public class NameNodeConnector implements Closeable {
     return nameNodeUri;
   }
 
+  public static final String PROFILE_MOVEMENT_ENABLED_KEY =
+      DatacenterConfigKeys.BALANCER_PROFILE_MOVEMENT_ENABLED;
+
+  public static final String MOVER_PROFILE_MOVEMENT_ENABLED_KEY =
+      DatacenterConfigKeys.MOVER_PROFILE_MOVEMENT_ENABLED;
+  public static final String SPS_PROFILE_MOVEMENT_ENABLED_KEY =
+      DatacenterConfigKeys.STORAGE_POLICY_SATISFIER_PROFILE_MOVEMENT_ENABLED;
+
+  public org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint getMovementConstraint(
+      org.apache.hadoop.hdfs.protocol.LocatedBlock snapshot,
+      DatanodeInfo source) throws IOException {
+    BlocksWithLocations.BlockWithLocations current = namenode.getBlockMovementInfo(
+        snapshot.getBlock(), source);
+    if (current == null || snapshot.getStorageIDs() == null
+        || snapshot.getStorageIDs().length != snapshot.getLocations().length
+        || snapshot.getStorageTypes() == null
+        || snapshot.getStorageTypes().length != snapshot.getLocations().length
+        || current.getStorageIDs().length != current.getDatanodeUuids().length
+        || current.getStorageTypes().length != current.getDatanodeUuids().length) {
+      throw new IOException("Incomplete block locations for recorded movement");
+    }
+    org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint constraint =
+        current.getMovementConstraint();
+    if (constraint == null || !constraint.getSourceUuid().equals(source.getDatanodeUuid())
+        || !current.getBlock().equals(snapshot.getBlock().getLocalBlock())
+        || current.getBlock().getGenerationStamp() != snapshot.getBlock().getGenerationStamp()
+        || current.getBlock().getNumBytes() != snapshot.getBlock().getNumBytes()) {
+      throw new IOException("Missing or mismatched recorded block movement constraints");
+    }
+    java.util.Set<String> expected = new java.util.HashSet<>();
+    java.util.Set<String> actual = new java.util.HashSet<>();
+    for (int i = 0; i < snapshot.getLocations().length; i++) {
+      expected.add(snapshot.getLocations()[i].getDatanodeUuid() + ":" + snapshot.getStorageIDs()[i]
+          + ":" + snapshot.getStorageTypes()[i]);
+    }
+    for (int i = 0; i < current.getDatanodeUuids().length; i++) {
+      actual.add(current.getDatanodeUuids()[i] + ":" + current.getStorageIDs()[i] + ":"
+          + current.getStorageTypes()[i]);
+    }
+    if (!expected.equals(actual)) {
+      throw new IOException("Block locations changed; refresh before movement");
+    }
+    return constraint;
+  }
+
   /** @return blocks with locations. */
   public BlocksWithLocations getBlocks(DatanodeInfo datanode, long size, long
       minBlockSize, long timeInterval, StorageType storageType) throws IOException {
@@ -275,7 +321,9 @@ public class NameNodeConnector implements Closeable {
       } else {
         nnProxy = namenode;
       }
-      return nnProxy.getBlocks(datanode, size, minBlockSize, timeInterval, storageType);
+      return config.getBoolean(PROFILE_MOVEMENT_ENABLED_KEY, false)
+          ? nnProxy.getBlocks(datanode, size, minBlockSize, timeInterval, storageType, true)
+          : nnProxy.getBlocks(datanode, size, minBlockSize, timeInterval, storageType);
     } finally {
       if (isRequestStandby) {
         LOG.info("Request #getBlocks to Standby NameNode success. " +

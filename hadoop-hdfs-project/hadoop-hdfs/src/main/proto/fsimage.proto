@@ -90,6 +90,8 @@ message INodeSection {
   message FileUnderConstructionFeature {
     optional string clientName = 1;
     optional string clientMachine = 2;
+    // Source block for copy-on-truncate, or the recovery goal for in-place truncate.
+    optional BlockProto truncateBlock = 3;
   }
 
   message AclFeatureProto {
@@ -350,4 +352,108 @@ message CacheManagerSection {
 
 message ErasureCodingSection {
   repeated ErasureCodingPolicyProto policies = 1;
+}
+
+// Versioned internal SYSTEM-xattr descriptor. Not a client-selected write mode.
+message DatacenterFilePolicyProto {
+  enum Mode {
+    SYNCHRONOUS = 0;
+    LOCAL_ASYNC = 1; // Codec only; admission remains unsupported.
+  }
+  enum DeliveryStrategy {
+    CONFIRMED_PREFIX = 1;
+    ROLLOVER = 2;
+    SEAL_ON_FLUSH = 3;
+  }
+  required uint32 formatVersion = 1;
+  required Mode mode = 2;
+  required string primaryDatacenter = 3;
+  required uint32 localMinimum = 4;
+  repeated string remoteDatacenters = 5;
+  // Rack-to-DC membership is current topology, not per-file policy.
+  reserved 6;
+  // Format 2 only. All five fields must be explicitly present for LOCAL_ASYNC.
+  optional uint32 localRackMinimum = 7;
+  optional DeliveryStrategy deliveryStrategy = 8;
+  optional uint64 rolloverBytes = 9;
+  optional uint64 rolloverMillis = 10;
+  optional bool hflushLocalSync = 11;
+}
+
+// Preparatory block record only; not yet attached to an inode/image section.
+// A journal commit is required before any client barrier may report success.
+message DatacenterAsyncBlockRecordProto {
+  message Replica {
+    required string datanodeUuid = 1;
+    required string storageId = 2;
+    required string rack = 3;
+    required string datacenter = 4;
+    required uint64 grantEpoch = 5;
+    required bool synced = 6;
+  }
+  required uint32 formatVersion = 1;
+  required bytes contract = 2;
+  required uint64 fileId = 3;
+  required string blockPoolId = 4;
+  required int64 blockId = 5;
+  required uint64 generationStamp = 6;
+  required uint64 length = 7;
+  required uint32 replication = 8;
+  required uint64 sealEpoch = 9;
+  required string operationId = 10;
+  required bytes checksumDigest = 11;
+  required bool syncRequired = 12;
+  repeated Replica local = 13;
+  repeated Replica delivered = 14;
+  required uint64 authorityEpoch = 15;
+  required bool cancelled = 16;
+  optional uint64 durableLength = 17;
+  optional bytes durableDigest = 18;
+  optional bytes reservation = 19;
+}
+
+message DatacenterAsyncReservationProto {
+  required uint32 formatVersion = 1;
+  required bytes contract = 2;
+  required uint64 fileId = 3;
+  required string blockPoolId = 4;
+  required int64 blockId = 5;
+  required uint64 generationStamp = 6;
+  required uint64 maximumLength = 7;
+  required uint32 replication = 8;
+  required uint64 authorityEpoch = 9;
+  required string operationId = 10;
+  optional bytes pipelineIntent = 11;
+}
+
+// Persisted source cut and target placement, never reusable runtime authority.
+message DatacenterAsyncDeliveryAttemptProto {
+  required uint32 formatVersion = 1;
+  optional bytes prefix = 2;
+  optional bytes seal = 3;
+  required bytes targetIntent = 4;
+}
+
+// A growing block retains its complete allocation debt until a separate seal.
+// Observations are persisted facts, not reusable live authorization after replay.
+message DatacenterAsyncPrefixRecordProto {
+  message Observation {
+    required string datanodeUuid = 1;
+    required string storageId = 2;
+    required string nonce = 3;
+    required uint64 expiresAt = 4;
+    required bool synced = 5;
+  }
+  required uint32 formatVersion = 1;
+  required bytes reservation = 2;
+  required uint64 authorityEpoch = 3;
+  required string boundaryId = 4;
+  required uint64 visibleLength = 5;
+  required uint64 durableLength = 6;
+  required bytes visibleDigest = 7;
+  required bytes durableDigest = 8;
+  required bool syncRequired = 9;
+  repeated Observation observations = 10;
+  // Format 2: committed native adoption facts; never synthetic sync observations.
+  optional bytes adoptionOutcome = 11;
 }

@@ -1824,6 +1824,16 @@ public class UserGroupInformation {
   }
 
   /**
+   * @return explicit static mappings from the actual UGI group service, never a
+   * dynamically resolved or newly refreshed membership attestation
+   */
+  @InterfaceAudience.Private
+  public static Map<String, Set<String>> getStaticGroupMappingsSnapshot() {
+    ensureInitialized();
+    return groups.getStaticMappingsSnapshot();
+  }
+
+  /**
    * Return the username.
    */
   @Override

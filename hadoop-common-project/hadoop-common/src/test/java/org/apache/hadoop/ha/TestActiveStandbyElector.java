@@ -180,6 +180,21 @@ public class TestActiveStandbyElector {
    * the elector rejoins the election after sleeping for a short period.
    */
   @Test
+  public void testAdmissionDeferralDoesNotFenceOrWriteBreadcrumb() throws Exception {
+    elector.joinElection(data);
+    Mockito.doThrow(new ServiceFailedException("advisory yield"))
+        .when(mockApp).prepareToBecomeActive();
+    elector.processResult(Code.OK.intValue(), ZK_LOCK_NAME, mockZK, ZK_LOCK_NAME);
+    Mockito.verify(mockApp, Mockito.never()).fenceOldActive(Mockito.any());
+    Mockito.verify(mockApp, Mockito.never()).becomeActive();
+    Mockito.verify(mockZK, Mockito.never()).getData(Mockito.anyString(),
+        Mockito.anyBoolean(), Mockito.any(Stat.class));
+    Mockito.verify(mockZK, Mockito.times(2)).create(ZK_LOCK_NAME, data,
+        Ids.OPEN_ACL_UNSAFE, CreateMode.EPHEMERAL, elector, mockZK);
+    assertTrue(elector.sleptFor > 0);
+  }
+
+  @Test
   public void testFailToBecomeActive() throws Exception {
     mockNoPriorActive();
     elector.joinElection(data);

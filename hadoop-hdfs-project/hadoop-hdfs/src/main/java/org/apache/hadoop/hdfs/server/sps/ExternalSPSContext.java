@@ -184,6 +184,19 @@ public class ExternalSPSContext implements Context {
   }
 
   @Override
+  public org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint getMovementConstraint(
+      org.apache.hadoop.hdfs.protocol.LocatedBlock block,
+      org.apache.hadoop.hdfs.protocol.DatanodeInfo source) throws IOException {
+    if (!block.isProfileMovementRequired()) {
+      return null;
+    }
+    if (!service.getConf().getBoolean(NameNodeConnector.SPS_PROFILE_MOVEMENT_ENABLED_KEY, false)) {
+      throw new IOException("Recorded block requires profile-aware SPS opt-in");
+    }
+    return nnc.getMovementConstraint(block, source);
+  }
+
+  @Override
   public void submitMoveTask(BlockMovingInfo blkMovingInfo) throws IOException {
     externalHandler.submitMoveTask(blkMovingInfo);
   }

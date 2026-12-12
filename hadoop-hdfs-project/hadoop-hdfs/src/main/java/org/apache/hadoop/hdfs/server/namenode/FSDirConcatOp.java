@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.server.namenode;
 
+import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterFilePolicy;
 import org.apache.hadoop.util.Preconditions;
 
 import org.apache.hadoop.HadoopIllegalArgumentException;
@@ -233,6 +234,12 @@ class FSDirConcatOp {
         targetIIP.getPath());
 
     final INodeFile trgInode = targetIIP.getLastINode().asFile();
+    DatacenterFilePolicy targetProfile = trgInode.getDatacenterFilePolicy();
+    for (INodeFile source : srcList) {
+      if (!java.util.Objects.equals(targetProfile, source.getDatacenterFilePolicy())) {
+        throw new IOException("Concat requires identical recorded datacenter profiles");
+      }
+    }
     QuotaCounts deltas = computeQuotaDeltas(fsd, trgInode, srcList);
     verifyQuota(fsd, targetIIP, deltas);
 

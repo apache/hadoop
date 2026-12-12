@@ -31,4 +31,31 @@ public class ZKFCTestUtil {
       Thread.sleep(50);
     }
   }
+
+  /** Read health from a bounded integration-test poll without widening the production API. */
+  public static HealthMonitor.State getHealthStateForTests(ZKFailoverController controller) {
+    return controller.getLastHealthState();
+  }
+
+  /** True only after the elector's other-owner observation callback completed. */
+  public static boolean isElectionStandbyForTests(ZKFailoverController controller) {
+    return controller.getElectorForTests().getStateForTests() == ActiveStandbyElector.State.STANDBY;
+  }
+
+  /** Returns the current elector session ID for integration fault injection. */
+  public static long getSessionIdForTests(ZKFailoverController controller) {
+    return controller.getElectorForTests().getZKSessionIdForTests();
+  }
+
+  /**
+   * Pauses session reestablishment to make another candidate win after expiry.
+   * The returned handle must be closed on the same test thread that acquired it.
+   */
+  public static AutoCloseable pauseSessionReestablishmentForTests(
+      ZKFailoverController controller) {
+    ActiveStandbyElector elector = controller.getElectorForTests();
+    elector.preventSessionReestablishmentForTests();
+    return elector::allowSessionReestablishmentForTests;
+  }
+
 }

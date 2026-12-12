@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.hdfs.server.blockmanagement;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
@@ -113,6 +114,26 @@ public abstract class BlockPlacementPolicy {
         returnChosenNodes, excludedNodes, blocksize, storagePolicy, flags);
   }
 
+  /** Bind immutable per-file requirements; unsupported engines fail closed. */
+  public BlockPlacementPolicy forFilePolicy(DatacenterFilePolicy profile) throws IOException {
+    if (profile != null) {
+      throw new IOException(getClass().getSimpleName()
+          + " cannot enforce the recorded datacenter file profile");
+    }
+    return this;
+  }
+
+  /**
+   * Optional stricter validation for actual new replicated-block allocation.
+   * @param replication requested file replication factor
+   * @param targets chosen pipeline storage targets
+   * @throws IOException if the policy rejects the allocation
+   */
+  void validateNewBlockTargets(int replication, DatanodeStorageInfo[] targets)
+      throws IOException {
+    // Preserve the existing minReplication behavior of other policies.
+  }
+
   /**
    * Verify if the block's placement meets requirement of placement policy,
    * i.e. replicas are placed on no less than minRacks racks in the system.
@@ -161,6 +182,12 @@ public abstract class BlockPlacementPolicy {
   protected abstract void initialize(Configuration conf,  FSClusterStats stats,
                                      NetworkTopology clusterMap, 
                                      Host2NodesMap host2datanodeMap);
+
+  /** Native checks after an aware client has applied a server rack constraint. */
+  public boolean isMovableWithSourceRackConstraint(Collection<DatanodeInfo> locations,
+      DatanodeInfo source, DatanodeInfo target) {
+    return isMovable(locations, source, target);
+  }
 
   /**
    * Check if the move is allowed. Used by balancer and other tools.

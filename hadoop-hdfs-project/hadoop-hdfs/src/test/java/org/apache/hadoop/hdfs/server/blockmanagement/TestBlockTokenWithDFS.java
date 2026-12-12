@@ -59,6 +59,7 @@ import org.apache.hadoop.hdfs.server.balancer.TestBalancer;
 import org.apache.hadoop.hdfs.server.datanode.CachingStrategy;
 import org.apache.hadoop.hdfs.server.namenode.NameNode;
 import org.apache.hadoop.hdfs.server.protocol.NamenodeProtocols;
+import org.apache.hadoop.hdfs.util.RwLockMode;
 import org.apache.hadoop.io.IOUtils;
 import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.net.ServerSocketUtil;
@@ -364,6 +365,17 @@ public class TestBlockTokenWithDFS {
     }
   }
 
+  private static void setWriteToken(NameNode nn, BlockManager bm, LocatedBlock block)
+      throws IOException {
+    var namesystem = nn.getNamesystem();
+    namesystem.readLock(RwLockMode.GLOBAL);
+    try {
+      bm.setBlockToken(block, BlockTokenIdentifier.AccessMode.WRITE);
+    } finally {
+      namesystem.readUnlock(RwLockMode.GLOBAL, "testWriteTokenCannotRead");
+    }
+  }
+
   protected void doTestRead(Configuration conf, MiniDFSCluster cluster,
       boolean isStriped) throws Exception {
     final int numDataNodes = cluster.getDataNodes().size();
@@ -444,7 +456,7 @@ public class TestBlockTokenWithDFS {
     // read should fail
     tryRead(conf, lblock, false);
     // use a token with wrong access modes
-    bm.setBlockToken(lblock, BlockTokenIdentifier.AccessMode.WRITE);
+    setWriteToken(nn, bm, lblock);
     // read should fail
     tryRead(conf, lblock, false);
 

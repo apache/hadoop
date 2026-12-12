@@ -28,7 +28,7 @@ import org.apache.hadoop.hdfs.server.namenode.FSEditLogOp.*;
 @InterfaceStability.Unstable
 public enum FSEditLogOpCodes {
   // last op code in file
-  OP_ADD                        ((byte)  0, AddOp.class),
+  OP_ADD((byte)  0, AddOp.class),
   // deprecated operation
   OP_RENAME_OLD                 ((byte)  1, RenameOldOp.class),
   OP_DELETE                     ((byte)  2, DeleteOp.class),
@@ -85,6 +85,8 @@ public enum FSEditLogOpCodes {
   OP_DISABLE_ERASURE_CODING_POLICY((byte) 51,
       DisableErasureCodingPolicyOp.class),
   OP_REMOVE_ERASURE_CODING_POLICY((byte) 52, RemoveErasureCodingPolicyOp.class),
+
+  OP_DATACENTER_ASYNC_STATE((byte) 53, DatacenterAsyncEditLogOp.class),
 
   // Note that the current range of the valid OP code is 0~127
   OP_INVALID                    ((byte) -1);

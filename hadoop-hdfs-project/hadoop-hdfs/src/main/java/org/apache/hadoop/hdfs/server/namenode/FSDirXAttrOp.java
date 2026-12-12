@@ -201,6 +201,14 @@ public class FSDirXAttrOp {
       throws IOException {
     assert fsd.hasWriteLock();
     INode inode = FSDirectory.resolveLastINode(iip);
+    for (XAttr attr : toRemove) {
+      if (DatacenterAsyncNamespace.SEAL_XATTR.equals(XAttrHelper.getPrefixedName(attr))) {
+        throw new IOException("Async namespace seal cannot be removed");
+      }
+      if (DatacenterMovementBarrier.XATTR_NAME.equals(XAttrHelper.getPrefixedName(attr))) {
+        throw new IOException("Datacenter movement barrier cannot be removed");
+      }
+    }
     int snapshotId = iip.getLatestSnapshotId();
     List<XAttr> existingXAttrs = XAttrStorage.readINodeXAttrs(inode);
     List<XAttr> removedXAttrs = Lists.newArrayListWithCapacity(toRemove.size());
@@ -266,10 +274,49 @@ public class FSDirXAttrOp {
 
   public static INode unprotectedSetXAttrs(
       FSDirectory fsd, final INodesInPath iip, final List<XAttr> xAttrs,
-      final EnumSet<XAttrSetFlag> flag)
-      throws IOException {
+      final EnumSet<XAttrSetFlag> flag) throws IOException {
+    return unprotectedSetXAttrs(fsd, iip, xAttrs, flag, false);
+  }
+
+  /** Replay is checked against the SOURCE header, not a future writable segment. */
+  static INode unprotectedSetXAttrsForEditLog(FSDirectory fsd, INodesInPath iip,
+      List<XAttr> xAttrs, EnumSet<XAttrSetFlag> flag, int sourceLayout) throws IOException {
+    DatacenterProfileLayout.requireSupportedNative(xAttrs, sourceLayout);
+    return unprotectedSetXAttrs(fsd, iip, xAttrs, flag, true);
+  }
+
+  private static INode unprotectedSetXAttrs(FSDirectory fsd, INodesInPath iip,
+      List<XAttr> xAttrs, EnumSet<XAttrSetFlag> flag, boolean replay) throws IOException {
     assert fsd.hasWriteLock();
     INode inode = FSDirectory.resolveLastINode(iip);
+    for (XAttr attr : xAttrs) {
+      if (DatacenterAsyncNamespace.SEAL_XATTR.equals(XAttrHelper.getPrefixedName(attr))) {
+        if (inode.getId() != INodeId.ROOT_INODE_ID) {
+          throw new IOException("Async namespace seal belongs to root");
+        }
+        DatacenterAsyncNamespace.validateSeal(attr);
+        fsd.getFSNamesystem().requireEffectiveLayoutVersionForFeature(
+            NameNodeLayoutVersion.Feature.DATACENTER_ASYNC_STATE);
+        if (!replay && fsd.getFSNamesystem().getEditLog().isOpenForWrite()) {
+          DatacenterAsyncEditLogOp.requireLayout(
+              fsd.getFSNamesystem().getEditLog().getCurrentSegmentLayoutVersion());
+        }
+      }
+      if (DatacenterMovementBarrier.XATTR_NAME.equals(XAttrHelper.getPrefixedName(attr))) {
+        if (inode.getId() != INodeId.ROOT_INODE_ID) {
+          throw new IOException("Datacenter movement barrier belongs to namespace root");
+        }
+        DatacenterMovementBarrier.validate(attr);
+      }
+    }
+    if (DatacenterAsyncNamespace.asyncProfile(xAttrs) != null) {
+      if (!inode.isFile()) {
+        throw new IOException("Async profile belongs to a regular file");
+      }
+      fsd.getFSNamesystem().requireEffectiveLayoutVersionForFeature(
+          NameNodeLayoutVersion.Feature.DATACENTER_ASYNC_STATE);
+      fsd.getFSNamesystem().getDatacenterAsyncNamespace().requireSealedAttributes(xAttrs);
+    }
     List<XAttr> existingXAttrs = XAttrStorage.readINodeXAttrs(inode);
     List<XAttr> newXAttrs = setINodeXAttrs(fsd, existingXAttrs, xAttrs, flag);
     final boolean isFile = inode.isFile();
@@ -315,6 +362,11 @@ public class FSDirXAttrOp {
     }
 
     XAttrStorage.updateINodeXAttrs(inode, newXAttrs, iip.getLatestSnapshotId());
+    for (XAttr attr : xAttrs) {
+      if (DatacenterMovementBarrier.XATTR_NAME.equals(XAttrHelper.getPrefixedName(attr))) {
+        fsd.getBlockManager().activateDatacenterMovementGuard();
+      }
+    }
     return inode;
   }
 
@@ -432,7 +484,7 @@ public class FSDirXAttrOp {
    * Verifies that the combined size of the name and value of an xattr is within
    * the configured limit. Setting a limit of zero disables this check.
    */
-  private static void checkXAttrSize(FSDirectory fsd, XAttr xAttr) {
+  static void checkXAttrSize(FSDirectory fsd, XAttr xAttr) {
     int size = DFSUtil.string2Bytes(xAttr.getName()).length;
     if (xAttr.getValue() != null) {
       size += xAttr.getValue().length;
@@ -445,7 +497,7 @@ public class FSDirXAttrOp {
     }
   }
 
-  private static void checkXAttrsConfigFlag(FSDirectory fsd) throws
+  static void checkXAttrsConfigFlag(FSDirectory fsd) throws
                                                              IOException {
     if (!fsd.isXattrsEnabled()) {
       throw new IOException(String.format(

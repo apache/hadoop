@@ -91,7 +91,11 @@ public class NameNodeLayoutVersion {
     ERASURE_CODING(-64, -61, "Support erasure coding"),
     EXPANDED_STRING_TABLE(-65, -61, "Support expanded string table in fsimage"),
     SNAPSHOT_MODIFICATION_TIME(-66, -61, "Support modification time for snapshot"),
-    NVDIMM_SUPPORT(-67, -61, "Support NVDIMM storage type");
+    NVDIMM_SUPPORT(-67, -61, "Support NVDIMM storage type"),
+    DATACENTER_FILE_POLICY(-68, -61, "Enforce recorded datacenter file placement profiles"),
+    DATACENTER_MOVEMENT_GUARD(-69, -61, "Persist DataNode movement-guard admission"),
+    TRUNCATE_RECOVERY_STATE(-70, -61, "Persist pending truncate recovery in fsimage"),
+    DATACENTER_ASYNC_STATE(-71, -61, "Persist scoped async block obligations");
 
     private final FeatureInfo info;
 

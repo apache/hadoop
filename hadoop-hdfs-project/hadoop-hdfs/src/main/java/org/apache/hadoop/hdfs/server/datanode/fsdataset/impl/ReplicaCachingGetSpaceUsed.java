@@ -64,6 +64,13 @@ public class ReplicaCachingGetSpaceUsed extends FSCachingGetSpaceUsed {
     bpid = builder.getBpid();
   }
 
+  /** Strict protected refresh for native callers; failure must not produce a success receipt. */
+  boolean refreshProtectedUsage() throws IOException {
+    var dataset = volume.getDataset();
+    return dataset instanceof FsDatasetImpl
+        && ((FsDatasetImpl) dataset).refreshDatacenterAsyncReplicaUsage(volume, bpid, used::set);
+  }
+
   @Override
   protected void refresh() {
     long start = Time.monotonicNow();
@@ -72,6 +79,9 @@ public class ReplicaCachingGetSpaceUsed extends FSCachingGetSpaceUsed {
 
     FsDatasetSpi fsDataset = volume.getDataset();
     try {
+      if (refreshProtectedUsage()) {
+        return;
+      }
       Collection<ReplicaInfo> replicaInfos =
           (Collection<ReplicaInfo>) fsDataset.deepCopyReplica(bpid);
       long cost = Time.monotonicNow() - start;

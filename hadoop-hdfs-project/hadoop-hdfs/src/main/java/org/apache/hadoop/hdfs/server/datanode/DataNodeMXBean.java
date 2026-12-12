@@ -33,6 +33,21 @@ import java.util.Map;
 @InterfaceAudience.Private
 @InterfaceStability.Stable
 public interface DataNodeMXBean {
+  /** @return JSON incoming append admission, staging reservations and retained scan freshness. */
+  default String getDatacenterAsyncIncomingResources() {
+    return "{\"supported\":false}";
+  }
+
+  /** @return JSON per-DN outbound framed delivery limits and instance-local counters. */
+  default String getDatacenterAsyncDeliveryResources() {
+    return "{\"supported\":false}";
+  }
+
+  /** @return JSON retirement resource counters since this DataNode instance started. */
+  default String getDatacenterAsyncRetirementResources() {
+    return "{\"supported\":false}";
+  }
+
   
   /**
    * Gets the version of Hadoop.

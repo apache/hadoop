@@ -20,16 +20,28 @@ package org.apache.hadoop.hdfs.tools;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_SERVICE_RPC_BIND_HOST_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.io.IOException;
+import java.io.EOFException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.TimeoutException;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.CommonConfigurationKeys;
 import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.ha.ClientBaseWithFixes;
+import org.apache.hadoop.ha.HAServiceProtocol;
 import org.apache.hadoop.ha.HAServiceProtocol.HAServiceState;
 import org.apache.hadoop.ha.HAServiceProtocol.RequestSource;
 import org.apache.hadoop.ha.HAServiceProtocol.StateChangeRequestInfo;
@@ -46,6 +58,11 @@ import org.apache.hadoop.hdfs.server.namenode.NameNode;
 import org.apache.hadoop.hdfs.server.namenode.ha.HATestUtil;
 import org.apache.hadoop.hdfs.server.protocol.NamenodeProtocols;
 import org.apache.hadoop.net.ServerSocketUtil;
+import org.apache.hadoop.ipc.ProtocolTranslator;
+import org.apache.hadoop.ipc.RPC;
+import org.apache.hadoop.ha.ZKFCProtocol;
+import org.apache.hadoop.security.UserGroupInformation;
+import java.security.PrivilegedExceptionAction;
 import org.apache.hadoop.security.AccessControlException;
 import org.apache.hadoop.security.alias.CredentialProviderFactory;
 import org.apache.hadoop.test.GenericTestUtils;
@@ -190,6 +207,16 @@ public class TestDFSZKFailoverController extends ClientBaseWithFixes {
    */
   @Test
   @Timeout(value = 60)
+  public void testFailoverAndBackOnNNShutdownWithStandbyReads() throws Exception {
+    conf.setBoolean(DFSConfigKeys.DFS_NAMENODE_STATE_CONTEXT_ENABLED_KEY, true);
+    conf.setBoolean(DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_ENABLED_KEY, true);
+    // Reuse the upstream shutdown/restart/fencing assertions with readable
+    // Standbys enabled. They must retain their normal ZKFC election behavior.
+    testFailoverAndBackOnNNShutdown();
+  }
+
+  @Test
+  @Timeout(value = 60)
   public void testFailoverAndBackOnNNShutdown() throws Exception {
     startCluster();
     Path p1 = new Path("/dir1");
@@ -222,6 +249,102 @@ public class TestDFSZKFailoverController extends ClientBaseWithFixes {
         thr2.zkfc.getLocalTarget().getAddress());
   }
   
+  @Test
+  @Timeout(value = 60)
+  public void testManualFailoverAfterRestartWithCachedPromotionConnection() throws Exception {
+    conf.setInt(CommonConfigurationKeysPublic.IPC_CLIENT_CONNECTION_MAXIDLETIME_KEY, 120000);
+    startCluster();
+    ZKFCProtocol admin1 = thr2.zkfc.getLocalTarget().getZKFCProxy(conf, 15000);
+    HAServiceProtocol observation = null;
+    ZKFCProtocol admin0 = null;
+    try {
+      admin1.gracefulFailover();
+      waitForHAState(0, HAServiceState.STANDBY);
+      waitForHAState(1, HAServiceState.ACTIVE);
+      int timeout = conf.getInt(CommonConfigurationKeys.HA_FC_NEW_ACTIVE_TIMEOUT_KEY,
+          CommonConfigurationKeys.HA_FC_NEW_ACTIVE_TIMEOUT_DEFAULT);
+      observation = UserGroupInformation.getLoginUser().doAs(
+          (PrivilegedExceptionAction<HAServiceProtocol>)
+              () -> thr1.zkfc.getLocalTarget().getProxy(conf, timeout));
+      // Initial automatic election has already used this promotion connection.
+      Object pb = ((ProtocolTranslator) observation).getUnderlyingProxyObject();
+      Object invoker = Proxy.getInvocationHandler(pb);
+      Map<?, ?> pool = (Map<?, ?>) promotionField(promotionField(invoker, "client"), "connections");
+      Object key = RPC.getConnectionIdForProxy(observation);
+      Object old = pool.get(key);
+      assertNotNull(old);
+      GenericTestUtils.waitFor(() -> ((Map<?, ?>) promotionField(old, "calls")).isEmpty()
+          && ((Thread) old).getState() == Thread.State.TIMED_WAITING, 10, 5000);
+      assertFalse(((AtomicBoolean) promotionField(old, "shouldCloseConnection")).get());
+      cluster.restartNameNode(0, false);
+      assertEquals(HAServiceState.STANDBY,
+          cluster.getNameNode(0).getRpcServer().getServiceStatus().getState());
+      ZKFCTestUtil.waitForHealthState(thr1.zkfc,
+          HealthMonitor.State.SERVICE_HEALTHY, ctx);
+      assertSame(old, pool.get(key));
+      assertFalse(((AtomicBoolean) promotionField(old, "shouldCloseConnection")).get());
+      admin0 = thr1.zkfc.getLocalTarget().getZKFCProxy(conf, 15000);
+      ZKFCProtocol call = admin0;
+      IOException failure = assertThrows(IOException.class, call::gracefulFailover);
+      assertTrue(failure.toString().contains("ServiceFailedException"), failure.toString());
+      assertTrue(failure.toString().contains("transitionToActive"), failure.toString());
+      assertTrue(((AtomicBoolean) promotionField(old, "shouldCloseConnection")).get());
+      Throwable cause = (Throwable) promotionField(old, "closeException");
+      while (cause != null && !(cause instanceof EOFException)) {
+        cause = cause.getCause();
+      }
+      assertNotNull(cause, "Actual cached promotion connection must close with EOF");
+      System.out.println("ZKFC_CACHED_PROMOTION_PROOF oneAdminInvocation=true"
+          + " outerServiceFailedException=true innerTransitionToActiveEOF=true"
+          + " actualOldPromotionConnectionEOF=true noSyntheticFailure=true"
+          + " roleAfterError="
+          + cluster.getNameNode(0).getRpcServer().getServiceStatus().getState());
+      // The failed request does not promise NN0 wins the subsequent election.
+      GenericTestUtils.waitFor(() -> {
+        try {
+          HAServiceState first = cluster.getNameNode(0).getRpcServer()
+              .getServiceStatus().getState();
+          HAServiceState second = cluster.getNameNode(1).getRpcServer()
+              .getServiceStatus().getState();
+          return (first == HAServiceState.ACTIVE && second == HAServiceState.STANDBY)
+              || (first == HAServiceState.STANDBY && second == HAServiceState.ACTIVE);
+        } catch (IOException unavailable) {
+          throw new RuntimeException(unavailable);
+        }
+      }, 20, 15000);
+      assertTrue(fs.mkdirs(new Path("/after-promotion-error")));
+      assertTrue(fs.getFileStatus(new Path("/after-promotion-error")).isDirectory());
+      System.out.println("ZKFC_CACHED_PROMOTION_CONVERGED role0="
+          + cluster.getNameNode(0).getRpcServer().getServiceStatus().getState()
+          + " role1=" + cluster.getNameNode(1).getRpcServer().getServiceStatus().getState()
+          + " callerRetry=false writeAndRead=true");
+    } finally {
+      RPC.stopProxy(admin1);
+      if (admin0 != null) {
+        RPC.stopProxy(admin0);
+      }
+      if (observation != null) {
+        RPC.stopProxy(observation);
+      }
+    }
+  }
+
+  /** Read-only view of the actual native IPC promotion channel. */
+  private static Object promotionField(Object target, String name) {
+    for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
+      try {
+        Field field = type.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+      } catch (NoSuchFieldException next) {
+        continue;
+      } catch (IllegalAccessException failure) {
+        throw new AssertionError(failure);
+      }
+    }
+    throw new AssertionError("Missing field " + name);
+  }
+
   @Test
   @Timeout(value = 30)
   public void testManualFailover() throws Exception {

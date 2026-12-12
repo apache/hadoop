@@ -51,6 +51,8 @@ import org.apache.hadoop.hdfs.server.namenode.EditLogInputStream;
 import org.apache.hadoop.hdfs.server.namenode.FSEditLog;
 import org.apache.hadoop.hdfs.server.namenode.FSImage;
 import org.apache.hadoop.hdfs.server.namenode.FSNamesystem;
+import org.apache.hadoop.hdfs.server.namenode.AutonomousReadTailPlan;
+import org.apache.hadoop.io.IOUtils;
 import org.apache.hadoop.hdfs.server.namenode.NameNode;
 import org.apache.hadoop.hdfs.server.protocol.NamenodeProtocol;
 import org.apache.hadoop.hdfs.util.RwLockMode;
@@ -165,6 +167,13 @@ public class EditLogTailer {
    * implies using the RPC-based mechanism to tail edits).
    */
   private final boolean inProgressOk;
+  private volatile long rollbackCheckpointTxId = HdfsServerConstants.INVALID_TXID;
+
+  public boolean isRollbackCheckpointReady() {
+    return rollbackCheckpointTxId != HdfsServerConstants.INVALID_TXID
+        && namesystem.getFSImage().getLastAppliedTxId() == rollbackCheckpointTxId;
+  }
+
 
   /**
    * Release the namesystem lock after loading this many transactions.
@@ -324,7 +333,7 @@ public class EditLogTailer {
             // It is already under the name system lock and the checkpointer
             // thread is already stopped. No need to acquire any other lock.
             // HDFS-16689. Disable inProgress to use the streaming mechanism
-            editsTailed = doTailEdits(false);
+            editsTailed = doTailEdits(false, false);
           } catch (InterruptedException e) {
             throw new IOException(e);
           } finally {
@@ -339,66 +348,102 @@ public class EditLogTailer {
 
   @VisibleForTesting
   public long doTailEdits() throws IOException, InterruptedException {
-    return doTailEdits(inProgressOk);
+    return doTailEdits(inProgressOk, true);
   }
 
-  private long doTailEdits(boolean enableInProgress) throws IOException, InterruptedException {
+  private long doTailEdits(boolean enableInProgress, boolean preserveRollbackBoundary)
+      throws IOException, InterruptedException {
     Collection<EditLogInputStream> streams;
     FSImage image = namesystem.getFSImage();
+    boolean preserve = preserveRollbackBoundary && namesystem.isStandbyCheckpointEnabled()
+        && !image.hasRollbackFSImage();
+    if (!preserve || !namesystem.isNeedRollbackFsImage()) {
+      rollbackCheckpointTxId = HdfsServerConstants.INVALID_TXID;
+    } else if (rollbackCheckpointTxId != HdfsServerConstants.INVALID_TXID) {
+      // The checkpointer shares cpLock with periodic tailing. Keep this exact
+      // namespace until its rollback image exists. Failover catch-up bypasses it.
+      return 0;
+    }
 
     long lastTxnId = image.getLastAppliedTxId();
-    LOG.debug("lastTxnId: {}", lastTxnId);
-    long startTime = timer.monotonicNow();
-    try {
-      streams = editLog.selectInputStreams(lastTxnId + 1, 0,
-          null, enableInProgress, true);
-    } catch (IOException ioe) {
-      // This is acceptable. If we try to tail edits in the middle of an edits
-      // log roll, i.e. the last one has been finalized but the new inprogress
-      // edits file hasn't been started yet.
-      LOG.warn("Edits tailer failed to find any streams. Will try again " +
-          "later.", ioe);
-      return 0;
-    } finally {
-      NameNode.getNameNodeMetrics().addEditLogFetchTime(
-          timer.monotonicNow() - startTime);
-    }
-    // Write lock needs to be interruptible here because the 
-    // transitionToActive RPC takes the write lock before calling
-    // tailer.stop() -- so if we're not interruptible, it will
-    // deadlock.
-    namesystem.writeLockInterruptibly(RwLockMode.GLOBAL);
-    try {
-      long currentLastTxnId = image.getLastAppliedTxId();
-      if (lastTxnId != currentLastTxnId) {
-        LOG.warn("The currentLastTxnId({}) is different from preLastTxtId({})",
-            currentLastTxnId, lastTxnId);
+    try (AutonomousReadTailPlan plan = preserveRollbackBoundary
+        ? AutonomousReadTailPlan.begin(namesystem, conf, lastTxnId) : null) {
+      if (plan != null && !plan.needsEdits()) {
         return 0;
       }
-      LOG.debug("edit streams to load from: {}.", streams.size());
-      
-      // Once we have streams to load, errors encountered are legitimate cause
-      // for concern, so we don't catch them here. Simple errors reading from
-      // disk are ignored.
-      long editsLoaded = 0;
+      LOG.debug("lastTxnId: {}", lastTxnId);
+      long startTime = timer.monotonicNow();
       try {
-        editsLoaded = image.loadEdits(
-            streams, namesystem, maxTxnsPerLock, null, null);
-      } catch (EditLogInputException elie) {
-        editsLoaded = elie.getNumEditsLoaded();
-        throw elie;
+        streams = editLog.selectInputStreams(lastTxnId + 1, 0,
+            null, enableInProgress, true);
+        if (plan != null) {
+          streams = plan.prefetch(streams);
+        }
+      } catch (IOException ioe) {
+        // This is acceptable. If we try to tail edits in the middle of an edits
+        // log roll, i.e. the last one has been finalized but the new inprogress
+        // edits file hasn't been started yet.
+        LOG.warn("Edits tailer failed to find any streams. Will try again " +
+            "later.", ioe);
+        return 0;
       } finally {
-        LOG.debug("Loaded {} edits starting from txid {}.", editsLoaded, lastTxnId);
-        NameNode.getNameNodeMetrics().addNumEditLogLoaded(editsLoaded);
+        NameNode.getNameNodeMetrics().addEditLogFetchTime(
+            timer.monotonicNow() - startTime);
       }
+      // Write lock needs to be interruptible here because the
+      // transitionToActive RPC takes the write lock before calling
+      // tailer.stop() -- so if we're not interruptible, it will
+      // deadlock.
+      try {
+        namesystem.writeLockInterruptibly(RwLockMode.GLOBAL);
+        try {
+          long currentLastTxnId = image.getLastAppliedTxId();
+          if (lastTxnId != currentLastTxnId) {
+            LOG.warn("The currentLastTxnId({}) is different from preLastTxtId({})",
+                currentLastTxnId, lastTxnId);
+            return 0;
+          }
+          if (plan != null && !plan.canApply(currentLastTxnId)) {
+            return 0;
+          }
+          LOG.debug("edit streams to load from: {}.", streams.size());
 
-      if (editsLoaded > 0) {
-        lastLoadTimeMs = timer.monotonicNow();
+          // Once we have streams to load, errors encountered are legitimate cause
+          // for concern, so we don't catch them here. Simple errors reading from
+          // disk are ignored.
+          long editsLoaded = 0;
+          try {
+            editsLoaded = image.loadEdits(
+                streams, namesystem, plan == null ? maxTxnsPerLock : plan.getTransactionCount(),
+                null, null,
+                preserve ? txid -> rollbackCheckpointTxId = txid : null);
+          } catch (EditLogInputException elie) {
+            editsLoaded = elie.getNumEditsLoaded();
+            throw elie;
+          } finally {
+            if (image.getLastAppliedTxId() < rollbackCheckpointTxId) {
+              rollbackCheckpointTxId = HdfsServerConstants.INVALID_TXID;
+            }
+            LOG.debug("Loaded {} edits starting from txid {}.", editsLoaded, lastTxnId);
+            NameNode.getNameNodeMetrics().addNumEditLogLoaded(editsLoaded);
+          }
+
+          if (editsLoaded > 0) {
+            lastLoadTimeMs = timer.monotonicNow();
+          }
+          lastLoadedTxnId = image.getLastAppliedTxId();
+          if (plan != null) {
+            plan.applied(lastLoadedTxnId);
+          }
+          return editsLoaded;
+        } finally {
+          namesystem.writeUnlock(RwLockMode.GLOBAL, "doTailEdits");
+        }
+      } finally {
+        for (EditLogInputStream stream : streams) {
+          IOUtils.cleanupWithLogger(LOG, stream);
+        }
       }
-      lastLoadedTxnId = image.getLastAppliedTxId();
-      return editsLoaded;
-    } finally {
-      namesystem.writeUnlock(RwLockMode.GLOBAL, "doTailEdits");
     }
   }
 
@@ -518,6 +563,13 @@ public class EditLogTailer {
           // read any more transactions since the last time a roll was
           // triggered.
           boolean triggeredLogRoll = false;
+          if (namesystem.isStandbyCheckpointEnabled() && namesystem.isNeedRollbackFsImage()
+              && !namesystem.getFSImage().hasRollbackFSImage()
+              && !isRollbackCheckpointReady()) {
+            // Also handles a restart which already replayed part of an open
+            // segment: obtain a future END before permitting a rollback image.
+            triggerActiveLogRoll();
+          }
           if (triggerRollEnabled && tooLongSinceLastLoad() &&
               lastRollTriggerTxId < lastLoadedTxnId) {
             triggerActiveLogRoll();

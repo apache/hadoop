@@ -69,6 +69,8 @@ public class DFSClientFaultInjector {
 
   public void delayWhenRenewLeaseTimeout() {}
 
+  public void beforeDatacenterAsyncWriterRecovery() throws IOException {}
+
   public void onCreateBlockReader(LocatedBlock block, int chunkIndex, long offset, long length) {}
 
   public void failCreateBlockReader() throws InvalidBlockTokenException {}

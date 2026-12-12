@@ -319,7 +319,8 @@ public class DFSInputStream extends FSInputStream
           }
           return -1;
         }
-        final long len = readBlockLength(last);
+        final long len = last.getConfirmedAsyncReadLength() > 0
+            ? last.getConfirmedAsyncReadLength() : readBlockLength(last);
         last.getBlock().setNumBytes(len);
         lastBlockBeingWrittenLength = len;
       }

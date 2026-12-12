@@ -78,6 +78,10 @@ public class TestReadOnly {
           "msync",
           "getHAServiceState",
           "getECTopologyResultForPolicies",
+          "getAutonomousReadBoundary",
+          "openAutonomousReadSession",
+          "getAutonomousReadBlock",
+          "closeAutonomousReadSession",
           "getSlowDatanodeReport"
       )
   );

@@ -22,6 +22,11 @@ package org.apache.hadoop.hdfs.qjournal.server;
  */
 public class JournalTestUtil {
 
+  /** Read the post-flush transaction boundary without injecting a journal RPC. */
+  public static long getHighestWrittenTxId(Journal journal) {
+    return journal.getHighestWrittenTxId();
+  }
+
   /**
    * Corrupt the cache of a {@link Journal} to simulate some corrupt entries
    * being present.

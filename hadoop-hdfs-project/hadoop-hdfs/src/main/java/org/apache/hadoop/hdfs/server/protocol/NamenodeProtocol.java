@@ -20,6 +20,7 @@ package org.apache.hadoop.hdfs.server.protocol;
 
 import java.io.IOException;
 
+import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
@@ -87,6 +88,29 @@ public interface NamenodeProtocol {
   @ReadOnly
   BlocksWithLocations getBlocks(DatanodeInfo datanode, long size, long
       minBlockSize, long hotBlockTimeInterval, StorageType storageType) throws IOException;
+
+  /**
+   * Opt-in enumeration with source-bound movement constraints. Implementations
+   * must fail rather than silently ignore an aware request.
+   */
+  @Idempotent
+  @ReadOnly
+  default BlocksWithLocations getBlocks(DatanodeInfo datanode, long size,
+      long minBlockSize, long hotBlockTimeInterval, StorageType storageType,
+      boolean profileMovementAware) throws IOException {
+    if (profileMovementAware) {
+      throw new IOException("Profile-aware movement enumeration is unsupported");
+    }
+    return getBlocks(datanode, size, minBlockSize, hotBlockTimeInterval, storageType);
+  }
+
+  /** Look up a recorded block's current, source-bound movement constraints. */
+  @Idempotent
+  @ReadOnly
+  default BlocksWithLocations.BlockWithLocations getBlockMovementInfo(
+      ExtendedBlock block, DatanodeInfo source) throws IOException {
+    throw new IOException("Recorded block movement lookup is unsupported");
+  }
 
   /**
    * Get the current block keys

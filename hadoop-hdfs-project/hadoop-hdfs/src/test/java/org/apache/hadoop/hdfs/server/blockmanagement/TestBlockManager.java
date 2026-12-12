@@ -1804,21 +1804,28 @@ public class TestBlockManager {
     DistributedFileSystem dfs = cluster.getFileSystem();
     BlockManager blockManager = cluster.getNamesystem().getBlockManager();
     LocatedBlock lb = DFSTestUtil.getAllBlocks(dfs, file).get(0);
-    BlockInfo blockInfo =
-        blockManager.getStoredBlock(lb.getBlock().getLocalBlock());
-    LOG.info("Block " + blockInfo + " storages: ");
-    Iterator<DatanodeStorageInfo> itr = blockInfo.getStorageInfos();
-    while (itr.hasNext()) {
-      DatanodeStorageInfo dn = itr.next();
-      LOG.info(" Rack: " + dn.getDatanodeDescriptor().getNetworkLocation()
-          + ", DataNode: " + dn.getDatanodeDescriptor().getXferAddr());
-    }
-    if (isBlockPlacementSatisfied) {
-      assertTrue(blockManager.isPlacementPolicySatisfied(blockInfo),
-          "Block group of " + file + "should be placement" + " policy satisfied, currently!");
-    } else {
-      assertFalse(blockManager.isPlacementPolicySatisfied(blockInfo),
-          "Block group of " + file + " should be placement" + " policy unsatisfied, currently!");
+    FSNamesystem namesystem = cluster.getNamesystem();
+    // Profile-aware placement reads inode metadata as well as the block map.
+    namesystem.readLock(RwLockMode.GLOBAL);
+    try {
+      BlockInfo blockInfo =
+          blockManager.getStoredBlock(lb.getBlock().getLocalBlock());
+      LOG.info("Block " + blockInfo + " storages: ");
+      Iterator<DatanodeStorageInfo> itr = blockInfo.getStorageInfos();
+      while (itr.hasNext()) {
+        DatanodeStorageInfo dn = itr.next();
+        LOG.info(" Rack: " + dn.getDatanodeDescriptor().getNetworkLocation()
+            + ", DataNode: " + dn.getDatanodeDescriptor().getXferAddr());
+      }
+      if (isBlockPlacementSatisfied) {
+        assertTrue(blockManager.isPlacementPolicySatisfied(blockInfo),
+            "Block group of " + file + "should be placement" + " policy satisfied, currently!");
+      } else {
+        assertFalse(blockManager.isPlacementPolicySatisfied(blockInfo),
+            "Block group of " + file + " should be placement" + " policy unsatisfied, currently!");
+      }
+    } finally {
+      namesystem.readUnlock(RwLockMode.GLOBAL, "verifyPlacementPolicy");
     }
   }
 

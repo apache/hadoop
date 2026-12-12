@@ -39,6 +39,7 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.CommonConfigurationKeys;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.DFSUtil;
+import org.apache.hadoop.hdfs.util.RpcReachability;
 import org.apache.hadoop.hdfs.qjournal.protocol.QJournalProtocolProtos.GetJournaledEditsResponseProto;
 import org.apache.hadoop.hdfs.qjournal.protocol.QJournalProtocolProtos.GetJournalStateResponseProto;
 import org.apache.hadoop.hdfs.qjournal.protocol.QJournalProtocolProtos.NewEpochResponseProto;
@@ -426,6 +427,70 @@ public class QuorumJournalManager implements JournalManager {
     return ret;
   }
   
+  /**
+   * Confirm the established writer epoch with a majority without appending edits.
+   * A fenced or quorum-isolated old writer cannot use a successful ordinary RPC
+   * as a replacement for this confirmation. This is not a lease: a new writer
+   * can fence this epoch immediately afterwards. Consumers must age evidence
+   * conservatively from request start, not from a delayed response arrival.
+   * The returned epoch alone does not certify any applied namespace TXID.
+   *
+   * @return epoch accepted by the responding majority
+   * @throws IOException if the confirmation cannot obtain a majority
+   */
+  /** Cached identity only; a successful subsequent logSync supplies quorum confirmation. */
+  public long getActiveWriterEpoch() throws IOException {
+    if (!isActiveWriter) {
+      throw new IOException("QJM writer epoch is not active");
+    }
+    return loggers.getEpoch();
+  }
+
+  public long confirmWriterEpoch() throws IOException {
+    Preconditions.checkState(isActiveWriter, "must recover before confirming writer epoch");
+    QuorumCall<AsyncLogger, Void> confirmation = loggers.confirmWriterEpoch();
+    loggers.waitForWriteQuorum(confirmation, writeTxnsTimeoutMs, "confirmWriterEpoch");
+    return loggers.getEpoch();
+  }
+
+  /**
+   * Read-only reachability of this configured quorum. Does not establish an epoch.
+   * Pending calls at the collection deadline are UNKNOWN,not failed remote nodes.
+   * Use a read-only manager so probe cancellation never interrupts writer traffic.
+   */
+  public RpcReachability probeReadReachability(int probeTimeoutMs) throws IOException {
+    Preconditions.checkArgument(probeTimeoutMs > 0, "positive probe timeout required");
+    Preconditions.checkState(!isActiveWriter, "reachability probe requires read-only QJM");
+    QuorumCall<AsyncLogger, GetJournalStateResponseProto> call = loggers.getJournalState();
+    try {
+      try {
+        call.waitFor(loggers.size(), loggers.getMajoritySize(), -1,
+            probeTimeoutMs, "read-only journal reachability");
+      } catch (TimeoutException deadline) {
+        // Missing responses are accounted for as UNKNOWN below.
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new java.io.InterruptedIOException("Interrupted during journal reachability probe");
+      }
+      synchronized (call) {
+        int successes = call.countSuccesses();
+        int failed = 0;
+        for (Throwable failure : call.getExceptions().values()) {
+          if (RpcReachability.fromFailure(failure) == RpcReachability.UNAVAILABLE) {
+            failed++;
+          }
+        }
+        if (successes >= loggers.getMajoritySize()) {
+          return RpcReachability.AVAILABLE;
+        }
+        return loggers.size() - failed < loggers.getMajoritySize()
+            ? RpcReachability.UNAVAILABLE : RpcReachability.UNKNOWN;
+      }
+    } finally {
+      call.cancelCalls();
+    }
+  }
+
   @Override
   public EditLogOutputStream startLogSegment(long txId, int layoutVersion)
       throws IOException {

@@ -216,6 +216,18 @@ public class BlockUnderConstructionFeature {
     blockUCState = BlockUCState.COMMITTED;
   }
 
+  boolean hasReportedGenerationAtLeast(DatanodeStorageInfo storage, long generation) {
+    for (ReplicaUnderConstruction replica : replicas) {
+      if (replica.getExpectedStorageLocation() != null
+          && replica.getExpectedStorageLocation().getDatanodeDescriptor()
+              .equals(storage.getDatanodeDescriptor())
+          && replica.getGenerationStamp() >= generation) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   List<ReplicaUnderConstruction> getStaleReplicas(long genStamp) {
     List<ReplicaUnderConstruction> staleReplicas = new ArrayList<>();
     // Remove replicas with wrong gen stamp. The replica list is unchanged.
@@ -303,6 +315,7 @@ public class BlockUnderConstructionFeature {
             replicas[i].getExpectedStorageLocation();
         if (expected == storage) {
           replicas[i].setGenerationStamp(reportedBlock.getGenerationStamp());
+          replicas[i].setState(rState);
           return;
         } else if (expected != null && expected.getDatanodeDescriptor() ==
             storage.getDatanodeDescriptor()) {

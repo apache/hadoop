@@ -47,6 +47,12 @@ class FSDirDeleteOp {
   static long delete(FSDirectory fsd, INodesInPath iip,
       BlocksMapUpdateInfo collectedBlocks, List<INode> removedINodes,
       List<Long> removedUCFiles, long mtime) throws IOException {
+    return delete(fsd, iip, collectedBlocks, removedINodes, removedUCFiles, mtime, false);
+  }
+
+  private static long delete(FSDirectory fsd, INodesInPath iip,
+      BlocksMapUpdateInfo collectedBlocks, List<INode> removedINodes,
+      List<Long> removedUCFiles, long mtime, boolean directAsyncDelete) throws IOException {
     if (NameNode.stateChangeLog.isDebugEnabled()) {
       NameNode.stateChangeLog.debug("DIR* FSDirectory.delete: " + iip.getPath());
     }
@@ -55,6 +61,9 @@ class FSDirDeleteOp {
     fsd.writeLock();
     try {
       if (deleteAllowed(iip)) {
+        if (!directAsyncDelete) {
+          fsn.getDatacenterAsyncNamespace().requireRemovalSupported(iip.getLastINode());
+        }
         List<INodeDirectory> snapshottableDirs = new ArrayList<>();
         FSDirSnapshotOp.checkSnapshot(fsd, iip, snapshottableDirs);
         ReclaimContext context = new ReclaimContext(
@@ -139,6 +148,9 @@ class FSDirDeleteOp {
     if (!deleteAllowed(iip)) {
       return;
     }
+    INode target = iip.getLastINode();
+    boolean directAsyncDelete =
+        target.isFile() && target.asFile().getDatacenterAsyncContract() != null;
     List<INodeDirectory> snapshottableDirs = new ArrayList<>();
     FSDirSnapshotOp.checkSnapshot(fsd, iip, snapshottableDirs);
     boolean filesRemoved = unprotectedDelete(fsd, iip,
@@ -147,6 +159,10 @@ class FSDirDeleteOp {
         mtime);
 
     if (filesRemoved) {
+      if (directAsyncDelete) {
+        // The native edit has already committed.
+        fsn.getDatacenterAsyncNamespace().applyDirectDelete(target.getId(), collectedBlocks, 0);
+      }
       fsn.removeSnapshottableDirs(snapshottableDirs);
       fsn.removeLeasesAndINodes(removedUCFiles, removedINodes, false);
       fsn.getBlockManager().removeBlocksAndUpdateSafemodeTotal(collectedBlocks);
@@ -183,13 +199,17 @@ class FSDirDeleteOp {
     List<Long> removedUCFiles = new ChunkedArrayList<>();
 
     long mtime = now();
-    // Unlink the target directory from directory tree
+    INode target = iip.getLastINode();
+    boolean directAsyncDelete = fsn.getDatacenterAsyncNamespace().prepareDirectDelete(iip);
     long filesRemoved = delete(
-        fsd, iip, collectedBlocks, removedINodes, removedUCFiles, mtime);
+        fsd, iip, collectedBlocks, removedINodes, removedUCFiles, mtime, directAsyncDelete);
     if (filesRemoved < 0) {
       return null;
     }
-    fsd.getEditLog().logDelete(iip.getPath(), mtime, logRetryCache);
+    long txid = fsd.getEditLog().logDelete(iip.getPath(), mtime, logRetryCache);
+    if (directAsyncDelete) {
+      fsn.getDatacenterAsyncNamespace().applyDirectDelete(target.getId(), collectedBlocks, txid);
+    }
     incrDeletedFileCount(filesRemoved);
 
     fsn.removeLeasesAndINodes(removedUCFiles, removedINodes, true);

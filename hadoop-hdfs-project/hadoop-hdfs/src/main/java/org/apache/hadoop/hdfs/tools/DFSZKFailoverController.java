@@ -38,6 +38,8 @@ import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.ha.HAServiceTarget;
 import org.apache.hadoop.ha.HealthMonitor;
+import org.apache.hadoop.ha.ServiceFailedException;
+import org.apache.hadoop.util.Time;
 import org.apache.hadoop.ha.ZKFailoverController;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.DFSUtil;
@@ -67,6 +69,7 @@ public class DFSZKFailoverController extends ZKFailoverController {
   private final AccessControlList adminAcl;
   /* the same as superclass's localTarget, but with the more specfic NN type */
   private final NNHAServiceTarget localNNTarget;
+  private final DatacenterElectionPreference datacenterPreference;
 
   // This is used only for unit tests
   private boolean isThreadDumpCaptured = false;
@@ -171,6 +174,8 @@ public class DFSZKFailoverController extends ZKFailoverController {
       NNHAServiceTarget localTarget) {
     super(conf, localTarget);
     this.localNNTarget = localTarget;
+    datacenterPreference = new DatacenterElectionPreference(conf,
+        localTarget.getNameServiceId(), localTarget.getNameNodeId(), Time::monotonicNow);
     // Setup ACLs
     adminAcl = new AccessControlList(
         conf.get(DFSConfigKeys.DFS_ADMIN, " "));
@@ -179,6 +184,26 @@ public class DFSZKFailoverController extends ZKFailoverController {
 }
   
   
+  @Override
+  protected void checkPromotionPreference() throws ServiceFailedException {
+    datacenterPreference.checkPromotion();
+  }
+
+  @Override
+  protected void electionStandbyObserved() {
+    datacenterPreference.standbyObserved();
+  }
+
+  @Override
+  protected void electionNeutralObserved() {
+    datacenterPreference.neutralObserved();
+  }
+
+  @VisibleForTesting
+  long getDatacenterPreferenceDeferrals() {
+    return datacenterPreference.getDeferrals();
+  }
+
   @Override
   protected void initRPC() throws IOException {
     super.initRPC();
