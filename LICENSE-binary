@@ -254,6 +254,7 @@ com.google.cloud:google-cloud-monitoring:3.52.0
 com.google.cloud.opentelemetry:exporter-metrics:0.33.0
 com.google.errorprone:error_prone_annotations:2.32.0
 com.google.errorprone:error_prone_annotations:2.36.0
+com.google.errorprone:error_prone_annotations:2.50.0
 com.google:guice:5.1.0
 com.google:guice-servlet:5.1.0
 com.google.api.grpc:proto-google-common-protos:1.0.0
@@ -262,7 +263,9 @@ com.google.j2objc:j2objc-annotations:1.3
 com.google.json-simple:json-simple:1.1.1
 com.google.guava:failureaccess:1.0
 com.google.guava:failureaccess:1.0.2
+com.google.guava:failureaccess:1.0.3
 com.google.guava:guava:33.4.8-jre
+com.google.guava:guava:33.7.2-jre
 com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava
 com.google.http-client:google-http-client-apache-v2:1.46.3
 com.google.http-client:google-http-client-appengine:1.46.3
@@ -270,6 +273,7 @@ com.google.http-client:google-http-client-gson:1.46.3
 com.google.http-client:google-http-client-jackson2:1.46.3
 com.google.http-client:google-http-client:1.46.3
 com.google.j2objc:j2objc-annotations:3.0.0
+com.google.j2objc:j2objc-annotations:3.1
 com.google.oauth-client:google-oauth-client:1.37.0
 com.huaweicloud:esdk-obs-java:3.20.4.2
 com.jamesmurty.utils:java-xmlbuilder-1.2.jar
@@ -476,6 +480,7 @@ com.google.auth:google-auth-library-credentials:1.33.1
 com.google.auth:google-auth-library-oauth2-http:1.33.1
 com.google.protobuf:protobuf-java:2.5.0
 com.google.protobuf:protobuf-java:3.25.5
+com.google.protobuf:protobuf-java:3.25.8
 com.google.re2j:re2j:1.1
 com.jcraft:jsch:0.1.55
 com.thoughtworks.paranamer:paranamer:2.3
