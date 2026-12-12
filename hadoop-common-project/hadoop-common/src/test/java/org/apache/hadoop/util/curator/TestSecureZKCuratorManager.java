@@ -26,6 +26,7 @@ import org.apache.hadoop.security.SecurityUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import org.apache.curator.test.InstanceSpec;
 import org.apache.curator.test.TestingServer;
@@ -39,6 +40,7 @@ import org.apache.zookeeper.server.NettyServerCnxnFactory;
 
 import static org.apache.hadoop.fs.FileContext.LOG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Test the manager for ZooKeeper Curator when SSL/TLS is enabled for the ZK server-client
@@ -50,11 +52,12 @@ public class TestSecureZKCuratorManager {
   private TestingServer server;
   private ZKCuratorManager curator;
   private Configuration hadoopConf;
-  static final int SECURE_CLIENT_PORT = 2281;
+  private String secureConnectString;
   static final int JUTE_MAXBUFFER = 400000000;
-  static final File ZK_DATA_DIR = new File("testZkSSLClientConnectionDataDir");
+  @TempDir
+  private File testDir;
   private static final int SERVER_ID = 1;
-  private static final int TICK_TIME = 100;
+  private static final int TICK_TIME = 2000;
   private static final int MAX_CLIENT_CNXNS = 10;
   public static final int ELECTION_PORT = -1;
   public static final int QUORUM_PORT = -1;
@@ -63,42 +66,32 @@ public class TestSecureZKCuratorManager {
   public void setup() throws Exception {
     // inject values to the ZK configuration file for secure connection
     Map<String, Object> customConfiguration = new HashMap<>();
-    customConfiguration.put("secureClientPort", String.valueOf(SECURE_CLIENT_PORT));
-    customConfiguration.put("audit.enable", true);
+    int securePort = InstanceSpec.getRandomPort();
+    secureConnectString = "localhost:" + securePort;
+    customConfiguration.put("secureClientPort", Integer.toString(securePort));
+    customConfiguration.put("audit.enable", "true");
     this.hadoopConf = setUpSecureConfig();
     InstanceSpec spec =
-        new InstanceSpec(ZK_DATA_DIR, SECURE_CLIENT_PORT, ELECTION_PORT, QUORUM_PORT,
+        new InstanceSpec(new File(testDir, "data"), 0, ELECTION_PORT, QUORUM_PORT,
             DELETE_DATA_DIRECTORY_ON_CLOSE, SERVER_ID, TICK_TIME, MAX_CLIENT_CNXNS,
             customConfiguration);
     this.server = new TestingServer(spec, true);
-    String zkHostPort = this.server.getConnectString();
     this.curator = new ZKCuratorManager(this.hadoopConf);
-    this.curator.start(new ArrayList<>(), true, zkHostPort);
+    this.curator.start(new ArrayList<>(), true, secureConnectString);
   }
 
   /**
-   * A static method to configure the test ZK server to accept secure client connection.
-   * The self-signed certificates were generated for testing purposes as described below.
-   * For the ZK client to connect with the ZK server, the ZK server's keystore and truststore
-   * should be used.
-   * For testing purposes the keystore and truststore were generated using default values.
-   * 1. to generate the keystore.jks file:
-   * # keytool -genkey -alias mockcert -keyalg RSA -keystore keystore.jks -keysize 2048
-   * 2. generate the ca-cert and the ca-key:
-   * # openssl req -new -x509 -keyout ca-key -out ca-cert
-   * 3. to generate the certificate signing request (cert-file):
-   * # keytool -keystore keystore.jks -alias mockcert -certreq -file certificate-request
-   * 4. to generate the ca-cert.srl file and make the cert valid for 10 years:
-   * # openssl x509 -req -CA ca-cert -CAkey ca-key -in certificate-request -out cert-signed
-   * -days 3650 -CAcreateserial -passin pass:password
-   * 5. add the ca-cert to the keystore.jks:
-   * # keytool -keystore keystore.jks -alias mockca -import -file ca-cert
-   * 6. install the signed certificate to the keystore:
-   * # keytool -keystore keystore.jks -alias mockcert -import -file cert-signed
-   * 7. add the certificate to the truststore:
-   * # keytool -keystore truststore.jks -alias mockcert -import -file ca-cert
-   * For our purpose, we only need the end result of this process: the keystore.jks and the
-   * truststore.jks files.
+   * Both peers use the same test key pair and trust its self-signed certificate.
+   * To regenerate the stores in an empty directory:
+   * <pre>
+   * keytool -genkeypair -alias localhost -dname CN=localhost -keyalg RSA -keysize 2048 \
+   *     -ext SAN=DNS:localhost,IP:127.0.0.1,IP:::1 -startdate 2020/01/01 -validity 36500 \
+   *     -storetype JKS -keystore keystore.jks -storepass password -keypass password
+   * keytool -exportcert -alias localhost -keystore keystore.jks \
+   *     -storepass password -file localhost.cer
+   * keytool -importcert -alias localhost -file localhost.cer -storetype JKS \
+   *     -keystore truststore.jks -storepass password -noprompt
+   * </pre>
    *
    * @return conf The method returns the updated Configuration.
    */
@@ -111,9 +104,9 @@ public class TestSecureZKCuratorManager {
     System.setProperty("zookeeper.serverCnxnFactory",
         NettyServerCnxnFactory.class.getCanonicalName());
 
-    System.setProperty("zookeeper.ssl.keyStore.location", testDataPath + "keystore.jks");
+    System.setProperty("zookeeper.ssl.keyStore.location", testDataPath + "/ssl/keystore.jks");
     System.setProperty("zookeeper.ssl.keyStore.password", "password");
-    System.setProperty("zookeeper.ssl.trustStore.location", testDataPath + "truststore.jks");
+    System.setProperty("zookeeper.ssl.trustStore.location", testDataPath + "/ssl/truststore.jks");
     System.setProperty("zookeeper.ssl.trustStore.password", "password");
     System.setProperty("zookeeper.request.timeout", "12345");
 
@@ -134,7 +127,9 @@ public class TestSecureZKCuratorManager {
 
   @AfterEach
   public void teardown() throws Exception {
-    this.curator.close();
+    if (this.curator != null) {
+      this.curator.close();
+    }
     if (this.server != null) {
       this.server.close();
       this.server = null;
@@ -148,11 +143,14 @@ public class TestSecureZKCuratorManager {
     ZKCuratorManager.HadoopZookeeperFactory factory =
         new ZKCuratorManager.HadoopZookeeperFactory(null, null, null, true,
             new SecurityUtil.TruststoreKeystore(hadoopConf));
-    ZooKeeper zk = factory.newZooKeeper(this.server.getConnectString(), 1000, null, false);
-    validateSSLConfiguration(this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_LOCATION),
-        this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_PASSWORD),
-        this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_LOCATION),
-        this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_PASSWORD), zk);
+    try (ZooKeeper zk = factory.newZooKeeper(secureConnectString, 10000, null, false)) {
+      validateSSLConfiguration(
+          this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_LOCATION),
+          this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_KEYSTORE_PASSWORD),
+          this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_LOCATION),
+          this.hadoopConf.get(CommonConfigurationKeys.ZK_SSL_TRUSTSTORE_PASSWORD), zk);
+      assertNotNull(zk.exists("/", false));
+    }
   }
 
   private void validateSSLConfiguration(String keystoreLocation, String keystorePassword,
