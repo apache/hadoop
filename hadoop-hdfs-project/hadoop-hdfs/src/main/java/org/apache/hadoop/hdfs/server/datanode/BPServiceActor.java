@@ -141,6 +141,7 @@ class BPServiceActor implements Runnable {
     this.dnConf = dn.getDnConf();
     this.ibrManager = new IncrementalBlockReportManager(
         dnConf.ibrInterval,
+        dnConf.ibrMaxPendingBlocks,
         dn.getMetrics());
     prevBlockReportId = ThreadLocalRandom.current().nextLong();
     fullBlockReportLeaseId = 0;
@@ -687,6 +688,10 @@ class BPServiceActor implements Runnable {
     while (shouldRun()) {
       try {
         DataNodeFaultInjector.get().startOfferService();
+        if (ibrManager.takeFullBlockReportRequest()) {
+          // Request a lease on a heartbeat and keep the report due until it succeeds.
+          scheduler.scheduleBlockReport(0, true);
+        }
         final long startTime = scheduler.monotonicNow();
 
         //

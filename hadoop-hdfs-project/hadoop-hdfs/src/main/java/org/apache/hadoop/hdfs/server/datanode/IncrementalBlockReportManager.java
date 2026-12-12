@@ -128,6 +128,13 @@ class IncrementalBlockReportManager {
       = Maps.newHashMap();
 
   /**
+   * Total number of pending block entries across all storages. Maintained
+   * incrementally so that the size can be checked in O(1) on the hot path
+   * ({@link #addRDBI}) without iterating over all storages.
+   */
+  private long pendingBlockCount = 0;
+
+  /**
    * If this flag is set then an IBR will be sent by the actor
    * thread after waiting for the IBR timer to elapse.
    */
@@ -138,12 +145,25 @@ class IncrementalBlockReportManager {
 
   /** The timestamp of the last IBR. */
   private volatile long lastIBR;
+
+  /**
+   * Maximum number of pending block entries allowed before the queue is
+   * cleared to prevent the DataNode from running out of memory when the
+   * target NameNode is unreachable. 0 disables the check.
+   */
+  private final long maxPendingBlocks;
+
+  /** An overflow discarded updates that must be reconciled by a full report. */
+  private boolean fullBlockReportRequested;
+
   private DataNodeMetrics dnMetrics;
 
   IncrementalBlockReportManager(
       final long ibrInterval,
+      final long maxPendingBlocks,
       final DataNodeMetrics dnMetrics) {
     this.ibrInterval = ibrInterval;
+    this.maxPendingBlocks = maxPendingBlocks;
     this.lastIBR = monotonicNow() - ibrInterval;
     this.dnMetrics = dnMetrics;
   }
@@ -175,6 +195,8 @@ class IncrementalBlockReportManager {
         reports.add(new StorageReceivedDeletedBlocks(entry.getKey(), rdbi));
       }
     }
+    // All entries have been drained from the map.
+    pendingBlockCount = 0;
 
     /* set blocks to zero */
     this.dnMetrics.resetBlocksInPendingIBR();
@@ -185,11 +207,15 @@ class IncrementalBlockReportManager {
 
   private synchronized void putMissing(StorageReceivedDeletedBlocks[] reports) {
     for (StorageReceivedDeletedBlocks r : reports) {
-      pendingIBRs.get(r.getStorage()).putMissing(r.getBlocks());
+      final PerStorageIBR perStorage = pendingIBRs.get(r.getStorage());
+      if (perStorage != null) {
+        pendingBlockCount += perStorage.putMissing(r.getBlocks());
+      }
     }
     if (reports.length > 0) {
       readyToSend = true;
     }
+    clearIBRsIfNeeded();
   }
 
   /** Send IBRs to namenode. */
@@ -253,10 +279,13 @@ class IncrementalBlockReportManager {
     // There may only be one such entry.
     for (PerStorageIBR perStorage : pendingIBRs.values()) {
       if (perStorage.remove(rdbi.getBlock()) != null) {
+        pendingBlockCount--;
         break;
       }
     }
     getPerStorageIBR(storage).put(rdbi);
+    pendingBlockCount++;
+    clearIBRsIfNeeded();
   }
 
   synchronized void notifyNamenodeBlock(ReceivedDeletedBlockInfo rdbi,
@@ -296,12 +325,42 @@ class IncrementalBlockReportManager {
     }
   }
 
-  void clearIBRs() {
+  synchronized void clearIBRs() {
     pendingIBRs.clear();
+    pendingBlockCount = 0;
+  }
+
+  /** Clear the queue at the configured cap. The caller holds this monitor. */
+  private void clearIBRsIfNeeded() {
+    if (maxPendingBlocks <= 0 || pendingBlockCount < maxPendingBlocks) {
+      return;
+    }
+    LOG.warn("Clearing {} pending IBR block entries because the count reached "
+        + "the limit {}. A full block report is needed to resynchronize the "
+        + "NameNode.", pendingBlockCount, maxPendingBlocks);
+    clearIBRs();
+    readyToSend = false;
+    dnMetrics.resetBlocksInPendingIBR();
+    fullBlockReportRequested = true;
+  }
+
+  /** Transfer an overflow's resynchronization request to the service actor. */
+  synchronized boolean takeFullBlockReportRequest() {
+    boolean requested = fullBlockReportRequested;
+    fullBlockReportRequested = false;
+    return requested;
+  }
+
+  /**
+   * @return the number of pending block entries across all storages.
+   */
+  @VisibleForTesting
+  synchronized long getPendingBlockCount() {
+    return pendingBlockCount;
   }
 
   @VisibleForTesting
-  int getPendingIBRSize() {
+  synchronized int getPendingIBRSize() {
     return pendingIBRs.size();
   }
 }

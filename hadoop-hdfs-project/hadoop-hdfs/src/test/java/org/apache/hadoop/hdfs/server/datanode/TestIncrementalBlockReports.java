@@ -19,6 +19,7 @@ package org.apache.hadoop.hdfs.server.datanode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
@@ -29,8 +30,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Phaser;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.hadoop.fs.FileSystem;
@@ -48,11 +51,12 @@ import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocolPB.DatanodeProtocolClientSideTranslatorPB;
 import org.apache.hadoop.hdfs.server.datanode.fsdataset.FsDatasetSpi;
 import org.apache.hadoop.hdfs.server.namenode.NameNode;
+import org.apache.hadoop.hdfs.server.protocol.BlockReportContext;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeRegistration;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeStorage;
 import org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo;
 import org.apache.hadoop.hdfs.server.protocol.ReceivedDeletedBlockInfo.BlockStatus;
-
+import org.apache.hadoop.hdfs.server.protocol.StorageBlockReport;
 import org.apache.hadoop.hdfs.server.protocol.StorageReceivedDeletedBlocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -85,8 +89,11 @@ public class TestIncrementalBlockReports {
 
   @BeforeEach
   public void startCluster() throws IOException {
-    conf = new HdfsConfiguration();
-    cluster = new MiniDFSCluster.Builder(conf).numDataNodes(DN_COUNT).build();
+    startCluster(new HdfsConfiguration());
+  }
+
+  private void startCluster(Configuration clusterConf) throws IOException {
+    cluster = new MiniDFSCluster.Builder(clusterConf).numDataNodes(DN_COUNT).build();
     singletonNn = cluster.getNameNode();
     singletonDn = cluster.getDataNodes().get(0);
     bpos = singletonDn.getAllBpOs().get(0);
@@ -523,6 +530,72 @@ public class TestIncrementalBlockReports {
           "There should be 1 corrupt replica");
     } finally {
       cluster.shutdown();
+    }
+  }
+
+  private static void queueDeletions(IncrementalBlockReportManager ibr,
+      DatanodeStorage storage, int firstBlockId, int count) {
+    for (int i = 0; i < count; i++) {
+      ibr.addRDBI(new ReceivedDeletedBlockInfo(
+          new Block(firstBlockId + i, 1024, 2000 + i),
+          BlockStatus.DELETED_BLOCK, null), storage);
+    }
+  }
+
+  @Test
+  @Timeout(value = 60)
+  public void testFullBlockReportRetriesAfterIbrOverflow() throws Exception {
+    cluster.shutdown();
+    cluster = null;
+    final int cap = 20;
+    final int batchSize = 12;
+    Configuration capConf = new HdfsConfiguration();
+    capConf.setLong(DFSConfigKeys.DFS_DATANODE_IBR_MAX_PENDING_BLOCKS_KEY, cap);
+    capConf.setLong(DFSConfigKeys.DFS_HEARTBEAT_INTERVAL_KEY, 1);
+    startCluster(capConf);
+    try {
+      cluster.waitActive();
+      DataNodeTestUtils.triggerBlockReport(singletonDn);
+
+      IncrementalBlockReportManager ibr = actor.getIbrManager();
+      DatanodeStorage storage = singletonDn.getFSDataset().getStorage(storageUuid);
+      DatanodeProtocolClientSideTranslatorPB nnSpy = spyOnDnCallsToNn();
+      AtomicInteger ibrAttempts = new AtomicInteger();
+      doAnswer(inv -> {
+        if (ibrAttempts.getAndIncrement() == 0) {
+          // Queuing another batch during the RPC makes requeuing exceed the cap.
+          queueDeletions(ibr, storage, 20000, batchSize);
+        }
+        throw new IOException("Simulated IBR RPC failure");
+      }).when(nnSpy).blockReceivedAndDeleted(
+          any(DatanodeRegistration.class),
+          anyString(),
+          any(StorageReceivedDeletedBlocks[].class));
+
+      AtomicInteger fullReportAttempts = new AtomicInteger();
+      CountDownLatch fullReportSent = new CountDownLatch(1);
+      doAnswer(inv -> {
+        if (fullReportAttempts.getAndIncrement() == 0) {
+          throw new IOException("Simulated full block report RPC failure");
+        }
+        Object response = inv.callRealMethod();
+        fullReportSent.countDown();
+        return response;
+      }).when(nnSpy).blockReport(any(DatanodeRegistration.class),
+          anyString(), any(StorageBlockReport[].class), any(BlockReportContext.class));
+
+      synchronized (ibr) {
+        queueDeletions(ibr, storage, 10000, batchSize);
+        ibr.triggerIBR(true);
+      }
+
+      assertTrue(fullReportSent.await(20, TimeUnit.SECONDS),
+          "The NameNode must receive a full block report after the IBR overflow");
+      assertEquals(1, ibrAttempts.get(), "The overflowing IBR batch must not be retried");
+      assertEquals(0, ibr.getPendingBlockCount());
+    } finally {
+      cluster.shutdown();
+      cluster = null;
     }
   }
 }
