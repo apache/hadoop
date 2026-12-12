@@ -1051,6 +1051,8 @@ public abstract class Server {
     // the priority level assigned by scheduler, 0 by default
     private long clientStateId;
     private boolean isCallCoordinated;
+    private String rpcMethodName;
+    private boolean clientStateIdPreserved;
     // Serialized RouterFederatedStateProto message to
     // store last seen states for multiple namespaces.
     private ByteString federatedNamespaceState;
@@ -1230,6 +1232,30 @@ public abstract class Server {
     public boolean isCallCoordinated() {
       return this.isCallCoordinated;
     }
+
+    /**
+     * Returns the parsed protobuf RPC operation name, or null if unavailable.
+     * Unlike the detailed metrics name, this value is not changed on errors.
+     *
+     * @return operation name from the request header
+     */
+    public String getRpcMethodName() {
+      return rpcMethodName;
+    }
+
+    /** Returns whether the request supplied the state ID used for alignment. */
+    public boolean isClientStateIdPreserved() {
+      return clientStateIdPreserved;
+    }
+
+    void setClientStateIdPreserved(boolean preserved) {
+      this.clientStateIdPreserved = preserved;
+    }
+
+    void setRpcMethodName(String methodName) {
+      this.rpcMethodName = methodName;
+    }
+
 
     @InterfaceStability.Unstable
     public void deferResponse() {
@@ -3076,6 +3102,7 @@ public abstract class Server {
               (ProtobufRpcEngine2.RpcProtobufRequest) call.rpcRequest;
           try {
             methodName = req.getRequestHeader().getMethodName();
+            call.setRpcMethodName(methodName);
             protoName = req.getRequestHeader().getDeclaringClassProtocolName();
             if (alignmentContext.isCoordinatedCall(protoName, methodName)) {
               call.markCallCoordinated(true);
@@ -3083,6 +3110,10 @@ public abstract class Server {
               stateId = alignmentContext.receiveRequestState(
                   header, getMaxIdleTime());
               call.setClientStateId(stateId);
+              // An Active endpoint may clamp the state ID. A later role change
+              // must not turn such a queued call into an aligned Standby read.
+              call.setClientStateIdPreserved(
+                  header.hasStateId() && header.getStateId() == stateId);
               if (header.hasRouterFederatedState()) {
                 call.setFederatedNamespaceState(header.getRouterFederatedState());
               }
@@ -3316,6 +3347,16 @@ public abstract class Server {
              * In case of Observer, it handles only reads, which are
              * commutative.
              */
+            long alignmentTimeoutMs = alignmentContext.getStateAlignmentWaitTimeoutMs();
+            if (alignmentTimeoutMs > 0 &&
+                Time.monotonicNowNanos() - call.getTimestampNanos() >=
+                    TimeUnit.MILLISECONDS.toNanos(alignmentTimeoutMs)) {
+              connDropped = !call.isOpen();
+              call.doResponse(new RetriableException(
+                  "Server did not reach required state " + call.getClientStateId()
+                      + " within " + alignmentTimeoutMs + " ms"), RpcStatusProto.ERROR);
+              continue;
+            }
             // Re-queue the call and continue
             requeueCall(call);
             call = null;

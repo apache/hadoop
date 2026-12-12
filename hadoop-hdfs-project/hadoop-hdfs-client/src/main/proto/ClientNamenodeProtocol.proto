@@ -889,6 +889,7 @@ message HAServiceStateRequestProto {
 
 message HAServiceStateResponseProto {
   required hadoop.common.HAServiceStateProto state = 1;
+  optional bool standbyReadsEnabled = 2 [default = false];
 }
 
 service ClientNamenodeProtocol {

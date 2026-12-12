@@ -378,6 +378,11 @@ public interface HdfsClientConfigKeys {
   interface Failover {
     String PREFIX = HdfsClientConfigKeys.PREFIX + "failover.";
 
+    String STANDBY_READS_ENABLED_KEY = PREFIX + "standby.reads.enabled";
+    boolean STANDBY_READS_ENABLED_DEFAULT = false;
+    String STANDBY_READ_TIMEOUT_KEY = PREFIX + "standby.reads.timeout";
+    long STANDBY_READ_TIMEOUT_DEFAULT = 0;
+
     String  PROXY_PROVIDER_KEY_PREFIX = PREFIX + "proxy.provider";
     String  MAX_ATTEMPTS_KEY = PREFIX + "max.attempts";
     int     MAX_ATTEMPTS_DEFAULT = 15;

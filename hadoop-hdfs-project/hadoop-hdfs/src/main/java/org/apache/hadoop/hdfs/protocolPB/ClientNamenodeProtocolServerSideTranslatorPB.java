@@ -2050,6 +2050,7 @@ public class ClientNamenodeProtocolServerSideTranslatorPB implements
       HAServiceStateResponseProto.Builder builder =
           HAServiceStateResponseProto.newBuilder();
       builder.setState(retState);
+      builder.setStandbyReadsEnabled(server.isStandbyReadEnabled());
       return builder.build();
     } catch (IOException e) {
       throw new ServiceException(e);

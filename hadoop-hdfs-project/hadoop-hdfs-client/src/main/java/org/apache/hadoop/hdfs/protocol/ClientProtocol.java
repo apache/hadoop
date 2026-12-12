@@ -1854,6 +1854,18 @@ public interface ClientProtocol {
   HAServiceProtocol.HAServiceState getHAServiceState() throws IOException;
 
   /**
+   * Local capability accessor, not a separate RPC. Client translators return
+   * the capability advertised by the last successful HA state probe. Missing
+   * capability on an older server means false; callers must probe first.
+   * @return whether coordinated Standby reads are enabled on the endpoint
+   */
+  @Idempotent
+  default boolean isStandbyReadEnabled() {
+    return false;
+  }
+
+
+  /**
    * Called by client to wait until the server has reached the state id of the
    * client. The client and server state id are given by client side and server
    * side alignment context respectively. This can be a blocking call.
