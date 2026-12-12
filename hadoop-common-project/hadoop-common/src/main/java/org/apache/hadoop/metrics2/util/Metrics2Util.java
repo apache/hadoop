@@ -50,7 +50,7 @@ public class Metrics2Util {
 
     @Override
     public int compareTo(NameValuePair other) {
-      return (int) (value - other.value);
+      return Long.compare(value, other.value);
     }
 
     @Override
