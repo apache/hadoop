@@ -996,6 +996,29 @@ public class RouterAsyncClientProtocol extends RouterClientProtocol {
   }
 
   @Override
+  public boolean refreshTopology(String ipAddr) throws IOException {
+    rpcServer.checkOperation(NameNode.OperationCategory.UNCHECKED);
+
+    RemoteMethod method = new RemoteMethod(
+        "refreshTopology", new Class<?>[] {String.class}, ipAddr);
+    final Set<FederationNamespaceInfo> nss = namenodeResolver.getNamespaces();
+    rpcClient.invokeConcurrent(nss, method, true, true, boolean.class);
+    asyncApply(o -> {
+      Map<FederationNamespaceInfo, Boolean> ret =
+          (Map<FederationNamespaceInfo, Boolean>) o;
+      boolean success = true;
+      for (boolean s : ret.values()) {
+        if (!s) {
+          success = false;
+          break;
+        }
+      }
+      return success;
+    });
+    return asyncReturn(boolean.class);
+  }
+
+  @Override
   public RollingUpgradeInfo rollingUpgrade(HdfsConstants.RollingUpgradeAction action)
       throws IOException {
     rpcServer.checkOperation(NameNode.OperationCategory.READ);

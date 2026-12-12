@@ -2473,6 +2473,21 @@ public class DFSClient implements java.io.Closeable, RemotePeerFactory,
   }
 
   /**
+   * Refresh the network location of a datanode.
+   * See {@link ClientProtocol#refreshTopology(String)}
+   * for more details.
+   * @param ipAddr the IP address or the host name of the datanode to refresh
+   * @return true if refresh is successful, false otherwise.
+   * @throws IOException If an I/O error occurred
+   */
+  public boolean refreshTopology(String ipAddr) throws IOException {
+    checkOpen();
+    try (TraceScope ignored = tracer.newScope("refreshTopology")) {
+      return namenode.refreshTopology(ipAddr);
+    }
+  }
+
+  /**
    * Dumps DFS data structures into specified file.
    *
    * @see ClientProtocol#metaSave(String)
