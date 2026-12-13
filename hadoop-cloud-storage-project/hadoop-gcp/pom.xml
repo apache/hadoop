@@ -463,21 +463,21 @@
       <dependency>
         <groupId>com.google.guava</groupId>
         <artifactId>guava</artifactId>
-        <version>33.4.0-jre</version>
+        <version>33.6.0-jre</version>
       </dependency>
       <dependency>
         <groupId>com.google.protobuf</groupId>
         <artifactId>protobuf-java</artifactId>
-        <version>3.25.5</version>
+        <version>4.33.6</version>
       </dependency>
       <!--
-      Upgrade OpenTelemetry to 1.59.0. Earlier versions produced a JEP 238
-      multi-release jar, which would complicate shading.
+      Keep OpenTelemetry aligned with the GCS SDK so its shaded classes
+      and dependencies use the same API version.
       -->
       <dependency>
         <groupId>io.opentelemetry</groupId>
         <artifactId>opentelemetry-bom</artifactId>
-        <version>1.59.0</version>
+        <version>1.62.0</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
