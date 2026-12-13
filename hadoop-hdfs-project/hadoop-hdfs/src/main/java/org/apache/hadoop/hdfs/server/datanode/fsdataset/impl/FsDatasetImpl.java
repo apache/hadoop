@@ -281,7 +281,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   private static String blockPoolId = "";
 
   // Make limited notify times from DirectoryScanner to NameNode.
-  private long maxDirScannerNotifyCount;
+  private final long maxDirScannerNotifyCount;
   private long curDirScannerNotifyCount;
   private long lastDirScannerNotifyTime;
   private volatile long lastDirScannerFinishTime;
@@ -389,7 +389,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
     maxDirScannerNotifyCount = conf.getLong(
         DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_MAX_NOTIFY_COUNT_KEY,
         DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_MAX_NOTIFY_COUNT_DEFAULT);
-    lastDirScannerNotifyTime = System.currentTimeMillis();
+    lastDirScannerNotifyTime = Time.monotonicNow();
   }
 
   /**
@@ -2822,7 +2822,7 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
             .build();
         volumeMap.add(bpid, diskBlockInfo);
         if (curDirScannerNotifyCount < maxDirScannerNotifyCount) {
-          maxDirScannerNotifyCount++;
+          curDirScannerNotifyCount++;
           datanode.notifyNamenodeReceivedBlock(
               new ExtendedBlock(bpid, diskBlockInfo), null,
               vol.getStorageID(), vol.isTransientStorage());
@@ -3838,6 +3838,11 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
   @Override
   public void setLastDirScannerFinishTime(long time) {
     this.lastDirScannerFinishTime = time;
+  }
+
+  @VisibleForTesting
+  long getCurDirScannerNotifyCount() {
+    return curDirScannerNotifyCount;
   }
 
   @Override
