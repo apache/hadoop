@@ -668,6 +668,10 @@ public class TestEditLogRace {
         // spammers to overflow the edit queue, then waits for a permit
         // from blockerSemaphore that will be released at the bottom of
         // this loop.
+        // Read the txid before submitting the blocking edit: once that edit
+        // gets its txid it holds the edit log monitor and the txid stops
+        // advancing, so a later read could never observe the txid passing it.
+        final long startTxId = editLog.getLastWrittenTxIdWithoutLock();
         Future<Void> blockingEdit = executor.submit(new Callable<Void>() {
           @Override
           public Void call() throws Exception {
@@ -680,7 +684,6 @@ public class TestEditLogRace {
         });
 
         // wait for spammers to seize up the edit log.
-        long startTxId = editLog.getLastWrittenTxIdWithoutLock();
         final long[] txIds = { startTxId, startTxId, startTxId };
         GenericTestUtils.waitFor(new Supplier<Boolean>() {
           @Override
@@ -734,6 +737,12 @@ public class TestEditLogRace {
       editLog.logSyncAll();
     } finally {
       LOG.info("Closing nn");
+      // If the test failed while an edit is parked in the blocking answer, it
+      // still holds the edit log monitor (in async mode on the edit log's own
+      // thread, which shutdownNow() does not interrupt), and closing the
+      // namesystem would hang. Let it and the spammers finish.
+      done.set(true);
+      blockerSemaphore.release(Integer.MAX_VALUE / 2);
       executor.shutdownNow();
       if (namesystem != null) {
         namesystem.getFSImage().getStorage().close();
