@@ -114,6 +114,36 @@ public class TestHostFileManager {
   }
 
   @Test
+  public void testCombinedHostsAliasSharedByEntriesOnDifferentPorts() throws IOException {
+    InetAddress v4a = InetAddress.getByName("192.0.2.1");
+    InetAddress v4b = InetAddress.getByName("192.0.2.2");
+    InetAddress v6 = InetAddress.getByName("2001:db8::1");
+    DatanodeAdminProperties byV4a = new DatanodeAdminProperties();
+    byV4a.setHostName("192.0.2.1");
+    byV4a.setPort(9866);
+    DatanodeAdminProperties byV4b = new DatanodeAdminProperties();
+    byV4b.setHostName("192.0.2.2");
+    byV4b.setPort(9867);
+    byV4b.setUpgradeDomain("ud2");
+    // Both entries list the same IPv6 alias; the match must not depend on their order.
+    for (boolean aFirst : new boolean[] {true, false}) {
+      CombinedHostFileManager.HostProperties props = new CombinedHostFileManager.HostProperties();
+      if (aFirst) {
+        props.add(v4a, byV4a, Collections.singletonList(v6));
+        props.add(v4b, byV4b, Collections.singletonList(v6));
+      } else {
+        props.add(v4b, byV4b, Collections.singletonList(v6));
+        props.add(v4a, byV4a, Collections.singletonList(v6));
+      }
+      assertEquals(v4a, props.entryAddress(new InetSocketAddress(v6, 9866)));
+      assertEquals(v4b, props.entryAddress(new InetSocketAddress(v6, 9867)));
+      assertTrue(props.isIncluded(new InetSocketAddress(v6, 9867)));
+      assertEquals("ud2", props.getUpgradeDomain(new InetSocketAddress(v6, 9867)));
+      assertFalse(props.isIncluded(new InetSocketAddress(v6, 9999)));
+    }
+  }
+
+  @Test
   public void testCombinedHostsLoopbackHasNoAliases() throws IOException {
     InetAddress loopback = InetAddress.getByName("127.0.0.1");
     assertEquals(Collections.emptyList(),

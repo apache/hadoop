@@ -19,6 +19,7 @@ package org.apache.hadoop.hdfs.server.blockmanagement;
 
 import org.apache.hadoop.classification.VisibleForTesting;
 import org.apache.hadoop.thirdparty.com.google.common.collect.HashMultimap;
+import org.apache.hadoop.thirdparty.com.google.common.collect.LinkedHashMultimap;
 import org.apache.hadoop.thirdparty.com.google.common.collect.Multimap;
 import org.apache.hadoop.thirdparty.com.google.common.collect.UnmodifiableIterator;
 import org.apache.hadoop.thirdparty.com.google.common.net.InetAddresses;
@@ -40,7 +41,6 @@ import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 
@@ -70,10 +70,10 @@ public class CombinedHostFileManager extends HostConfigManager {
   static class HostProperties {
     private Multimap<InetAddress, DatanodeAdminProperties> allDNs =
         HashMultimap.create();
-    // Other addresses of a listed host, mapped to the address it is listed
+    // Other addresses of a listed host, mapped to the addresses it is listed
     // under, so a dual-stack datanode matches its entry whichever address
     // family it registers from.
-    private final Map<InetAddress, InetAddress> aliases = new HashMap<>();
+    private final Multimap<InetAddress, InetAddress> aliases = LinkedHashMultimap.create();
     // optimization. If every node in the file isn't in service, it implies
     // any node is allowed to register with nn. This is equivalent to having
     // an empty "include" file.
@@ -87,7 +87,7 @@ public class CombinedHostFileManager extends HostConfigManager {
         DatanodeAdminProperties properties, Collection<InetAddress> others) {
       allDNs.put(addr, properties);
       for (InetAddress other : others) {
-        aliases.putIfAbsent(other, addr);
+        aliases.put(other, addr);
       }
       if (properties.getAdminState().equals(
           AdminStates.NORMAL)) {
@@ -97,13 +97,14 @@ public class CombinedHostFileManager extends HostConfigManager {
 
     /**
      * @return the address the hosts file lists this datanode under. An entry
-     *     for its own address wins over an alias, if the entry's port matches.
+     *     for its own address wins over an alias; otherwise the first alias
+     *     whose entry's port matches.
      */
     synchronized InetAddress entryAddress(InetSocketAddress address) {
       InetAddress addr = address.getAddress();
-      InetAddress listed = aliases.get(addr);
-      return listed == null || matchesPort(addr, address.getPort())
-          || !matchesPort(listed, address.getPort()) ? addr : listed;
+      int port = address.getPort();
+      return matchesPort(addr, port) ? addr
+          : aliases.get(addr).stream().filter(a -> matchesPort(a, port)).findFirst().orElse(addr);
     }
 
     private boolean matchesPort(InetAddress addr, int port) {
