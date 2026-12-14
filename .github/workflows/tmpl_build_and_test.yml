@@ -207,7 +207,7 @@ jobs:
           ./mvnw $MAVEN_ARGS dependency:resolve-plugins -Dsilent=true
       - name: Build
         shell: bash
-        run: ./mvnw $MAVEN_ARGS clean install -DskipTests
+        run: ./mvnw $MAVEN_ARGS clean install -Dtest=void
       - name: Store own jars for tests
         if:  ${{ inputs.save-build-artifacts }}
         uses: actions/upload-artifact@v7
