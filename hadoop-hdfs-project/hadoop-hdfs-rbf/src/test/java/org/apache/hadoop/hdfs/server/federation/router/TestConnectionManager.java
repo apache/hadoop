@@ -60,7 +60,11 @@ public class TestConnectionManager {
   private static final UserGroupInformation TEST_USER3 =
       UserGroupInformation.createUserForTesting("user3", TEST_GROUP);
   private static final String TEST_NN_ADDRESS = "nn1:8080";
-  private static final String UNRESOLVED_TEST_NN_ADDRESS = "unknownhost:8080";
+  // RFC 6761 reserves the ".invalid" TLD, so this name never resolves, even on
+  // networks whose DNS search domains or wildcard records resolve a bare
+  // single-label name such as "unknownhost".
+  private static final String UNRESOLVED_TEST_NN_ADDRESS =
+      "unknownhost.invalid:8080";
 
   @Before
   public void setup() throws Exception {
@@ -83,6 +87,9 @@ public class TestConnectionManager {
 
   @Test
   public void testCleanup() throws Exception {
+    // This test calls cleanup() itself; stop the background cleaner so it
+    // cannot remove connections before the pool size checks.
+    connManager.closeConnectionCleaner();
     Map<ConnectionPoolId, ConnectionPool> poolMap = connManager.getPools();
 
     ConnectionPool pool1 = new ConnectionPool(conf, TEST_NN_ADDRESS, TEST_USER1,
@@ -198,7 +205,7 @@ public class TestConnectionManager {
 
   @Test
   public void testGetConnectionWithException() throws Exception {
-    String exceptionCause = "java.net.UnknownHostException: unknownhost";
+    String exceptionCause = "java.net.UnknownHostException: unknownhost.invalid";
     exceptionRule.expect(IllegalArgumentException.class);
     exceptionRule.expectMessage(exceptionCause);
 
@@ -355,7 +362,7 @@ public class TestConnectionManager {
   }
 
   @Test
-  public void testConfigureConnectionActiveRatio() throws IOException {
+  public void testConfigureConnectionActiveRatio() throws Exception {
     // test 1 conn below the threshold and these conns are closed
     testConnectionCleanup(0.8f, 10, 7, 9);
 
@@ -364,13 +371,16 @@ public class TestConnectionManager {
   }
 
   private void testConnectionCleanup(float ratio, int totalConns,
-      int activeConns, int leftConns) throws IOException {
+      int activeConns, int leftConns) throws Exception {
     Configuration tmpConf = new Configuration();
     // Set dfs.federation.router.connection.min-active-ratio
     tmpConf.setFloat(
         RBFConfigKeys.DFS_ROUTER_NAMENODE_CONNECTION_MIN_ACTIVE_RATIO, ratio);
     ConnectionManager tmpConnManager = new ConnectionManager(tmpConf);
     tmpConnManager.start();
+    // This test calls cleanup() itself; stop the background cleaner so it
+    // cannot remove connections before the pool size checks.
+    tmpConnManager.closeConnectionCleaner();
 
     // Create one new connection pool
     tmpConnManager.getConnection(TEST_USER1, TEST_NN_ADDRESS,
