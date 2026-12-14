@@ -165,7 +165,8 @@ jobs:
           FROM ${IMAGE_URL}-base
           RUN rm -f /var/log/faillog /var/log/lastlog
           RUN groupadd --non-unique -g ${GROUP_ID} ${USER}
-          RUN useradd -g ${GROUP_ID} -u ${USER_ID} -k /root -m ${USER}
+          # home dir set per https://docs.github.com/en/actions/reference/runners/github-hosted-runners#docker-container-filesystem
+          RUN useradd -g ${GROUP_ID} -u ${USER_ID} --home-dir /github/home -M ${USER}
           RUN echo "${USER} ALL=NOPASSWD: ALL" > "/etc/sudoers.d/hadoop-build-${USER_ID}"
           UserSpecificDocker
       - name: Build and push ${{ inputs.os }} build image for ${{ inputs.branch }}
@@ -188,12 +189,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Set Maven environment
-        shell: bash
-        run: |
-          set -x
-          echo "MAVEN_USER_HOME=$HOME/.m2" >> "$GITHUB_ENV"
-          echo "MAVEN_ARGS=$MAVEN_ARGS -Duser.home=$HOME" >> "$GITHUB_ENV"
       - name: Setup JDK ${{ inputs.java }}
         id: setup-java
         uses: actions/setup-java@v6
@@ -360,12 +355,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Set Maven environment
-        shell: bash
-        run: |
-          set -x
-          echo "MAVEN_USER_HOME=$HOME/.m2" >> "$GITHUB_ENV"
-          echo "MAVEN_ARGS=$MAVEN_ARGS -Duser.home=$HOME" >> "$GITHUB_ENV"
       - name: Setup JDK ${{ inputs.java }}
         uses: actions/setup-java@v6
         with:
