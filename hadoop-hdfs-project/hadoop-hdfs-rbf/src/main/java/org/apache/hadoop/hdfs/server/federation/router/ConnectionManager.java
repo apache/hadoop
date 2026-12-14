@@ -173,9 +173,29 @@ public class ConnectionManager {
     }
   }
 
+  /**
+   * Stop the connection creator thread and wait for it to exit. Interrupting
+   * it is not enough: a creator blocked in take() can still dequeue a pool
+   * offered after the interrupt if it is signalled before it sees the
+   * interrupt.
+   */
   @VisibleForTesting
-  public void closeConnectionCreator(){
+  public void closeConnectionCreator() throws InterruptedException {
     this.creator.shutdown();
+    this.creator.join();
+  }
+
+  /**
+   * Stop the periodic cleaner and wait for it to exit. start() schedules the
+   * first cleanup with no initial delay, so without this it can run at any
+   * time after start() and remove connections a caller has just added.
+   */
+  @VisibleForTesting
+  public void closeConnectionCleaner() throws InterruptedException {
+    this.cleaner.shutdown();
+    if (!this.cleaner.awaitTermination(1, TimeUnit.MINUTES)) {
+      throw new IllegalStateException("Connection cleaner did not terminate");
+    }
   }
 
   /**
