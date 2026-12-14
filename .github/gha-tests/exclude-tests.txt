@@ -41,9 +41,6 @@
 **/org/apache/hadoop/hdfs/server/namenode/ha/TestObserverReadProxyProvider.java
 **/org/apache/hadoop/hdfs/server/namenode/web/resources/TestWebHdfsDataLocality.java
 
-# hadoop-yarn-common
-**/org/apache/hadoop/yarn/util/TestProcfsBasedProcessTree.java
-
 # hadoop-yarn-server-common
 **/org/apache/hadoop/yarn/server/federation/policies/router/TestPriorityRouterPolicy.java
 
@@ -62,9 +59,7 @@
 **/org/apache/hadoop/yarn/server/nodemanager/TestNodeManagerResync.java
 **/org/apache/hadoop/yarn/server/nodemanager/TestNodeStatusUpdater.java
 **/org/apache/hadoop/yarn/server/nodemanager/amrmproxy/TestFederationInterceptor.java
-**/org/apache/hadoop/yarn/server/nodemanager/containermanager/launcher/TestContainerLaunch.java
 **/org/apache/hadoop/yarn/server/nodemanager/containermanager/logaggregation/TestLogAggregationService.java
-**/org/apache/hadoop/yarn/server/nodemanager/containermanager/monitor/TestContainersMonitor.java
 
 # hadoop-yarn-client
 **/org/apache/hadoop/yarn/client/api/impl/TestAMRMClient.java

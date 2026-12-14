@@ -192,7 +192,10 @@ jobs:
     needs: [ precondition, build-image ]
     container:
       image: ${{ needs.precondition.outputs.build_image_url }}
-      options: --user ${{ needs.build-image.outputs.uid }}
+      # --init: GHA starts job containers with `tail -f /dev/null` as PID 1, which
+      # never reaps orphaned processes. Tests that kill process trees would then see
+      # the killed processes as zombies that are still "alive".
+      options: --init --user ${{ needs.build-image.outputs.uid }}
     strategy:
       fail-fast: false
       max-parallel: 8
