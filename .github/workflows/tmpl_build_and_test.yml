@@ -225,9 +225,8 @@ jobs:
       - name: Delete own jars from repo (except thirdparty)
         if: ${{ inputs.write-java-cache }}
         run: |
-          mv -v ~/.m2/repository/org/apache/hadoop/thirdparty ./
-          rm -fr ~/.m2/repository/org/apache/hadoop/*
-          mv -v thirdparty ~/.m2/repository/org/apache/hadoop/
+          find ~/.m2/repository/org/apache/hadoop -mindepth 1 -maxdepth 1 \
+            ! -name thirdparty -exec rm -rf -- {} +
   test:
     if: contains(fromJSON(inputs.jobs), 'test')
     name: test ${{ matrix.comment }}
