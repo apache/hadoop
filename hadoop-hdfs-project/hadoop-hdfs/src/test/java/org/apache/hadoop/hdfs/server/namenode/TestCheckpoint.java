@@ -22,7 +22,7 @@ import static org.apache.hadoop.hdfs.server.namenode.FSImageTestUtil.assertNNHas
 import static org.apache.hadoop.hdfs.server.namenode.FSImageTestUtil.getNameNodeCurrentDirs;
 import static org.apache.hadoop.hdfs.server.namenode.ImageServlet.RECENT_IMAGE_CHECK_ENABLED;
 import static org.apache.hadoop.test.MetricsAsserts.assertCounterGt;
-import static org.apache.hadoop.test.MetricsAsserts.assertGaugeGt;
+import static org.apache.hadoop.test.MetricsAsserts.assertGaugeGte;
 import static org.apache.hadoop.test.MetricsAsserts.getMetrics;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -1050,11 +1050,6 @@ public class TestCheckpoint {
           replication, seed);
       checkFile(fileSys, file1, replication);
 
-      for(int i=0; i < 1000; i++) {
-        fileSys.mkdirs(tmpDir);
-        fileSys.delete(tmpDir, true);
-      }
-
       //
       // Take a checkpoint
       //
@@ -1065,9 +1060,13 @@ public class TestCheckpoint {
       assertCounterGt("GetImageNumOps", 0, rb);
       assertCounterGt("GetEditNumOps", 0, rb);
       assertCounterGt("PutImageNumOps", 0, rb);
-      assertGaugeGt("GetImageAvgTime", 0.0, rb);
-      assertGaugeGt("GetEditAvgTime", 0.0, rb);
-      assertGaugeGt("PutImageAvgTime", 0.0, rb);
+      // ImageServlet measures transfer time in milliseconds, so a fast local
+      // transfer can legitimately take 0 ms. Since HADOOP-18502, MutableStat
+      // also reports 0 for an interval with no new samples. Thus, we use
+      // assertGaugeGte() for the AvgTime gauges.
+      assertGaugeGte("GetImageAvgTime", 0.0, rb);
+      assertGaugeGte("GetEditAvgTime", 0.0, rb);
+      assertGaugeGte("PutImageAvgTime", 0.0, rb);
     } finally {
       fileSys.close();
       cleanup(secondary);
