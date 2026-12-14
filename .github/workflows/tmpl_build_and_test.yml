@@ -204,6 +204,8 @@ jobs:
         if: ${{ steps.setup-java.outputs.cache-hit != 'true' && inputs.write-java-cache }}
         shell: bash
         run: |
+          # Revisit dependency:go-offline after apache/maven-dependency-plugin#1803
+          # is released. It ignores exclusions and pulls in jdk.tools:1.6 via hadoop-bos.
           ./mvnw $MAVEN_ARGS dependency:resolve-plugins -Dsilent=true
       - name: Build
         shell: bash
