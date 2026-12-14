@@ -42,7 +42,7 @@ jobs:
     with:
       java: 17
       os: ubuntu_24
-      jobs: '[ "build-only" ]'
+      jobs: '[ "build" ]'
       write-java-cache: true
       save-build-artifacts: true
 
@@ -66,9 +66,9 @@ jobs:
     with:
       java: 21
       os: rockylinux_8
-      jobs: '[ "build-only" ]'
+      jobs: '[ "build" ]'
 
-  debian-13-java25-build-only:
+  debian-13-java25-build:
     needs:
       - ubuntu_24-java17-build
     permissions:
@@ -77,4 +77,4 @@ jobs:
     with:
       java: 25
       os: debian_13
-      jobs: '[ "build-only" ]'
+      jobs: '[ "build" ]'

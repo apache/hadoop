@@ -35,12 +35,11 @@ on:
         description: Operating system to run the build on
         default: ubuntu_24
       jobs:
-        required: false
+        required: true
         type: string
         description: >-
           Jobs to run, and should be in JSON Array format.
-          Candidates: "build-only", "build-and-test".
-        default: '[ "build-and-test" ]'
+          Candidates: "build", "test".
       write-java-cache:
         required: false
         type: boolean
@@ -112,7 +111,7 @@ jobs:
           echo "uid=$(id -u)" >> $GITHUB_OUTPUT
           echo "gid=$(id -g)" >> $GITHUB_OUTPUT
   build-image:
-    if: contains(fromJSON(inputs.jobs), 'build') || contains(fromJSON(inputs.jobs), 'build-only')
+    if: contains(fromJSON(inputs.jobs), 'build')
     runs-on: ubuntu-24.04
     needs: [ precondition ]
     # Security: this does not leak write access for our image repository to
@@ -178,7 +177,7 @@ jobs:
           push: true
           tags: ${{ needs.precondition.outputs.build_image_url }}
   build:
-    if: contains(fromJSON(inputs.jobs), 'build') || contains(fromJSON(inputs.jobs), 'build-only')
+    if: contains(fromJSON(inputs.jobs), 'build')
     runs-on: ubuntu-24.04
     needs: [ precondition, build-image ]
     container:
