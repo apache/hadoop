@@ -19,6 +19,7 @@
 package org.apache.hadoop.io.compress.zstd;
 
 import com.github.luben.zstd.ZstdDecompressCtx;
+import com.github.luben.zstd.ZstdException;
 import com.github.luben.zstd.ZstdInputStream;
 import org.apache.hadoop.io.compress.Decompressor;
 import org.apache.hadoop.io.compress.DirectDecompressor;
@@ -27,7 +28,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 
 /**
- * A {@link Decompressor} based on the Zstandard compression algorithm.
+ * A {@link Decompressor} based on the Zstandard compression algorithm,
  * backed by the <a href="https://github.com/luben/zstd-jni">zstd-jni</a> library.
  */
 public class ZStandardDecompressor implements Decompressor {
@@ -40,8 +41,13 @@ public class ZStandardDecompressor implements Decompressor {
   private int userBufOff = 0, userBufferBytesToConsume = 0;
   private boolean finished;
   private int remaining = 0;
+  // The last call filled the output buffer, so zstd may still hold decoded
+  // bytes; drain them before asking for more input.
+  private boolean outputPending;
+  // zstd failed; its context is undefined until reset().
+  private boolean failed;
 
-  /** zstd-jni decompression context; non-null only when using zstd-jni backend. */
+  /** zstd-jni decompression context; null after {@link #end()}. */
   private ZstdDecompressCtx zstdJniCtx = null;
 
   public static int getRecommendedBufferSize() {
@@ -116,7 +122,7 @@ public class ZStandardDecompressor implements Decompressor {
   @Override
   public boolean needsInput() {
     // Consume remaining compressed data?
-    if (uncompressedDirectBuf.remaining() > 0) {
+    if (uncompressedDirectBuf.remaining() > 0 || outputPending) {
       return false;
     }
 
@@ -149,6 +155,7 @@ public class ZStandardDecompressor implements Decompressor {
   public int decompress(byte[] b, int off, int len)
       throws IOException {
     checkStream();
+    checkNotFailed();
     if (b == null) {
       throw new NullPointerException();
     }
@@ -162,22 +169,27 @@ public class ZStandardDecompressor implements Decompressor {
       return populateUncompressedBuffer(b, off, len, n);
     }
 
-    // Re-initialize the output direct buffer
-    uncompressedDirectBuf.rewind();
-    uncompressedDirectBuf.limit(directBufferSize);
-
-    if (compressedDirectBufOff < bytesInCompressedBuffer) {
-      compressedDirectBuf.position(compressedDirectBufOff);
+    // Call zstd without new input only to drain pending output: zstd fails
+    // after repeated calls that make no progress.
+    if (compressedDirectBufOff < bytesInCompressedBuffer || outputPending) {
       compressedDirectBuf.limit(bytesInCompressedBuffer);
+      compressedDirectBuf.position(compressedDirectBufOff);
       uncompressedDirectBuf.position(0);
       uncompressedDirectBuf.limit(directBufferSize);
 
-      boolean done = zstdJniCtx.decompressDirectByteBufferStream(
-          uncompressedDirectBuf, compressedDirectBuf);
+      boolean done;
+      try {
+        done = zstdJniCtx.decompressDirectByteBufferStream(
+            uncompressedDirectBuf, compressedDirectBuf);
+      } catch (ZstdException e) {
+        failed = true;
+        throw new IOException(e.getMessage(), e);
+      }
 
       compressedDirectBufOff = compressedDirectBuf.position();
       remaining = bytesInCompressedBuffer - compressedDirectBufOff;
       n = uncompressedDirectBuf.position();
+      outputPending = !done && n == directBufferSize;
 
       // Mark finished only when the frame is done AND no more bytes remain
       // (compressedDirectBuf may hold additional concatenated frames).
@@ -186,12 +198,6 @@ public class ZStandardDecompressor implements Decompressor {
       } else if (remaining > 0 && finished) {
         finished = false;
       }
-
-      // Restore limit so setInputFromSavedData() can rewind+put on next call.
-      // There is possible that `decompressDirectByteBufferStream` throws exception
-      // on decompressing corrupt data, code won't reach here, the caller must
-      // call `reset` to clear the state before resuing this decompressor.
-      compressedDirectBuf.limit(directBufferSize);
     } else {
       n = 0;
     }
@@ -226,6 +232,8 @@ public class ZStandardDecompressor implements Decompressor {
     zstdJniCtx.reset();
     remaining = 0;
     finished = false;
+    outputPending = false;
+    failed = false;
     compressedDirectBufOff = 0;
     bytesInCompressedBuffer = 0;
     compressedDirectBuf.limit(directBufferSize);
@@ -255,17 +263,30 @@ public class ZStandardDecompressor implements Decompressor {
     }
   }
 
+  private void checkNotFailed() throws IOException {
+    if (failed) {
+      throw new IOException("zstd decompression failed earlier; call reset() before reuse");
+    }
+  }
+
   private int populateUncompressedBuffer(byte[] b, int off, int len, int n) {
     n = Math.min(n, len);
     uncompressedDirectBuf.get(b, off, n);
     return n;
   }
 
-  int inflateDirect(ByteBuffer src, ByteBuffer dst) {
+  int inflateDirect(ByteBuffer src, ByteBuffer dst) throws IOException {
     assert (this instanceof ZStandardDecompressor.ZStandardDirectDecompressor);
+    checkNotFailed();
 
     int origDstPos = dst.position();
-    boolean done = zstdJniCtx.decompressDirectByteBufferStream(dst, src);
+    boolean done;
+    try {
+      done = zstdJniCtx.decompressDirectByteBufferStream(dst, src);
+    } catch (ZstdException e) {
+      failed = true;
+      throw new IOException(e.getMessage(), e);
+    }
     remaining = src.limit() - src.position();
     // Mirror decompress(): only mark finished when the frame is done AND no
     // more bytes remain (src may contain additional concatenated frames).
@@ -278,8 +299,8 @@ public class ZStandardDecompressor implements Decompressor {
   }
 
   /**
-   * A {@link DirectDecompressor} for ZStandard
-   * <a href="https://github.com/facebook/zstd">Zstandard</a>
+   * A {@link DirectDecompressor} for
+   * <a href="https://github.com/facebook/zstd">Zstandard</a>.
    */
   public static class ZStandardDirectDecompressor
       extends ZStandardDecompressor implements DirectDecompressor {

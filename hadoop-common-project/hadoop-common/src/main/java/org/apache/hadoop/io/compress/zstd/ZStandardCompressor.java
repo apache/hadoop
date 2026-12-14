@@ -20,6 +20,7 @@ package org.apache.hadoop.io.compress.zstd;
 
 import com.github.luben.zstd.EndDirective;
 import com.github.luben.zstd.ZstdCompressCtx;
+import com.github.luben.zstd.ZstdException;
 import com.github.luben.zstd.ZstdOutputStream;
 import org.apache.hadoop.classification.VisibleForTesting;
 import org.apache.hadoop.conf.Configuration;
@@ -54,6 +55,8 @@ public class ZStandardCompressor implements Compressor {
   private boolean finish, finished;
   private long bytesRead = 0;
   private long bytesWritten = 0;
+  // zstd failed; its context is undefined until reset().
+  private boolean failed;
 
   private ZstdCompressCtx zstdJniCtx = null;
 
@@ -201,6 +204,9 @@ public class ZStandardCompressor implements Compressor {
   @Override
   public int compress(byte[] b, int off, int len) throws IOException {
     checkStream();
+    if (failed) {
+      throw new IOException("zstd compression failed earlier; call reset() before reuse");
+    }
     if (b == null) {
       throw new NullPointerException();
     }
@@ -214,6 +220,12 @@ public class ZStandardCompressor implements Compressor {
       n = Math.min(n, len);
       compressedDirectBuf.get(b, off, n);
       return n;
+    }
+
+    // After finish(), callers loop on compress() without needsInput(), so
+    // stage pending user input here as well.
+    if (!keepUncompressedBuf && userBufLen > 0) {
+      setInputFromSavedData();
     }
 
     // Always invoke the streaming API - even with empty input - so internally
@@ -237,8 +249,14 @@ public class ZStandardCompressor implements Compressor {
     // 3. END + workers >= 1: same as FLUSH but also closes the frame. Same
     //      blocking behavior.
     EndDirective endOp = shouldEnd ? EndDirective.END : EndDirective.CONTINUE;
-    boolean done = zstdJniCtx.compressDirectByteBufferStream(
-        compressedDirectBuf, uncompressedDirectBuf, endOp);
+    boolean done;
+    try {
+      done = zstdJniCtx.compressDirectByteBufferStream(
+          compressedDirectBuf, uncompressedDirectBuf, endOp);
+    } catch (ZstdException e) {
+      failed = true;
+      throw new IOException(e.getMessage(), e);
+    }
 
     int newOff = uncompressedDirectBuf.position();
     n = compressedDirectBuf.position();
@@ -299,6 +317,7 @@ public class ZStandardCompressor implements Compressor {
     zstdJniCtx.setWorkers(workers);
     finish = false;
     finished = false;
+    failed = false;
     bytesRead = 0;
     bytesWritten = 0;
     uncompressedDirectBuf.clear();
