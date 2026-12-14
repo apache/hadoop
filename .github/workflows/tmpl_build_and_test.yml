@@ -202,7 +202,7 @@ jobs:
           distribution: zulu
           java-version: ${{ inputs.java }}
           cache: 'maven'
-          cache-read-only: ${{ inputs.write-java-cache }}
+          cache-read-only: ${{ !inputs.write-java-cache }}
           cache-jdk: false
           check-latest: false
           show-download-progress: true
