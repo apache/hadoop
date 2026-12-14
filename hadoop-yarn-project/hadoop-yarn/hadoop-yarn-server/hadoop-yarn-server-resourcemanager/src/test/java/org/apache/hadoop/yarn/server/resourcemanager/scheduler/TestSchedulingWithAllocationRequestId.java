@@ -21,6 +21,7 @@ package org.apache.hadoop.yarn.server.resourcemanager.scheduler;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.hadoop.yarn.api.protocolrecords.AllocateResponse;
@@ -255,14 +256,21 @@ public class TestSchedulingWithAllocationRequestId
 
   private AllocateResponse waitForAllocResponse(MockRM rm, MockAM am, MockNM nm,
       int size) throws Exception {
+    // The scheduler may spread the containers over several node heartbeats,
+    // and each AM heartbeat only returns the containers allocated since the
+    // previous one, so collect them across heartbeats.
     AllocateResponse allocResponse = am.doHeartbeat();
-    while (allocResponse.getAllocatedContainers().size() < size) {
+    List<Container> allocated =
+        new ArrayList<>(allocResponse.getAllocatedContainers());
+    while (allocated.size() < size) {
       LOG.info("Waiting for containers to be created for app...");
       nm.nodeHeartbeat(true);
       ((AbstractYarnScheduler) rm.getResourceScheduler()).update();
       Thread.sleep(100);
       allocResponse = am.doHeartbeat();
+      allocated.addAll(allocResponse.getAllocatedContainers());
     }
+    allocResponse.setAllocatedContainers(allocated);
     return allocResponse;
   }
 
