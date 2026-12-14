@@ -186,6 +186,19 @@ public class ConnectionManager {
   }
 
   /**
+   * Stop the periodic cleaner and wait for it to exit. start() schedules the
+   * first cleanup with no initial delay, so without this it can run at any
+   * time after start() and remove connections a caller has just added.
+   */
+  @VisibleForTesting
+  public void closeConnectionCleaner() throws InterruptedException {
+    this.cleaner.shutdown();
+    if (!this.cleaner.awaitTermination(1, TimeUnit.MINUTES)) {
+      throw new IllegalStateException("Connection cleaner did not terminate");
+    }
+  }
+
+  /**
    * Fetches the next available proxy client in the pool. Each client connection
    * is reserved for a single user and cannot be reused until free.
    *
