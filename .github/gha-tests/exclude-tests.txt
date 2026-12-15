@@ -24,7 +24,6 @@
 # hadoop-hdfs
 **/org/apache/hadoop/fs/viewfs/TestViewFileSystemHdfs.java
 **/org/apache/hadoop/hdfs/TestDFSClientRetries.java
-**/org/apache/hadoop/hdfs/TestFileCreation.java
 **/org/apache/hadoop/hdfs/TestMaintenanceState.java
 **/org/apache/hadoop/hdfs/client/impl/TestBlockReaderLocal.java
 **/org/apache/hadoop/hdfs/server/balancer/TestBalancer.java
