@@ -23,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.OutputStream;
 import java.net.URL;
@@ -84,6 +85,14 @@ public class TestHttpServerWebapps extends HttpServerFunctionalTest {
   @Test
   public void testWebAppsPathInMultiReleaseJar() throws Exception {
     assertWebAppsPathInJar(true);
+  }
+
+  @Test
+  public void testWebAppsPathInSourceTree() throws Exception {
+    File appDir = tempDir.resolve("webapps/test").toFile();
+    assertTrue(appDir.mkdirs());
+    String parent = HttpServer2.getParentUrl(appDir.toURI().toURL());
+    assertTrue(parent.startsWith("file:") && parent.endsWith("/webapps"), parent);
   }
 
   private void assertWebAppsPathInJar(boolean multiRelease) throws Exception {
