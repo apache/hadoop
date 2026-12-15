@@ -767,7 +767,7 @@ public abstract class AbstractYarnScheduler
     ContainerRequest containerRequest =
         rmContainer.getAndClearContainerRequest();
 
-    // If container state is moved to ACQUIRED, request will be empty.
+    // No request remains after AM acquisition or an earlier completion.
     if (containerRequest == null) {
       return;
     }

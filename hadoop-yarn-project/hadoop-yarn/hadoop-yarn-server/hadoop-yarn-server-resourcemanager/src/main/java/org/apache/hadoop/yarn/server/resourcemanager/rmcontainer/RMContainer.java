@@ -94,7 +94,8 @@ public interface RMContainer extends EventHandler<RMContainerEvent>,
 
   /**
    * Atomically gets and clears the request retained for container recovery.
-   * @return the retained request, or null if it has already been cleared
+   * @return the retained request, or null if none was retained or it has
+   *     already been cleared
    */
   ContainerRequest getAndClearContainerRequest();
 

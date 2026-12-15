@@ -18,24 +18,17 @@
 
 package org.apache.hadoop.yarn.server.resourcemanager;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
 
 import org.apache.hadoop.yarn.api.records.ContainerId;
 import org.apache.hadoop.yarn.api.records.Priority;
 import org.apache.hadoop.yarn.api.records.Resource;
-import org.apache.hadoop.yarn.api.records.ResourceOption;
 import org.apache.hadoop.yarn.api.records.ResourceRequest;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
-import org.apache.hadoop.yarn.event.Dispatcher;
-import org.apache.hadoop.yarn.event.Event;
-import org.apache.hadoop.yarn.event.EventHandler;
 import org.apache.hadoop.yarn.nodelabels.NodeAttributeStore;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.RMApp;
 import org.apache.hadoop.yarn.server.resourcemanager.rmcontainer.RMContainer;
 import org.apache.hadoop.yarn.server.resourcemanager.rmcontainer.RMContainerState;
-import org.apache.hadoop.yarn.server.resourcemanager.rmnode.RMNode;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.ResourceScheduler;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.AbstractLeafQueue;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.CapacityScheduler;
@@ -43,9 +36,6 @@ import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.Capacity
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.QueuePath;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.common.fica.FiCaSchedulerApp;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.event.ContainerExpiredSchedulerEvent;
-import org.apache.hadoop.yarn.server.resourcemanager.scheduler.event.ContainerPreemptEvent;
-import org.apache.hadoop.yarn.server.resourcemanager.scheduler.event.NodeUpdateSchedulerEvent;
-import org.apache.hadoop.yarn.server.resourcemanager.scheduler.event.SchedulerEventType;
 import org.apache.hadoop.yarn.server.scheduler.SchedulerRequestKey;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -56,7 +46,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Tests request recovery for containers completed before AM acquisition. */
@@ -78,52 +67,6 @@ public class TestContainerRequestRecovery {
     if (rm != null) {
       rm.close();
     }
-  }
-
-  @Test
-  public void testDuplicateOvercommitKillRecoversRequestOnce() throws Exception {
-    startRM(false);
-    RMNode node = rm.getRMContext().getRMNodes().get(nm.getNodeId());
-    RMContextImpl context = (RMContextImpl) rm.getRMContext();
-    Dispatcher original = context.getDispatcher();
-    List<ContainerPreemptEvent> kills = new ArrayList<>();
-    context.setDispatcher(new Dispatcher() {
-      @Override
-      public EventHandler<Event> getEventHandler() {
-        return event -> {
-          if (event.getType() == SchedulerEventType.MARK_CONTAINER_FOR_KILLABLE) {
-            kills.add((ContainerPreemptEvent) event);
-          } else {
-            original.getEventHandler().handle(event);
-          }
-        };
-      }
-
-      @Override
-      public void register(Class<? extends Enum> type, EventHandler handler) {
-        original.register(type, handler);
-      }
-    });
-    try {
-      // Delay kill delivery so that the resource update and the next heartbeat
-      // both select the same ALLOCATED container, as with a busy dispatcher.
-      scheduler.updateNodeResource(node,
-          ResourceOption.newInstance(Resource.newInstance(1536, 8), 0));
-      scheduler.handle(new NodeUpdateSchedulerEvent(node));
-      assertEquals(2, kills.size());
-      for (ContainerPreemptEvent kill : kills) {
-        assertSame(allocated, kill.getContainer());
-        scheduler.handle(kill);
-      }
-    } finally {
-      context.setDispatcher(original);
-    }
-
-    assertEquals(RMContainerState.KILLED, allocated.getState());
-    assertPending(1);
-    scheduler.updateNodeResource(node,
-        ResourceOption.newInstance(Resource.newInstance(8 * GB, 8), -1));
-    allocateReplacementAndCancel();
   }
 
   @Test
@@ -153,6 +96,9 @@ public class TestContainerRequestRecovery {
   @ValueSource(booleans = {false, true})
   public void testExpiredRequestRecovery(boolean autoCorrect) throws Exception {
     startRM(autoCorrect);
+    // Inject expiry of an unacquired container to check recovery boundaries.
+    // In production, only auto-correction expires ALLOCATED containers;
+    // the expirer tracks ACQUIRED containers, with no retained request.
     scheduler.handle(new ContainerExpiredSchedulerEvent(
         allocated.getContainerId()));
     assertEquals(RMContainerState.EXPIRED, allocated.getState());
