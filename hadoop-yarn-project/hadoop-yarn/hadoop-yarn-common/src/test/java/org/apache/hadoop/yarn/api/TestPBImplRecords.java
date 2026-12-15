@@ -18,6 +18,7 @@
 package org.apache.hadoop.yarn.api;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -1620,6 +1621,32 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
     launch.setCommands(commands.subList(1, 2));
     assertEquals(List.of("second"), commands);
     assertEquals(commands, launch.getProto().getCommandList());
+  }
+
+  @Test
+  void testSetAllocatedContainersWithOwnList() {
+    ApplicationAttemptId attempt =
+        ApplicationAttemptId.newInstance(ApplicationId.newInstance(1, 1), 1);
+    List<ContainerId> ids = List.of(
+        ContainerId.newContainerId(attempt, 1), ContainerId.newContainerId(attempt, 2));
+    List<Container> containers = new ArrayList<>();
+    for (ContainerId id : ids) {
+      containers.add(Container.newInstance(id, NodeId.newInstance("host", 1234),
+          "host:8042", Resource.newInstance(1024, 1), Priority.newInstance(0), null));
+    }
+    AllocateResponsePBImpl response = new AllocateResponsePBImpl();
+    response.setAllocatedContainers(containers.subList(0, 1));
+    AllocateResponsePBImpl restored = new AllocateResponsePBImpl(response.getProto());
+    // AMRMProxy FederationInterceptor appends to the response's own list, then sets it back.
+    List<Container> allocated = restored.getAllocatedContainers();
+    allocated.add(containers.get(1));
+    restored.setAllocatedContainers(allocated);
+    AllocateResponsePBImpl received = new AllocateResponsePBImpl(restored.getProto());
+    List<ContainerId> receivedIds = new ArrayList<>();
+    for (Container container : received.getAllocatedContainers()) {
+      receivedIds.add(container.getId());
+    }
+    assertEquals(ids, receivedIds);
   }
 
   @Test
