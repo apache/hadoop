@@ -115,9 +115,7 @@ import org.apache.hadoop.hdfs.server.protocol.StorageReceivedDeletedBlocks;
 import org.apache.hadoop.hdfs.server.protocol.StorageReport;
 import org.apache.hadoop.hdfs.server.protocol.VolumeFailureSummary;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
-import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicyInfo;
 import org.apache.hadoop.hdfs.server.namenode.CacheManager;
-import org.apache.hadoop.hdfs.server.namenode.ErasureCodingPolicyManager;
 
 import static org.apache.hadoop.hdfs.util.StripedBlockUtil.getInternalBlockLength;
 
@@ -466,9 +464,6 @@ public class BlockManager implements BlockStatsMXBean {
 
   /** for block replicas placement */
   private volatile BlockPlacementPolicies placementPolicies;
-  /** Policy and eligible schemas observed by the redundancy monitor. */
-  private BlockPlacementPolicy lastEcPlacementPolicy;
-  private Set<Byte> lastRackFaultTolerantEcPolicies = new HashSet<>();
   private final BlockStoragePolicySuite storagePolicySuite;
 
   /** Check whether name system is running before terminating */
@@ -5565,41 +5560,6 @@ public class BlockManager implements BlockStatsMXBean {
   }
 
   /**
-   * Policy refresh and rack growth can make previously accepted groups need
-   * repair without changing their block reports. Reuse the bounded asynchronous
-   * queue scan when the configured policy or eligible schemas change.
-   */
-  private void rescanIfEcPlacementChanged() {
-    namesystem.writeLock(RwLockMode.GLOBAL);
-    try {
-      if (!isPopulatingReplQueues()) {
-        return;
-      }
-      BlockPlacementPolicy policy = placementPolicies.getPolicy(STRIPED);
-      Set<Byte> eligible = new HashSet<>();
-      for (ErasureCodingPolicyInfo info :
-          ErasureCodingPolicyManager.getInstance().getPolicies()) {
-        if (policy.isEcRackFaultToleranceEnabled(info.getPolicy())) {
-          eligible.add(info.getPolicy().getId());
-        }
-      }
-      boolean changed = policy != lastEcPlacementPolicy
-          || !eligible.equals(lastRackFaultTolerantEcPolicies);
-      boolean rescan = changed && (!eligible.isEmpty()
-          || !lastRackFaultTolerantEcPolicies.isEmpty());
-      lastEcPlacementPolicy = policy;
-      lastRackFaultTolerantEcPolicies = eligible;
-      if (rescan) {
-        LOG.info("EC placement policy or eligible topologies changed; "
-            + "rechecking block placement");
-        processMisReplicatedBlocks();
-      }
-    } finally {
-      namesystem.writeUnlock(RwLockMode.GLOBAL, "rescanIfEcPlacementChanged");
-    }
-  }
-
-  /**
    * Periodically calls computeBlockRecoveryWork().
    */
   private class RedundancyMonitor implements Runnable {
@@ -5610,7 +5570,6 @@ public class BlockManager implements BlockStatsMXBean {
         try {
           // Process recovery work only when active NN is out of safe mode.
           if (isPopulatingReplQueues()) {
-            rescanIfEcPlacementChanged();
             computeDatanodeWork();
             processPendingReconstructions();
             rescanPostponedMisreplicatedBlocks();

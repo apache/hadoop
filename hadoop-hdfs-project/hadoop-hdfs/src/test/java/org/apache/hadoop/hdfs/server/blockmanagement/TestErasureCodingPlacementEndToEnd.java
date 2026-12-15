@@ -42,9 +42,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Verifies real copies, excess deletion, fsck, and restart as one repair path. */
@@ -58,15 +61,81 @@ public class TestErasureCodingPlacementEndToEnd {
   }
 
   @Test
-  public void testRuntimeOptInRechecksExistingGroups(
+  public void testFsckRepairsExistingGroupsAfterRuntimeOptIn(
       @TempDir java.nio.file.Path baseDir) throws Exception {
     runRepair(baseDir, true, false);
   }
 
   @Test
-  public void testRackThresholdRechecksExistingGroups(
+  public void testFsckRepairsExistingGroupsAfterRackGrowth(
       @TempDir java.nio.file.Path baseDir) throws Exception {
     runRepair(baseDir, false, true);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testFsckQueuesExistingGroupsWithoutClearingReconstruction(
+      boolean growToThreshold, @TempDir java.nio.file.Path baseDir) throws Exception {
+    HdfsConfiguration conf = new HdfsConfiguration();
+    ErasureCodingPolicy ec = StripedFileTestUtil.getDefaultECPolicy();
+    if (growToThreshold) {
+      conf.setClass(DFSConfigKeys.DFS_BLOCK_PLACEMENT_EC_CLASSNAME_KEY,
+          BlockPlacementPolicyErasureCoding.class, BlockPlacementPolicy.class);
+    }
+    conf.set(CodecUtil.IO_ERASURECODE_CODEC_RS_RAWCODERS_KEY,
+        RSRawErasureCoderFactory.CODER_NAME);
+    String[] racks = growToThreshold
+        ? new String[]{"/a", "/a", "/a", "/a", "/a", "/b", "/b", "/b", "/b"}
+        : new String[]{"/a", "/a", "/a", "/a", "/b", "/b", "/b", "/c", "/c"};
+    try (MiniDFSCluster cluster = new MiniDFSCluster.Builder(conf, baseDir.toFile())
+        .numDataNodes(racks.length).racks(racks).build()) {
+      cluster.waitActive();
+      FSNamesystem ns = cluster.getNamesystem();
+      BlockManager bm = ns.getBlockManager();
+      BlockManagerTestUtil.stopRedundancyThread(bm);
+      try (DistributedFileSystem fs = cluster.getFileSystem()) {
+        fs.enableErasureCodingPolicy(ec.getName());
+        fs.setErasureCodingPolicy(new Path("/"), ec.getName());
+        Path dir = new Path("/ec");
+        Path file = new Path(dir, "existing");
+        Path other = new Path("/other");
+        fs.mkdirs(dir);
+        long length = (long) ec.getCellSize() * ec.getNumDataUnits();
+        DFSTestUtil.createFile(fs, file, length, (short) 1, 0L);
+        DFSTestUtil.createFile(fs, other, length, (short) 1, 1L);
+        if (growToThreshold) {
+          cluster.startDataNodes(conf, 3, true, null,
+              new String[]{"/c", "/c", "/c"}, null, null);
+          cluster.waitActive();
+        } else {
+          conf.setClass(DFSConfigKeys.DFS_BLOCK_PLACEMENT_EC_CLASSNAME_KEY,
+              BlockPlacementPolicyErasureCoding.class, BlockPlacementPolicy.class);
+          bm.refreshBlockPlacementPolicy(conf);
+        }
+        BlockInfoStriped target = block(cluster, file);
+        BlockInfoStriped queued = block(cluster, other);
+        ns.writeLock(RwLockMode.GLOBAL);
+        try {
+          assertFalse(bm.isPlacementPolicySatisfied(target));
+          assertFalse(bm.neededReconstruction.contains(target));
+          bm.processMisReplicatedBlock(queued);
+          assertTrue(bm.neededReconstruction.contains(queued));
+        } finally {
+          ns.writeUnlock(RwLockMode.GLOBAL, "queueExistingPlacementRepair");
+        }
+        String output = DFSTestUtil.runFsck(conf, 0, true, dir.toString(),
+            "-replicate");
+        assertTrue(output.contains("Blocks queued for replication:\t1"), output);
+        ns.readLock(RwLockMode.GLOBAL);
+        try {
+          assertTrue(bm.neededReconstruction.contains(target));
+          assertTrue(bm.neededReconstruction.contains(queued),
+              "Scanning one directory must preserve reconstruction work elsewhere");
+        } finally {
+          ns.readUnlock(RwLockMode.GLOBAL, "verifyFsckPreservesReconstruction");
+        }
+      }
+    }
   }
 
   private static void runRepair(java.nio.file.Path baseDir, boolean activateLater,
@@ -113,12 +182,13 @@ public class TestErasureCodingPlacementEndToEnd {
             addedRacks, null, null);
         cluster.waitActive();
         if (activateLater) {
-          // Refresh the same BlockManager policy instance used by NameNode
-          // reconfiguration; unchanged block reports must not be required.
+          // Refresh the placement policy through the NameNode reconfiguration path.
           conf.setClass(DFSConfigKeys.DFS_BLOCK_PLACEMENT_EC_CLASSNAME_KEY,
               BlockPlacementPolicyErasureCoding.class, BlockPlacementPolicy.class);
           bm.refreshBlockPlacementPolicy(conf);
         }
+        DFSTestUtil.runFsck(conf, 0, true, file.toString(),
+            "-replicate");
         GenericTestUtils.waitFor(() -> settled(cluster, file), 100, 60000);
         assertArrayEquals(expected, DFSTestUtil.readFileAsBytes(fs, file));
         assertRackSurvivors(cluster, file);

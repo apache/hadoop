@@ -42,6 +42,7 @@ import org.apache.hadoop.hdfs.server.blockmanagement.BlockInfoStriped;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockManager;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicy;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyErasureCoding;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyRackFaultTolerant;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatanodeDescriptor;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatanodeStorageInfo;
 import org.apache.hadoop.hdfs.util.RwLockMode;
@@ -57,6 +58,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /** Exercises the placement warning in the operator-facing fsck report. */
 @Tag("slow")
@@ -75,7 +78,19 @@ public class TestFsckErasureCodingPlacement {
       @TempDir java.nio.file.Path baseDir) throws Exception {
     String[] racks = {"/r1", "/r1", "/r1", "/r1", "/r2", "/r2", "/r2", "/r3", "/r3"};
     checkPlacement(baseDir, racks, Map.of("/r1", 4, "/r2", 3, "/r3", 2), 0,
-        null, false);
+        null, null);
+  }
+
+  @Test
+  public void testCustomPolicyRetainsLegacyFsckResult(
+      @TempDir java.nio.file.Path baseDir) throws Exception {
+    String[] racks = {"/r1", "/r1", "/r1", "/r1", "/r2", "/r2", "/r2", "/r3", "/r3"};
+    checkPlacement(baseDir, racks, Map.of("/r1", 4, "/r2", 3, "/r3", 2), 0,
+        null, CustomEcPlacementPolicy.class);
+  }
+
+  public static class CustomEcPlacementPolicy
+      extends BlockPlacementPolicyRackFaultTolerant {
   }
 
   @Test
@@ -168,16 +183,17 @@ public class TestFsckErasureCodingPlacement {
       Map<String, Integer> expectedRackCounts, int expectedWarnings,
       AdminStates reliefState) throws Exception {
     checkPlacement(baseDir, racks, expectedRackCounts, expectedWarnings,
-        reliefState, true);
+        reliefState, BlockPlacementPolicyErasureCoding.class);
   }
 
   private static void checkPlacement(java.nio.file.Path baseDir, String[] racks,
       Map<String, Integer> expectedRackCounts, int expectedWarnings,
-      AdminStates reliefState, boolean enhanced) throws Exception {
+      AdminStates reliefState, Class<? extends BlockPlacementPolicy> placementPolicy)
+      throws Exception {
     HdfsConfiguration conf = new HdfsConfiguration();
-    if (enhanced) {
+    if (placementPolicy != null) {
       conf.setClass(DFSConfigKeys.DFS_BLOCK_PLACEMENT_EC_CLASSNAME_KEY,
-          BlockPlacementPolicyErasureCoding.class, BlockPlacementPolicy.class);
+          placementPolicy, BlockPlacementPolicy.class);
     }
     ErasureCodingPolicy policy = StripedFileTestUtil.getDefaultECPolicy();
     long length = (long) policy.getCellSize() * policy.getNumDataUnits();
@@ -215,11 +231,20 @@ public class TestFsckErasureCodingPlacement {
         if (reliefState != null) {
           addReliefCopy(cluster, conf, group, reliefState);
         }
+        BlockManager manager = NameNodeAdapterMockitoUtil.spyOnBlockManager(
+            cluster.getNameNode());
+        BlockInfoStriped stored = (BlockInfoStriped)
+            manager.getStoredBlock(group.getBlock().getLocalBlock());
         String output = DFSTestUtil.runFsck(conf, 0, true, file.toString(), "-files", "-blocks");
         assertTrue(output.contains("Unsatisfactory placement block groups:\t" + expectedWarnings),
             output);
         assertEquals(expectedWarnings > 0,
             output.contains("Replica placement policy is violated"), output);
+        if (manager.isEcRackFaultToleranceEnabled(stored)) {
+          verify(manager).getBlockPlacementStatus(stored);
+        } else {
+          verify(manager, never()).getBlockPlacementStatus(stored);
+        }
       }
     }
   }

@@ -219,3 +219,19 @@ EC layouts can require additional copies after enabling the policy.
 Allow capacity and bandwidth for that repair. The `fsck` unsatisfactory-placement
 count includes groups with excessive rack-loss exposure, even when all internal
 blocks are available.
+
+After enabling this policy (including through runtime reconfiguration), or after
+adding racks, run the following command to find and queue placement repairs for
+existing EC block groups:
+
+```shell
+hdfs fsck <ec-dir> -replicate
+```
+
+Enabling the policy or reaching the minimum rack count does not itself trigger a
+full scan of existing groups. Existing groups are checked during
+reconstruction-queue initialization at NameNode startup and at failover.
+Use `fsck -replicate` to request a check without waiting for one of those events.
+The command adds misplaced groups under the specified path to the reconstruction
+queue without clearing work already queued. Run it on
+selected directories to control the scope and pace of repair.

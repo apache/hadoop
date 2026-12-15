@@ -830,7 +830,7 @@ public class NamenodeFsck implements DataEncryptionKeyFactory {
 
       // count mis replicated blocks
       final BlockPlacementStatus blockPlacementStatus;
-      if (storedBlock.isStriped()) {
+      if (blockManager.isEcRackFaultToleranceEnabled(storedBlock)) {
         // Read locations are not the placement view: they include departing
         // replicas and omit replicas in maintenance that placement still counts.
         namenode.getNamesystem().readLock(RwLockMode.BM);
