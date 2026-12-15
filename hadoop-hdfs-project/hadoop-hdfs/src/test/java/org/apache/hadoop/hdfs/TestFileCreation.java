@@ -39,7 +39,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
-import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -52,6 +53,7 @@ import java.net.UnknownHostException;
 import java.security.PrivilegedExceptionAction;
 import java.util.EnumSet;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.CommonConfigurationKeys;
@@ -92,7 +94,6 @@ import org.apache.hadoop.test.ReflectionUtils;
 import org.apache.hadoop.util.Time;
 import org.junit.Assert;
 import org.junit.Test;
-import org.mockito.Mockito;
 import org.slf4j.event.Level;
 
 /**
@@ -185,6 +186,22 @@ public class TestFileCreation {
   }
 
   /**
+   * Install a spy FSNamesystem whose getServerDefaults() returns the value of
+   * {@code override} once it is set. The spy is stubbed before it is
+   * installed: stubbing it while NameNode threads already call it can attach
+   * the stub to another thread's call, e.g. isRunning().
+   */
+  private static void spyOnServerDefaults(NameNode nn,
+      AtomicReference<FsServerDefaults> override) throws IOException {
+    FSNamesystem fsnSpy = spy(nn.getNamesystem());
+    doAnswer(invocation -> {
+      FsServerDefaults defaults = override.get();
+      return defaults != null ? defaults : invocation.callRealMethod();
+    }).when(fsnSpy).getServerDefaults();
+    NameNodeAdapterMockitoUtil.spyOnNamesystem(nn, fsnSpy);
+  }
+
+  /**
    * Test that server default values are cached on the client size
    * and are stale after namenode update.
    */
@@ -199,9 +216,9 @@ public class TestFileCreation {
         .numDataNodes(0)
         .build();
     cluster.waitActive();
-    // Set a spy namesystem inside the namenode and return it
-    FSNamesystem spyNamesystem =
-        NameNodeAdapterMockitoUtil.spyOnNamesystem(cluster.getNameNode());
+    AtomicReference<FsServerDefaults> serverDefaultsOverride =
+        new AtomicReference<>();
+    spyOnServerDefaults(cluster.getNameNode(), serverDefaultsOverride);
     InetSocketAddress nameNodeAddr = cluster.getNameNode().getNameNodeAddress();
     try {
       // Create a dfs client and set a long enough validity interval
@@ -221,7 +238,7 @@ public class TestFileCreation {
               defaults.getEncryptDataTransfer(), defaults.getTrashInterval(),
               defaults.getChecksumType(), defaults.getKeyProviderUri(),
               defaults.getDefaultStoragePolicyId());
-      doReturn(newDefaults).when(spyNamesystem).getServerDefaults();
+      serverDefaultsOverride.set(newDefaults);
 
       // The value is stale
       Thread.sleep(1);
@@ -250,9 +267,9 @@ public class TestFileCreation {
         .numDataNodes(0)
         .build();
     cluster.waitActive();
-    // Set a spy namesystem inside the namenode and return it
-    FSNamesystem spyNamesystem =
-        NameNodeAdapterMockitoUtil.spyOnNamesystem(cluster.getNameNode());
+    AtomicReference<FsServerDefaults> serverDefaultsOverride =
+        new AtomicReference<>();
+    spyOnServerDefaults(cluster.getNameNode(), serverDefaultsOverride);
     InetSocketAddress nameNodeAddr = cluster.getNameNode().getNameNodeAddress();
     try {
       // Create a dfs client and set a minimal validity interval
@@ -272,7 +289,7 @@ public class TestFileCreation {
               defaults.getEncryptDataTransfer(), defaults.getTrashInterval(),
               defaults.getChecksumType(), defaults.getKeyProviderUri(),
               defaults.getDefaultStoragePolicyId());
-      doReturn(newDefaults).when(spyNamesystem).getServerDefaults();
+      serverDefaultsOverride.set(newDefaults);
 
       // Verify that the value is updated correctly. Wait for 6 seconds.
       GenericTestUtils.waitFor(()->{
@@ -286,7 +303,6 @@ public class TestFileCreation {
       }, 1, 6000);
 
     } finally {
-      Mockito.reset(spyNamesystem);
       cluster.shutdown();
     }
   }
