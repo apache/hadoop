@@ -993,7 +993,7 @@ public class RegistrySecurity extends AbstractService {
    */
   public ACL createACLForUser(UserGroupInformation ugi, int perms) {
     if (LOG.isDebugEnabled()) {
-      LOG.debug("Creating ACL For ", new UgiInfo(ugi));
+      LOG.debug("Creating ACL For {}", new UgiInfo(ugi));
     }
     if (!secureRegistry) {
       return ALL_READWRITE_ACCESS;

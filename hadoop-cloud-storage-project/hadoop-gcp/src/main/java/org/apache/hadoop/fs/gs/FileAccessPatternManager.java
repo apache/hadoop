@@ -91,7 +91,7 @@ class FileAccessPatternManager {
     this.isPatternOverriden = true;
     this.randomAccess = isRandomPattern;
     LOG.trace(
-        "Overriding the random access pattern to %s for fadvise:%s for resource: %s ",
+        "Overriding the random access pattern to {} for fadvise:{} for resource: {} ",
         isRandomPattern, fadvise, resourceId);
   }
 
