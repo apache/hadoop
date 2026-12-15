@@ -405,6 +405,30 @@ public class TestRMWebServices extends JerseyTestBase {
   }
 
   @Test
+  public void testClusterMetricsUtilizedMemory() throws Exception {
+    WebResource r = resource();
+    ClusterMetrics clusterMetrics = ClusterMetrics.getMetrics();
+    long previousUtilizedMB = clusterMetrics.getUtilizedMB();
+    long utilizedMB = 2048;
+    ClientResponse response = null;
+    clusterMetrics.incrUtilizedMB(utilizedMB);
+    try {
+      response = r.path("ws").path("v1").path("cluster")
+          .path("metrics").accept(MediaType.APPLICATION_JSON)
+          .get(ClientResponse.class);
+      assertResponseStatusCode(Status.OK, response.getStatusInfo());
+      JSONObject metrics = response.getEntity(JSONObject.class)
+          .getJSONObject("clusterMetrics");
+      assertEquals(previousUtilizedMB + utilizedMB, metrics.getLong("utilizedMB"));
+    } finally {
+      clusterMetrics.decrUtilizedMB(utilizedMB);
+      if (response != null) {
+        response.close();
+      }
+    }
+  }
+
+  @Test
   public void testClusterMetricsSlash() throws JSONException, Exception {
     WebResource r = resource();
     ClientResponse response = r.path("ws").path("v1").path("cluster")
