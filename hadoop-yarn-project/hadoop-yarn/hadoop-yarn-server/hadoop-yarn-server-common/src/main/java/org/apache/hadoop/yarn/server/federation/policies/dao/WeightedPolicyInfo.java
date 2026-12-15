@@ -22,14 +22,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
-import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.type.TypeFactory;
+import com.fasterxml.jackson.module.jaxb.JaxbAnnotationIntrospector;
 import javax.xml.bind.annotation.XmlAccessType;
 import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlRootElement;
+import javax.xml.bind.annotation.adapters.XmlJavaTypeAdapter;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.hadoop.classification.InterfaceAudience;
@@ -54,19 +57,21 @@ public class WeightedPolicyInfo {
 
   private static final Logger LOG =
       LoggerFactory.getLogger(WeightedPolicyInfo.class);
-  private static ObjectMapper mapper = new ObjectMapper();
-  // The weight maps are serialized and deserialized in the Jersey 1 JAXB
-  // mapped notation (JSONConfiguration.DEFAULT) so that the params written
-  // by trunk remain readable by 3.4 components during a federation rolling
-  // upgrade (YARN-12080), while the deserializer still accepts the plain
-  // map notation written by trunk since HADOOP-15984.
+  // Reads and writes the JSON of 3.4, which bound this class with JAXB
+  // (Jersey 1 mapped notation, where a one-entry list is a bare object).
+  private static final ObjectMapper JAXB_MAPPER = new ObjectMapper()
+      .setAnnotationIntrospector(new JaxbAnnotationIntrospector(TypeFactory.defaultInstance()))
+      .setSerializationInclusion(JsonInclude.Include.NON_NULL)
+      .enable(DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY);
+  // Reads the plain maps written since HADOOP-15984 (3.5.0). It uses the
+  // @JsonProperty annotations, which JAXB_MAPPER ignores.
+  private static final ObjectMapper PLAIN_MAPPER = new ObjectMapper();
+
   @JsonProperty("routerPolicyWeights")
-  @JsonSerialize(using = SubClusterWeightsSerializer.class)
-  @JsonDeserialize(using = SubClusterWeightsDeserializer.class)
+  @XmlJavaTypeAdapter(SubClusterWeightsAdapter.class)
   private Map<SubClusterIdInfo, Float> routerPolicyWeights = new HashMap<>();
   @JsonProperty("amrmPolicyWeights")
-  @JsonSerialize(using = SubClusterWeightsSerializer.class)
-  @JsonDeserialize(using = SubClusterWeightsDeserializer.class)
+  @XmlJavaTypeAdapter(SubClusterWeightsAdapter.class)
   private Map<SubClusterIdInfo, Float> amrmPolicyWeights = new HashMap<>();
   @JsonProperty("headroomAlpha")
   private float headroomAlpha;
@@ -79,10 +84,6 @@ public class WeightedPolicyInfo {
    * Deserializes a {@link WeightedPolicyInfo} from a byte UTF-8 JSON
    * representation.
    *
-   * Both the Jersey 1 JAXB mapped notation ({@code JSONConfiguration.DEFAULT})
-   * written by Hadoop 3.4 (and by {@link #toByteBuffer()}) and the plain
-   * map notation written by trunk since HADOOP-15984 are accepted.
-   *
    * @param bb the input byte representation.
    *
    * @return the {@link WeightedPolicyInfo} represented.
@@ -92,17 +93,29 @@ public class WeightedPolicyInfo {
    */
   public static WeightedPolicyInfo fromByteBuffer(ByteBuffer bb)
       throws FederationPolicyInitializationException {
-
-    if (mapper == null) {
-      throw new FederationPolicyInitializationException(
-          "JSONJAXBContext should not be null.");
-    }
-
     try {
       final byte[] bytes = new byte[bb.remaining()];
       bb.get(bytes);
       String params = new String(bytes, StandardCharsets.UTF_8);
-      return mapper.readValue(params, WeightedPolicyInfo.class);
+      WeightedPolicyInfo policyInfo;
+      try {
+        policyInfo = JAXB_MAPPER.readValue(params, WeightedPolicyInfo.class);
+      } catch (JsonProcessingException e) {
+        try {
+          policyInfo = PLAIN_MAPPER.readValue(params, WeightedPolicyInfo.class);
+        } catch (JsonProcessingException plainError) {
+          e.addSuppressed(plainError);
+          throw e;
+        }
+      }
+      // 3.4 writes an empty weight map as null.
+      if (policyInfo.routerPolicyWeights == null) {
+        policyInfo.routerPolicyWeights = new HashMap<>();
+      }
+      if (policyInfo.amrmPolicyWeights == null) {
+        policyInfo.amrmPolicyWeights = new HashMap<>();
+      }
+      return policyInfo;
     } catch (JsonProcessingException j) {
       throw new FederationPolicyInitializationException(j);
     }
@@ -149,11 +162,6 @@ public class WeightedPolicyInfo {
    * Converts the policy into a byte array representation in the input
    * {@link ByteBuffer}.
    *
-   * The weight maps are written in the Jersey 1 JAXB mapped notation
-   * ({@code JSONConfiguration.DEFAULT}) so that the serialized params
-   * remain readable by Hadoop 3.4 components
-   * during a federation rolling upgrade (YARN-12080).
-   *
    * @return byte array representation of this policy configuration.
    *
    * @throws FederationPolicyInitializationException if a serialization error
@@ -161,12 +169,8 @@ public class WeightedPolicyInfo {
    */
   public ByteBuffer toByteBuffer()
       throws FederationPolicyInitializationException {
-    if (mapper == null) {
-      throw new FederationPolicyInitializationException(
-          "JSONJAXBContext should not be null.");
-    }
     try {
-      String value = mapper.writeValueAsString(this);
+      String value = JAXB_MAPPER.writeValueAsString(this);
       return ByteBuffer.wrap(value.getBytes(StandardCharsets.UTF_8));
     } catch (JsonProcessingException j) {
       throw new FederationPolicyInitializationException(j);
@@ -237,7 +241,7 @@ public class WeightedPolicyInfo {
   @Override
   public String toString() {
     try {
-      return mapper.writeValueAsString(this);
+      return JAXB_MAPPER.writeValueAsString(this);
     } catch (JsonProcessingException e) {
       e.printStackTrace();
       return "Error serializing to string.";
