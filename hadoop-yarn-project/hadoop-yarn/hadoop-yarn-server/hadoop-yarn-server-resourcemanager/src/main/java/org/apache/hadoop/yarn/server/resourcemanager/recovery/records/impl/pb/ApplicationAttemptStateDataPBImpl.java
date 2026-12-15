@@ -452,7 +452,9 @@ public class ApplicationAttemptStateDataPBImpl extends
       builder.clearApplicationResourceUsageMap();
     }
     serializedResourceSeconds = null;
-    this.resourceSecondsMap = resourceSecondsMap;
+    // Copy: getProto() converts the map later, on the state store thread.
+    this.resourceSecondsMap =
+        resourceSecondsMap == null ? null : new HashMap<>(resourceSecondsMap);
   }
 
   @Override
@@ -476,7 +478,9 @@ public class ApplicationAttemptStateDataPBImpl extends
       builder.clearPreemptedResourceUsageMap();
     }
     serializedPreemptedResourceSeconds = null;
-    this.preemptedResourceSecondsMap = preemptedResourceSecondsMap;
+    // Copy: getProto() converts the map later, on the state store thread.
+    this.preemptedResourceSecondsMap = preemptedResourceSecondsMap == null
+        ? null : new HashMap<>(preemptedResourceSecondsMap);
   }
 
   @Override

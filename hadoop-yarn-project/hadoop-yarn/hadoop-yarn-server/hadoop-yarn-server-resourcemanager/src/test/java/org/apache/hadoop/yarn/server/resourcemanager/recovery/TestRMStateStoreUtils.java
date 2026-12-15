@@ -18,6 +18,7 @@
 
 package org.apache.hadoop.yarn.server.resourcemanager.recovery;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import org.apache.hadoop.io.DataInputBuffer;
@@ -130,6 +131,21 @@ public class TestRMStateStoreUtils {
         new ApplicationAttemptStateDataPBImpl(restored.getProto());
     assertEquals(3L, updated.getResourceSecondsMap().get("gpu"));
     assertEquals(0, restored.getProto().getPreemptedResourceUsageMapCount());
+  }
+
+  @Test
+  public void testSerializeUsageMapsAsOfSet() {
+    Map<String, Long> usage = new HashMap<>(Map.of("gpu", 2L));
+    Map<String, Long> preempted = new HashMap<>(Map.of("gpu", 1L));
+    ApplicationAttemptStateDataPBImpl attempt = new ApplicationAttemptStateDataPBImpl();
+    attempt.setResourceSecondsMap(usage);
+    attempt.setPreemptedResourceSecondsMap(preempted);
+    usage.put("gpu", 5L);
+    preempted.clear();
+    ApplicationAttemptStateDataPBImpl restored =
+        new ApplicationAttemptStateDataPBImpl(attempt.getProto());
+    assertEquals(2L, restored.getResourceSecondsMap().get("gpu"));
+    assertEquals(1L, restored.getPreemptedResourceSecondsMap().get("gpu"));
   }
 
   @Test
