@@ -85,7 +85,7 @@ public final class ReverseZoneUtils {
     try {
       parsedRange = Integer.parseInt(range);
     } catch (NumberFormatException e) {
-      LOG.error("The supplied range is not a valid integer: Supplied range: ",
+      LOG.error("The supplied range is not a valid integer: Supplied range: {}",
           range);
       throw e;
     }
