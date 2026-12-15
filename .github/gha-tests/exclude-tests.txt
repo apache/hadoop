@@ -71,6 +71,3 @@
 **/org/apache/hadoop/yarn/sls/TestSLSStreamAMSynth.java
 **/org/apache/hadoop/yarn/sls/TestSLSRunner.java
 **/org/apache/hadoop/yarn/sls/TestReservationSystemInvariants.java
-
-# hadoop-aws
-**/org/apache/hadoop/fs/s3a/auth/TestIAMInstanceCredentialsProvider.java
