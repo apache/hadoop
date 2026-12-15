@@ -95,8 +95,10 @@ public class CorruptReplicasMap{
               " {} to add as corrupt on {} by {} {}", blk, dn,
               Server.getRemoteIp(), reasonText);
     }
-    // Add the node or update the reason.
-    nodes.put(dn, reasonCode);
+    // Matching metadata cannot rule out reported data corruption.
+    if (nodes.get(dn) != Reason.CORRUPTION_REPORTED) {
+      nodes.put(dn, reasonCode);
+    }
   }
 
   /**
@@ -139,6 +141,9 @@ public class CorruptReplicasMap{
     }
 
     if (datanodes.remove(datanode) != null) { // remove the replicas
+      NameNode.blockStateChangeLog.info(
+          "BLOCK* removeFromCorruptReplicasMap: removed corrupt replica of {} on {}, reason={}",
+          blk, datanode, storedReason);
       if (datanodes.isEmpty()) {
         // remove the block if there is no more corrupted replicas
         corruptReplicasMap.remove(blk);
