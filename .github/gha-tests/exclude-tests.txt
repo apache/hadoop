@@ -29,8 +29,6 @@
 **/org/apache/hadoop/hdfs/server/datanode/TestDataNodeErasureCodingMetrics.java
 **/org/apache/hadoop/hdfs/server/datanode/TestDirectoryScanner.java
 **/org/apache/hadoop/hdfs/server/datanode/fsdataset/impl/TestFsVolumeList.java
-**/org/apache/hadoop/hdfs/server/namenode/TestCacheDirectivesWithViewDFS.java
-**/org/apache/hadoop/hdfs/server/namenode/TestCacheDirectives.java
 **/org/apache/hadoop/hdfs/server/namenode/TestFileTruncate.java
 **/org/apache/hadoop/hdfs/server/namenode/ha/TestObserverReadProxyProvider.java
 **/org/apache/hadoop/hdfs/server/namenode/web/resources/TestWebHdfsDataLocality.java
