@@ -24,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
@@ -45,6 +47,7 @@ import org.apache.hadoop.yarn.api.protocolrecords.GetAllResourceProfilesResponse
 import org.apache.hadoop.yarn.api.protocolrecords.GetAttributesToNodesResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.GetClusterNodeAttributesResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.GetNodesToAttributesResponse;
+import org.apache.hadoop.yarn.api.protocolrecords.impl.pb.GetAttributesToNodesResponsePBImpl;
 import org.apache.hadoop.yarn.api.records.ApplicationAttemptId;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
 import org.apache.hadoop.yarn.api.records.ApplicationReport;
@@ -685,6 +688,40 @@ public class TestRouterYarnClientUtils {
 
     NodeAttributeKey dockerKey = docker.getAttributeKey();
     assertEquals(attributeValue2.toString(), attrs.get(dockerKey).get(0).toString());
+  }
+
+  @Test
+  public void testMergeAttributesToNodesResponseWithEmptyNodeList() {
+    NodeAttributeKey gpuKey =
+        NodeAttributeKey.newInstance(NodeAttribute.PREFIX_CENTRALIZED, "GPU");
+    NodeToAttributeValue nodeA = NodeToAttributeValue.newInstance("node-a", "nvidia");
+
+    Map<NodeAttributeKey, List<NodeToAttributeValue>> withNode = new HashMap<>();
+    withNode.put(gpuKey, Collections.singletonList(nodeA));
+    Map<NodeAttributeKey, List<NodeToAttributeValue>> withoutNode = new HashMap<>();
+    withoutNode.put(gpuKey, new ArrayList<>());
+
+    // Subcluster responses arrive over RPC, where an empty node list survives.
+    GetAttributesToNodesResponse responseWithNode =
+        roundTrip(GetAttributesToNodesResponse.newInstance(withNode));
+    GetAttributesToNodesResponse responseWithoutNode =
+        roundTrip(GetAttributesToNodesResponse.newInstance(withoutNode));
+    assertEquals(Collections.emptyList(),
+        responseWithoutNode.getAttributesToNodes().get(gpuKey));
+
+    for (List<GetAttributesToNodesResponse> responses : Arrays.asList(
+        Arrays.asList(responseWithNode, responseWithoutNode),
+        Arrays.asList(responseWithoutNode, responseWithNode))) {
+      GetAttributesToNodesResponse merged =
+          RouterYarnClientUtils.mergeAttributesToNodesResponse(responses);
+      assertEquals(Collections.singletonList(nodeA),
+          merged.getAttributesToNodes().get(gpuKey));
+    }
+  }
+
+  private static GetAttributesToNodesResponse roundTrip(GetAttributesToNodesResponse response) {
+    return new GetAttributesToNodesResponsePBImpl(
+        ((GetAttributesToNodesResponsePBImpl) response).getProto());
   }
 
   @Test
