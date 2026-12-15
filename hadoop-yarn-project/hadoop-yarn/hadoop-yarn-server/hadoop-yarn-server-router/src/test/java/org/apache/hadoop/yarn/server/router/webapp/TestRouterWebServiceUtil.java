@@ -229,6 +229,7 @@ public class TestRouterWebServiceUtil {
 
     int value = 1000;
     setAppInfoRunning(am, value);
+    am.setReservedVCores(2);
 
     apps.add(am);
 
@@ -238,6 +239,7 @@ public class TestRouterWebServiceUtil {
     apps.add(uam1);
 
     setAppInfoRunning(uam1, value);
+    uam1.setReservedVCores(3);
 
     AppInfo uam2 = new AppInfo();
     uam2.setAppId(APPID2.toString());
@@ -245,6 +247,7 @@ public class TestRouterWebServiceUtil {
     apps.add(uam2);
 
     setAppInfoRunning(uam2, value);
+    uam2.setReservedVCores(5);
 
     // in this case the result does not change if we enable partial result
     AppsInfo result = RouterWebServiceUtil.mergeAppsInfo(apps.getApps(), false);
@@ -258,7 +261,7 @@ public class TestRouterWebServiceUtil {
     Assert.assertEquals(value * 3, app.getAllocatedMB());
     Assert.assertEquals(value * 3, app.getAllocatedVCores());
     Assert.assertEquals(value * 3, app.getReservedMB());
-    Assert.assertEquals(value * 3, app.getReservedVCores());
+    Assert.assertEquals(10, app.getReservedVCores());
     Assert.assertEquals(value * 3, app.getRunningContainers());
     Assert.assertEquals(value * 3, app.getMemorySeconds());
     Assert.assertEquals(value * 3, app.getVcoreSeconds());
