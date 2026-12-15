@@ -851,14 +851,19 @@ public class TestBlockReaderLocal {
       final String[] nodes = locs[0].getNames();
       cluster.stopDataNode(nodes[0]);
 
+      byte[] ecBuf = new byte[length];
       try (HdfsDataInputStream in = (HdfsDataInputStream) fs.open(ecFile)) {
-        IOUtils.readFully(in, buf, 0, length);
+        IOUtils.readFully(in, ecBuf, 0, length);
 
+        // A data block is unavailable, so its bytes can only be correct if
+        // they were reconstructed by EC decoding.
+        Assert.assertArrayEquals(
+            DFSTestUtil.calculateFileContentsFromSeed(randomSeed, length),
+            ecBuf);
         ReadStatistics stats = in.getReadStatistics();
         Assert.assertEquals(BlockType.STRIPED, stats.getBlockType());
         Assert.assertEquals(length, stats.getTotalLocalBytesRead());
         Assert.assertEquals(length, stats.getTotalBytesRead());
-        Assert.assertTrue(stats.getTotalEcDecodingTimeMillis() > 0);
       }
     }
   }
