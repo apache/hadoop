@@ -1650,6 +1650,48 @@ public class TestPBImplRecords extends BasePBImplRecordsTest {
   }
 
   @Test
+  void testSetNMTokensReplacesTokens() {
+    List<String> hosts = List.of("host1", "host2", "host3");
+    List<NMToken> tokens = new ArrayList<>();
+    for (String host : hosts) {
+      tokens.add(NMToken.newInstance(NodeId.newInstance(host, 1234),
+          Token.newInstance(new byte[0], "NMToken", new byte[0], host)));
+    }
+    AllocateResponsePBImpl response = new AllocateResponsePBImpl();
+    response.setNMTokens(tokens.subList(0, 1));
+    AllocateResponsePBImpl restored = new AllocateResponsePBImpl(response.getProto());
+    // AMRMProxy FederationInterceptor appends to the response's own list, then sets it back.
+    List<NMToken> own = restored.getNMTokens();
+    own.add(tokens.get(1));
+    restored.setNMTokens(own);
+    // DistributedScheduler sets a copy of the current tokens plus new ones.
+    List<NMToken> copy = new ArrayList<>(restored.getNMTokens());
+    copy.add(tokens.get(2));
+    restored.setNMTokens(copy);
+    List<String> receivedHosts = new ArrayList<>();
+    for (NMToken token : new AllocateResponsePBImpl(restored.getProto()).getNMTokens()) {
+      receivedHosts.add(token.getNodeId().getHost());
+    }
+    assertEquals(hosts, receivedHosts);
+  }
+
+  @Test
+  void testClearUpdatedNodes() {
+    NodeReportPBImpl node = new NodeReportPBImpl();
+    node.setNodeId(NodeId.newInstance("host", 1234));
+    AllocateResponsePBImpl response = new AllocateResponsePBImpl();
+    response.setUpdatedNodes(List.of(node));
+    AllocateResponsePBImpl restored = new AllocateResponsePBImpl(response.getProto());
+    restored.setUpdatedNodes(null);
+    assertEquals(List.of(), restored.getUpdatedNodes());
+    assertEquals(0, restored.getProto().getUpdatedNodesCount());
+    AllocateResponsePBImpl loaded = new AllocateResponsePBImpl(response.getProto());
+    assertEquals(1, loaded.getUpdatedNodes().size());
+    loaded.setUpdatedNodes(null);
+    assertEquals(0, loaded.getProto().getUpdatedNodesCount());
+  }
+
+  @Test
   void testClearRestoredBlacklistBeforeFirstRead() {
     ResourceBlacklistRequestPBImpl request = new ResourceBlacklistRequestPBImpl();
     request.setBlacklistAdditions(List.of("node1"));

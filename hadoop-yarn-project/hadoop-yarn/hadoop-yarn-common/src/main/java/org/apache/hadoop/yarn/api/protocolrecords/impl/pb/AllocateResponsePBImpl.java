@@ -275,7 +275,11 @@ public class AllocateResponsePBImpl extends AllocateResponse {
   public synchronized void setUpdatedNodes(
       final List<NodeReport> updatedNodes) {
     if (updatedNodes == null) {
-      this.updatedNodes.clear();
+      maybeInitBuilder();
+      if (this.updatedNodes != null) {
+        this.updatedNodes.clear();
+      }
+      builder.clearUpdatedNodes();
       return;
     }
     this.updatedNodes = new ArrayList<NodeReport>(updatedNodes.size());
@@ -358,9 +362,8 @@ public class AllocateResponsePBImpl extends AllocateResponse {
       builder.clearNmTokens();
       return;
     }
-    // Implementing it as an append rather than set for consistency
     initLocalNewNMTokenList();
-    this.nmTokens.addAll(nmTokens);
+    ProtoUtils.replaceContents(this.nmTokens, nmTokens);
   }
 
   @Override
