@@ -520,11 +520,27 @@ public class ResourceTrackerService extends AbstractService implements
       LOG.info("Reconnect from the node at: " + host);
       this.nmLivelinessMonitor.unregister(nodeId);
 
-      if (CollectionUtils.isEmpty(request.getRunningApplications())
-          && rmNode.getState() != NodeState.DECOMMISSIONING
-          && rmNode.getHttpPort() != oldNode.getHttpPort()) {
+      // A RMNodeReconnectEvent can only be handled by the RUNNING,
+      // UNHEALTHY and DECOMMISSIONING states of the RMNode state machine.
+      // If the existing RMNode is in any other state (e.g. NEW when its
+      // RMNodeStartedEvent was lost or failed to be processed during a
+      // failover, or LOST after the node manager liveliness expired),
+      // sending a RMNodeReconnectEvent leaves the node stuck in that state
+      // forever, because the state machine has no transition for it. In
+      // this case, replace the stale RMNode with a freshly created one so
+      // that the node goes through the full registration path again.
+      NodeState oldNodeState = oldNode.getState();
+      boolean existingNodeCanHandleReconnectEvent =
+          oldNodeState == NodeState.RUNNING
+              || oldNodeState == NodeState.UNHEALTHY
+              || oldNodeState == NodeState.DECOMMISSIONING;
+
+      if (!existingNodeCanHandleReconnectEvent
+          || (CollectionUtils.isEmpty(request.getRunningApplications())
+              && rmNode.getState() != NodeState.DECOMMISSIONING
+              && rmNode.getHttpPort() != oldNode.getHttpPort())) {
         // Reconnected node differs, so replace old node and start new node
-        switch (rmNode.getState()) {
+        switch (oldNodeState) {
         case RUNNING:
           ClusterMetrics.getMetrics().decrNumActiveNodes();
           break;
@@ -535,11 +551,13 @@ public class ResourceTrackerService extends AbstractService implements
           LOG.debug("Unexpected Rmnode state");
         }
         this.rmContext.getDispatcher().getEventHandler()
-            .handle(new NodeRemovedSchedulerEvent(rmNode));
+            .handle(new NodeRemovedSchedulerEvent(oldNode));
 
         this.rmContext.getRMNodes().put(nodeId, rmNode);
         this.rmContext.getDispatcher().getEventHandler()
-            .handle(new RMNodeStartedEvent(nodeId, null, null, nodeStatus));
+            .handle(new RMNodeStartedEvent(nodeId,
+                request.getNMContainerStatuses(),
+                request.getRunningApplications(), nodeStatus));
       } else {
         // Reset heartbeat ID since node just restarted.
         oldNode.resetLastNodeHeartBeatResponse();
