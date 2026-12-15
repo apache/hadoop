@@ -148,6 +148,14 @@ public class TestContinuousScheduling extends FairSchedulerTestBase {
 
   @Test (timeout = 10000)
   public void testSortedNodes() throws Exception {
+    // Run the continuous scheduling attempts from the test thread. A new
+    // request only becomes schedulable once the app demand is updated. If the
+    // background thread sees the update in the middle of a pass over the
+    // sorted nodes, after it has visited the less loaded node, it puts the
+    // second container on the node that already has the first one.
+    scheduler.schedulingThread.interrupt();
+    scheduler.schedulingThread.join();
+
     // Add two nodes
     RMNode node1 =
         MockNodes.newNodeInfo(1, Resources.createResource(8 * 1024, 8), 1,
@@ -182,7 +190,8 @@ public class TestContinuousScheduling extends FairSchedulerTestBase {
     ask.add(request);
     scheduler.allocate(appAttemptId, ask, null, new ArrayList<>(), null, null,
         NULL_UPDATE_REQUESTS);
-    triggerSchedulingAttempt();
+    scheduler.update();
+    scheduler.continuousSchedulingAttempt();
 
     FSAppAttempt app = scheduler.getSchedulerApp(appAttemptId);
     checkAppConsumption(app, Resources.createResource(1024, 1));
@@ -194,7 +203,8 @@ public class TestContinuousScheduling extends FairSchedulerTestBase {
     ask.add(request);
     scheduler.allocate(appAttemptId, ask, null, new ArrayList<>(), null, null,
         NULL_UPDATE_REQUESTS);
-    triggerSchedulingAttempt();
+    scheduler.update();
+    scheduler.continuousSchedulingAttempt();
 
     checkAppConsumption(app, Resources.createResource(2048, 2));
 
@@ -393,12 +403,14 @@ public class TestContinuousScheduling extends FairSchedulerTestBase {
     scheduler.allocate(id11, ask1, null, new ArrayList<ContainerId>(), null,
         null, NULL_UPDATE_REQUESTS);
 
+    // Tick the time and let the fsApp startTime different from initScheduler
+    // time. Tick before the node is added: once the node is known, the
+    // continuous scheduling thread may run attemptScheduling on it at any
+    // time and record the current clock time for this priority.
+    mockClock.tickSec(delayThresholdTimeMs / 1000);
     NodeAddedSchedulerEvent nodeEvent1 = new NodeAddedSchedulerEvent(node1);
     scheduler.handle(nodeEvent1);
     FSSchedulerNode node = scheduler.getSchedulerNode(node1.getNodeID());
-    // Tick the time and let the fsApp startTime different from initScheduler
-    // time
-    mockClock.tickSec(delayThresholdTimeMs / 1000);
     scheduler.attemptScheduling(node);
     GenericTestUtils.waitFor(new Supplier<Boolean>() {
       public Boolean get() {
