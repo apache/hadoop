@@ -51,6 +51,13 @@
       <artifactId>zstd-jni</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- Only the NodeManager's NEC device plugin uses JNA, to access libudev. -->
+    <dependency>
+      <groupId>net.java.dev.jna</groupId>
+      <artifactId>jna</artifactId>
+      <scope>runtime</scope>
+      <optional>true</optional>
+    </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-client-runtime</artifactId>
@@ -88,6 +95,11 @@
       <artifactId>hadoop-minicluster</artifactId>
       <optional>true</optional>
       <exclusions>
+        <!-- Tests using SQL Server supply their own JDBC driver. -->
+        <exclusion>
+          <groupId>com.microsoft.sqlserver</groupId>
+          <artifactId>mssql-jdbc</artifactId>
+        </exclusion>
         <!-- exclude everything that comes in via the shaded runtime and api  TODO remove once we have a filter for "is in these artifacts" -->
         <!-- Skip jersey, since we need it again here. -->
         <exclusion>
@@ -721,6 +733,9 @@
                       <!-- Leave snappy/zstd-jni that includes native methods which cannot be relocated. -->
                       <exclude>org.xerial.snappy:*</exclude>
                       <exclude>com.github.luben:zstd-jni</exclude>
+                      <!-- JLine's terminal provider descriptors and JNA's native library name their original classes. -->
+                      <exclude>org.jline:jline</exclude>
+                      <exclude>net.java.dev.jna:jna</exclude>
                       <exclude>org.glassfish.jersey:*</exclude>
                     </excludes>
                   </artifactSet>
@@ -886,16 +901,7 @@
                     </filter>
                   </filters>
 
-                  <!-- relocate classes from mssql-jdbc -->
                   <relocations>
-                    <relocation>
-                      <pattern>microsoft/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.microsoft.</shadedPattern>
-                      <excludes>
-                        <exclude>**/pom.xml</exclude>
-                      </excludes>
-                    </relocation>
-
                     <relocation>
                       <pattern>org/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.org.</shadedPattern>
@@ -926,6 +932,9 @@
                         <!-- Exclude snappy-java -->
                         <exclude>org/xerial/snappy/*</exclude>
                         <exclude>org/xerial/snappy/**/*</exclude>
+                        <!-- Exclude JLine -->
+                        <exclude>org/jline/*</exclude>
+                        <exclude>org/jline/**/*</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
@@ -958,6 +967,9 @@
                         <!-- Exclude zstd-jni -->
                         <exclude>com/github/luben/zstd/*</exclude>
                         <exclude>com/github/luben/zstd/**/*</exclude>
+                        <!-- Exclude JNA -->
+                        <exclude>com/sun/jna/*</exclude>
+                        <exclude>com/sun/jna/**/*</exclude>
                       </excludes>
                     </relocation>
                     <relocation>

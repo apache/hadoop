@@ -113,6 +113,8 @@
                       <!-- Leave snappy/zstd-jni that includes native methods which cannot be relocated. -->
                       <exclude>org.xerial.snappy:*</exclude>
                       <exclude>com.github.luben:zstd-jni</exclude>
+                      <!-- JLine's terminal provider descriptors name its original classes. -->
+                      <exclude>org.jline:jline</exclude>
                     </excludes>
                   </artifactSet>
                   <filters>
@@ -155,6 +157,9 @@
                         <!-- Exclude snappy-java -->
                         <exclude>org/xerial/snappy/*</exclude>
                         <exclude>org/xerial/snappy/**/*</exclude>
+                        <!-- Exclude JLine -->
+                        <exclude>org/jline/*</exclude>
+                        <exclude>org/jline/**/*</exclude>
                         <!-- Exclude org.widlfly.openssl -->
                         <exclude>org/wildfly/openssl/*</exclude>
                         <exclude>org/wildfly/openssl/**/*</exclude>
@@ -181,6 +186,9 @@
                         <!-- Exclude zstd-jni -->
                         <exclude>com/github/luben/zstd/*</exclude>
                         <exclude>com/github/luben/zstd/**/*</exclude>
+                        <!-- Exclude JNA -->
+                        <exclude>com/sun/jna/*</exclude>
+                        <exclude>com/sun/jna/**/*</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
