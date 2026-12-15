@@ -2625,8 +2625,7 @@ public class S3AFileSystem extends FileSystem implements StreamCapabilities,
         throws IOException {
       auditSpan.activate();
       once("delete", path.toString(), () ->
-          S3AFileSystem.this.deleteObjectAtPath(
-              path, key, isFile));
+          S3AFileSystem.this.deleteObjectAtPath(path, key, isFile));
     }
 
     @Override
@@ -3233,10 +3232,7 @@ public class S3AFileSystem extends FileSystem implements StreamCapabilities,
     } else {
       instrumentation.directoryDeleted();
     }
-    incrementWriteOperations();
-    getStore().deleteObject(getRequestFactory()
-        .newDeleteObjectRequestBuilder(key)
-        .build());
+    deleteObject(key);
   }
 
   /**

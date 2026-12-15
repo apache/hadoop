@@ -23,7 +23,8 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.test.tags.IntegrationTest;
 
 import org.assertj.core.api.Assertions;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.apache.hadoop.fs.s3a.Constants.DELETE_NON_EMPTY_DIRECTORY_ENABLED;
 import static org.apache.hadoop.fs.s3a.S3ATestUtils.disableFilesystemCaching;
@@ -38,43 +39,20 @@ import static org.apache.hadoop.fs.s3a.S3ATestUtils.removeBaseAndBucketOverrides
 public class ITestS3ADeleteNonEmptyDirectoryCapability extends
     AbstractS3ATestBase {
 
-  /**
-   * Test that when the option is disabled (default), the capability is false.
-   */
-  @Test
-  public void testCapabilityDisabledByDefault() throws Throwable {
-    try (S3AFileSystem fs = createCapabilityTestFileSystem(false)) {
-      Assertions.assertThat(fs.hasPathCapability(new Path("/"),
-          DELETE_NON_EMPTY_DIRECTORY_ENABLED))
-          .describedAs("path capability when option not set")
-          .isFalse();
-    }
-  }
-
-  /**
-   * Test that when the option is enabled, the capability is true.
-   * Creates a new S3AFileSystem with the option set and verifies the
-   * capability.
-   */
-  @Test
-  public void testCapabilityWhenEnabled() throws Throwable {
-    try (S3AFileSystem fs = createCapabilityTestFileSystem(true)) {
-      Assertions.assertThat(fs.hasPathCapability(new Path("/"),
-          DELETE_NON_EMPTY_DIRECTORY_ENABLED))
-          .describedAs("path capability when option enabled")
-          .isTrue();
-    }
-  }
-
-  private S3AFileSystem createCapabilityTestFileSystem(
-      final boolean enabled) throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testCapability(boolean enabled) throws Exception {
     Configuration conf = new Configuration(getFileSystem().getConf());
     removeBaseAndBucketOverrides(getTestBucketName(conf), conf,
         DELETE_NON_EMPTY_DIRECTORY_ENABLED);
     disableFilesystemCaching(conf);
-    conf.setBoolean(DELETE_NON_EMPTY_DIRECTORY_ENABLED, enabled);
-    S3AFileSystem fs = new S3AFileSystem();
-    fs.initialize(getFileSystem().getUri(), conf);
-    return fs;
+    if (enabled) {
+      conf.setBoolean(DELETE_NON_EMPTY_DIRECTORY_ENABLED, true);
+    }
+    try (S3AFileSystem fs = new S3AFileSystem()) {
+      fs.initialize(getFileSystem().getUri(), conf);
+      Assertions.assertThat(fs.hasPathCapability(new Path("/"),
+          DELETE_NON_EMPTY_DIRECTORY_ENABLED)).isEqualTo(enabled);
+    }
   }
 }
