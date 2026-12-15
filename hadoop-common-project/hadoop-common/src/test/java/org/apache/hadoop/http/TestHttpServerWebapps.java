@@ -23,7 +23,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.OutputStream;
 import java.net.URL;
@@ -41,6 +40,9 @@ import java.util.jar.Manifest;
 public class TestHttpServerWebapps extends HttpServerFunctionalTest {
   private static final Logger LOG =
       LoggerFactory.getLogger(TestHttpServerWebapps.class);
+
+  @TempDir
+  private Path tempDir;
 
   /**
    * Test that the test server is loadable on the classpath
@@ -74,9 +76,6 @@ public class TestHttpServerWebapps extends HttpServerFunctionalTest {
     }
   }
 
-  @TempDir
-  private Path tempDir;
-
   @Test
   public void testWebAppsPathInJar() throws Exception {
     assertWebAppsPathInJar(false);
@@ -89,10 +88,11 @@ public class TestHttpServerWebapps extends HttpServerFunctionalTest {
 
   @Test
   public void testWebAppsPathInSourceTree() throws Exception {
-    File appDir = tempDir.resolve("webapps/test").toFile();
-    assertTrue(appDir.mkdirs());
-    String parent = HttpServer2.getParentUrl(appDir.toURI().toURL());
-    assertTrue(parent.startsWith("file:") && parent.endsWith("/webapps"), parent);
+    Path webApps = tempDir.resolve("webapps");
+    Files.createDirectories(webApps.resolve("test"));
+    String parent = HttpServer2.getWebAppsPath("test", webApps.toFile(),
+        getClass().getClassLoader());
+    assertEquals(tempDir.toFile().toURI().toURL() + "webapps", parent);
   }
 
   private void assertWebAppsPathInJar(boolean multiRelease) throws Exception {
@@ -108,11 +108,11 @@ public class TestHttpServerWebapps extends HttpServerFunctionalTest {
       out.putNextEntry(new JarEntry("webapps/test/"));
       out.putNextEntry(new JarEntry("webapps/test/index.html"));
     }
-    try (URLClassLoader loader = new URLClassLoader(new URL[] {jar.toUri().toURL()}, null)) {
-      URL appDir = loader.getResource("webapps/test");
-      assertNotNull(appDir);
-      String parent = HttpServer2.getParentUrl(appDir);
-      assertTrue(parent.startsWith("jar:") && parent.endsWith(".jar!/webapps"), parent);
+    URL jarUrl = jar.toUri().toURL();
+    try (URLClassLoader loader = new URLClassLoader(new URL[] {jarUrl}, null)) {
+      String parent = HttpServer2.getWebAppsPath("test",
+          tempDir.resolve("webapps").toFile(), loader);
+      assertEquals("jar:" + jarUrl + "!/webapps", parent);
     }
   }
 
