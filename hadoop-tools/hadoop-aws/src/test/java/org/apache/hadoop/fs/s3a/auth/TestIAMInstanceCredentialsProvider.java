@@ -100,7 +100,8 @@ public class TestIAMInstanceCredentialsProvider extends AbstractHadoopTestBase {
   /**
    * Test instantiation.
    * The instance metadata endpoint is unreachable (see {@link #setup()}),
-   * so the outcome only depends on the container credentials setup.
+   * so the outcome depends only on the container credentials and
+   * IMDS-disable settings.
    * <ol>
    *   <li> In an AWS container: credentials resolved.
    *        Assert the credentials comes with a key.</li>
