@@ -186,8 +186,10 @@ public class TestWebHdfsDataLocality {
       final Path p = new Path(f);
       final FSDataOutputStream out = dfs.create(p, (short)3);
       out.write(1);
-      out.close(); 
-      
+      out.close();
+      // close() returns once minReplication is met; wait for all replicas.
+      DFSTestUtil.waitForReplication(dfs, p, (short) 3, 10000);
+
       //get replica location.
       final LocatedBlocks locatedblocks = NameNodeAdapter.getBlockLocations(
           namenode, f, 0, 1);
