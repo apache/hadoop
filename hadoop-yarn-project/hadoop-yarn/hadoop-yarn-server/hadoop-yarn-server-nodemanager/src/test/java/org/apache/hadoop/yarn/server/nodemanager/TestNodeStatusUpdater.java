@@ -1263,9 +1263,9 @@ public class TestNodeStatusUpdater extends NodeManagerTestBase {
     YarnConfiguration conf = createNMConfig();
     nm.init(conf);
     assertEquals(STATE.INITED, nm.getServiceState());
+    // start() is synchronous. Do not wait for STARTED: the first heartbeat
+    // returns SHUTDOWN and the NM may already be STOPPED when start() returns.
     nm.start();
-    GenericTestUtils.waitFor(() -> nm.getServiceState() == STATE.STARTED,
-        20, 10000);
     GenericTestUtils.waitFor(
         () -> {
           if (nm.getServiceState() == STATE.STARTED) {
