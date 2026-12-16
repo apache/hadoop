@@ -122,6 +122,9 @@ public class LogAggregationIndexedFileController
   private static final String LOG_ROLL_OVER_MAX_FILE_SIZE_GB =
       "indexedFile.log.roll-over.max-file-size-gb";
   private static final int LOG_ROLL_OVER_MAX_FILE_SIZE_GB_DEFAULT = 10;
+  private static final String LOG_ROLL_OVER_MAX_FILES =
+      "indexedFile.log.roll-over.max-files";
+  private static final int LOG_ROLL_OVER_MAX_FILES_DEFAULT = -1;
 
   @VisibleForTesting
   public static final String CHECK_SUM_FILE_SUFFIX = "-checksum";
@@ -132,6 +135,7 @@ public class LogAggregationIndexedFileController
   private Algorithm compressAlgo;
   private final int UUID_LENGTH = 32;
   private long logRollOverMaxFileSize;
+  private int logRollOverMaxFiles;
   private Clock sysClock;
 
   /**
@@ -185,6 +189,8 @@ public class LogAggregationIndexedFileController
     this.fsNumRetries = conf.getInt(FS_NUM_RETRIES_ATTR, 3);
     this.fsRetryInterval = conf.getLong(FS_RETRY_INTERVAL_MS_ATTR, 1000L);
     this.logRollOverMaxFileSize = getRollOverLogMaxSize(conf);
+    this.logRollOverMaxFiles = conf.getInt(LOG_ROLL_OVER_MAX_FILES,
+        LOG_ROLL_OVER_MAX_FILES_DEFAULT);
     this.sysClock = getSystemClock();
   }
 
@@ -571,6 +577,57 @@ public class LogAggregationIndexedFileController
       session.fsDataOStream = null;
       deleteFileWithRetries(session.fc, session.ugi,
           session.remoteLogCheckSumFile);
+      if (logRollOverMaxFiles > 0) {
+        cleanOldRolledLogFiles(session, record);
+      }
+    }
+  }
+
+  /**
+   * Delete the oldest aggregated log files of this node so that at most
+   * {@code logRollOverMaxFiles} remain, including the file written in the
+   * current cycle, which is never deleted. Best effort: failures are
+   * logged and never propagated.
+   */
+  private void cleanOldRolledLogFiles(final WriteSession session,
+      final LogAggregationFileControllerContext record) {
+    try {
+      final String nodeString = LogAggregationUtils.getNodeString(
+          record.getNodeId().toString());
+      final Path currentFile = session.rollingLogFile;
+      List<FileStatus> candidates = new ArrayList<>();
+      RemoteIterator<FileStatus> files =
+          session.fc.listStatus(currentFile.getParent());
+      while (files.hasNext()) {
+        FileStatus status = files.next();
+        String fileName = status.getPath().getName();
+        // Rolled files are named <nodeString>_<timestamp>, so this match is
+        // exact and other nodes are never selected.
+        if (fileName.startsWith(nodeString + "_")
+            && !fileName.endsWith(LogAggregationUtils.TMP_FILE_SUFFIX)
+            && !fileName.endsWith(CHECK_SUM_FILE_SUFFIX)
+            && !fileName.equals(currentFile.getName())) {
+          candidates.add(status);
+        }
+      }
+      int numToDelete = candidates.size() - (logRollOverMaxFiles - 1);
+      if (numToDelete <= 0) {
+        return;
+      }
+      candidates.sort(
+          Comparator.comparingLong(FileStatus::getModificationTime));
+      for (FileStatus status : candidates.subList(0, numToDelete)) {
+        final Path oldFile = status.getPath();
+        try {
+          deleteFileWithRetries(session.fc, session.ugi, oldFile);
+          LOG.info("Deleted old aggregated log file {}", oldFile);
+        } catch (Exception e) {
+          LOG.warn("Failed to delete old aggregated log file {}", oldFile, e);
+        }
+      }
+    } catch (Exception e) {
+      LOG.warn("Failed to clean up old aggregated log files in {}",
+          session.rollingLogFile.getParent(), e);
     }
   }
 
