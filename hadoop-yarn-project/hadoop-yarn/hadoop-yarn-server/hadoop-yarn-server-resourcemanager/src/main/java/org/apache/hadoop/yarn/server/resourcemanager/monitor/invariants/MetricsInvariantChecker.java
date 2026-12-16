@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.script.Compilable;
 import javax.script.CompiledScript;
+import javax.script.ScriptEngine;
 import javax.script.ScriptEngineManager;
 import javax.script.ScriptException;
 import javax.script.SimpleBindings;
@@ -54,6 +55,10 @@ import java.util.Map;
  *
  * The MetricsInvariantChecker can be configured to throw a RuntimeException or
  * simlpy warn in the logs if an invariant is not respected.
+ *
+ * The invariants are evaluated with a "JavaScript" javax.script engine. The JDK
+ * no longer ships one since Java 15 (JEP 372), so a JavaScript engine such as
+ * org.openjdk.nashorn:nashorn-core must be on the ResourceManager classpath.
  */
 public class MetricsInvariantChecker extends InvariantsChecker {
 
@@ -94,7 +99,15 @@ public class MetricsInvariantChecker extends InvariantsChecker {
     // prepare bindings and evaluation engine
     this.bindings = new SimpleBindings();
     this.manager = new ScriptEngineManager();
-    this.scriptEngine = (Compilable) manager.getEngineByName("JavaScript");
+    ScriptEngine engine = manager.getEngineByName("JavaScript");
+    if (!(engine instanceof Compilable)) {
+      throw new RuntimeException("MetricsInvariantChecker requires a JavaScript"
+          + " javax.script engine that supports compilation, but none was found."
+          + " Nashorn was removed from the JDK in Java 15 (JEP 372); add a"
+          + " JavaScript engine such as org.openjdk.nashorn:nashorn-core to the"
+          + " ResourceManager classpath.");
+    }
+    this.scriptEngine = (Compilable) engine;
 
     // load metrics invariant from file
     this.invariantFile = getConf().get(MetricsInvariantChecker.INVARIANTS_FILE);

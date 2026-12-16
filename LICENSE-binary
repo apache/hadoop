@@ -490,9 +490,8 @@ org.checkerframework:checker-qual:3.49.0
 org.fusesource.leveldbjni:leveldbjni-all:1.8
 org.jline:jline:3.30.14
 org.hamcrest:hamcrest-core:1.3
-org.ow2.asm:asm:5.0.4
-org.ow2.asm:asm-commons:6.0
-org.ow2.asm:asm-tree:6.0
+org.ow2.asm:asm-commons:9.7.1
+org.ow2.asm:asm-tree:9.7.1
 org.threeten:threetenbp:1.7.0
 
 

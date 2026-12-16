@@ -215,8 +215,8 @@
     <aws.eventstream.version>1.0.1</aws.eventstream.version>
     <hsqldb.version>2.7.1</hsqldb.version>
     <nashorn.version>15.7</nashorn.version>
-    <!-- ASM version required by nashorn-core; differs from the managed org.ow2.asm:asm version -->
-    <nashorn.asm.version>7.3.1</nashorn.asm.version>
+    <!-- Same as the ASM version used by Jetty -->
+    <asm.version>9.7.1</asm.version>
     <frontend-maven-plugin.version>1.11.2</frontend-maven-plugin.version>
     <jasmine-maven-plugin.version>2.1</jasmine-maven-plugin.version>
     <phantomjs-maven-plugin.version>0.7</phantomjs-maven-plugin.version>
@@ -967,7 +967,7 @@
       <dependency>
         <groupId>org.ow2.asm</groupId>
         <artifactId>asm</artifactId>
-        <version>5.0.4</version>
+        <version>${asm.version}</version>
       </dependency>
       <dependency>
         <groupId>org.openjdk.nashorn</groupId>
@@ -2704,7 +2704,7 @@
                     <!-- for JDK 8 support -->
                     <include>cglib:cglib:3.2.0</include>
                     <include>com.google.inject:guice:5.1.0</include>
-                    <include>org.ow2.asm:asm:5.0.0</include>
+                    <include>org.ow2.asm:asm:${asm.version}</include>
                   </includes>
                 </bannedDependencies>
               </rules>
