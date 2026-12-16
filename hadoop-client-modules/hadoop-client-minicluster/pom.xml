@@ -58,6 +58,13 @@
       <scope>runtime</scope>
       <optional>true</optional>
     </dependency>
+    <!-- LevelDB-backed stores, such as NodeManager recovery and the timeline store, use leveldbjni. -->
+    <dependency>
+      <groupId>${leveldbjni.group}</groupId>
+      <artifactId>leveldbjni-all</artifactId>
+      <scope>runtime</scope>
+      <optional>true</optional>
+    </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-client-runtime</artifactId>
@@ -733,9 +740,10 @@
                       <!-- Leave snappy/zstd-jni that includes native methods which cannot be relocated. -->
                       <exclude>org.xerial.snappy:*</exclude>
                       <exclude>com.github.luben:zstd-jni</exclude>
-                      <!-- JLine's terminal provider descriptors and JNA's native library name their original classes. -->
+                      <!-- JLine's terminal provider descriptors and the JNA and leveldbjni native libraries name their original classes. -->
                       <exclude>org.jline:jline</exclude>
                       <exclude>net.java.dev.jna:jna</exclude>
+                      <exclude>${leveldbjni.group}:leveldbjni-all</exclude>
                       <exclude>org.glassfish.jersey:*</exclude>
                     </excludes>
                   </artifactSet>
@@ -847,6 +855,15 @@
                         <exclude>.keep</exclude>
                       </excludes>
                     </filter>
+                    <!-- Relocated Netty only loads native libraries named with the shaded prefix,
+                         so drop the bundled ones and their native-image metadata. -->
+                    <filter>
+                      <artifact>io.netty:*</artifact>
+                      <excludes>
+                        <exclude>META-INF/native/**</exclude>
+                        <exclude>META-INF/native-image/**</exclude>
+                      </excludes>
+                    </filter>
 
                     <!-- remove .xsd from ehcache -->
                     <filter>
@@ -929,6 +946,14 @@
                         <exclude>org/xml/sax/**/*</exclude>
                         <exclude>org/bouncycastle/*</exclude>
                         <exclude>org/bouncycastle/**/*</exclude>
+                        <!-- Exclude leveldbjni -->
+                        <exclude>org/fusesource/leveldbjni/*</exclude>
+                        <exclude>org/fusesource/leveldbjni/**/*</exclude>
+                        <exclude>org/iq80/leveldb/*</exclude>
+                        <exclude>org/iq80/leveldb/**/*</exclude>
+                        <!-- Exclude HSQLDB, the default JDBC class of the YARN Federation SQL state store -->
+                        <exclude>org/hsqldb/*</exclude>
+                        <exclude>org/hsqldb/**/*</exclude>
                         <!-- Exclude snappy-java -->
                         <exclude>org/xerial/snappy/*</exclude>
                         <exclude>org/xerial/snappy/**/*</exclude>
