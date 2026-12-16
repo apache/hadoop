@@ -133,13 +133,7 @@ public class TestAmFilterInitializer {
     conf.set(YarnConfiguration.RM_WEBAPP_ADDRESS + ".rm2", "[2001:db8::2]:3000");
     afi = new MockAmFilterInitializer();
     afi.initFilter(con, conf);
-    Set<String> proxyUriBaseKeys = new HashSet<>();
-    for (String base : con.givenParameters.get(AmIpFilter.PROXY_URI_BASES)
-        .split(AmIpFilter.PROXY_URI_BASES_DELIMITER)) {
-      URL url = new URL(base);
-      proxyUriBaseKeys.add(url.getHost() + ":" + url.getPort());
-    }
-    assertThat(proxyUriBaseKeys).hasSize(2).containsExactlyInAnyOrder(
+    assertThat(getProxyUriBaseKeys(con)).hasSize(2).containsExactlyInAnyOrder(
         con.givenParameters.get(AmFilterInitializer.RM_HA_URLS).split(","));
 
     // Check multiple RM_WEBAPP_ADDRESSes (RM HA) with HTTPS
@@ -169,6 +163,32 @@ public class TestAmFilterInitializer {
     assertEquals("https://host6:6000/foo", proxyBases[1]);
     assertEquals("host5:5000,host6:6000",
         con.givenParameters.get(AmFilterInitializer.RM_HA_URLS));
+
+    // Check RM HA with only yarn.resourcemanager.hostname.<rm-id> set. rm3 has neither
+    // a webapp address nor a hostname, so it is skipped.
+    con = new MockFilterContainer();
+    conf = new Configuration(false);
+    conf.setBoolean(YarnConfiguration.RM_HA_ENABLED, true);
+    conf.set(YarnConfiguration.RM_HA_IDS, "rm1,rm2,rm3");
+    conf.set(YarnConfiguration.RM_HOSTNAME + ".rm1", "host2");
+    conf.set(YarnConfiguration.RM_HOSTNAME + ".rm2", "2001:db8::2");
+    afi = new MockAmFilterInitializer();
+    afi.initFilter(con, conf);
+    assertThat(getProxyUriBaseKeys(con)).hasSize(2).contains("host2:8088")
+        .containsExactlyInAnyOrder(
+            con.givenParameters.get(AmFilterInitializer.RM_HA_URLS).split(","));
+  }
+
+  /** Builds the host:port keys AmIpFilter derives from the PROXY_URI_BASES URLs. */
+  private static Set<String> getProxyUriBaseKeys(MockFilterContainer con)
+      throws MalformedURLException {
+    Set<String> keys = new HashSet<>();
+    for (String base : con.givenParameters.get(AmIpFilter.PROXY_URI_BASES)
+        .split(AmIpFilter.PROXY_URI_BASES_DELIMITER)) {
+      URL url = new URL(base);
+      keys.add(url.getHost() + ":" + url.getPort());
+    }
+    return keys;
   }
 
   @Test

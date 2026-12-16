@@ -26,12 +26,11 @@ import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.thirdparty.com.google.common.net.HostAndPort;
 import org.apache.hadoop.util.StringUtils;
 import org.apache.hadoop.yarn.api.ApplicationConstants;
-import org.apache.hadoop.yarn.conf.HAUtil;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
+import org.apache.hadoop.yarn.util.RMHAUtils;
 import org.apache.hadoop.yarn.webapp.util.WebAppUtils;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,43 +61,21 @@ public class AmFilterInitializer extends FilterInitializer {
     sb.setLength(sb.length() - 1);
     params.put(AmIpFilter.PROXY_URI_BASES, sb.toString());
 
-    // Handle RM HA urls
+    // Handle RM HA urls, resolved like PROXY_URI_BASES so AmIpFilter can match them.
     // Include yarn-site.xml in the classpath
-    YarnConfiguration yarnConf = new YarnConfiguration(conf);
-    Collection<String> rmIds = getRmIds(yarnConf);
-    if (rmIds != null) {
-      List<String> urls = new ArrayList<>();
-      for (String rmId : rmIds) {
-        String url = getUrlByRmId(yarnConf, rmId);
-        urls.add(url);
+    List<String> urls = new ArrayList<>();
+    for (String addr : RMHAUtils.getRMHAWebappAddresses(new YarnConfiguration(conf))) {
+      try {
+        urls.add(WebAppUtils.getResolvedAddress(NetUtils.createSocketAddr(addr)));
+      } catch (IllegalArgumentException e) {
+        urls.add(addr);
       }
-      if (!urls.isEmpty()) {
-        params.put(RM_HA_URLS, StringUtils.join(",", urls));
-      }
+    }
+    if (!urls.isEmpty()) {
+      params.put(RM_HA_URLS, StringUtils.join(",", urls));
     }
 
     container.addFilter(FILTER_NAME, FILTER_CLASS, params);
-  }
-
-  private Collection<String> getRmIds(Configuration conf) {
-    return conf.getStringCollection(YarnConfiguration.RM_HA_IDS);
-  }
-
-  private String getUrlByRmId(Configuration conf, String rmId) {
-    String addressPropertyPrefix = YarnConfiguration.useHttps(conf) ?
-        YarnConfiguration.RM_WEBAPP_HTTPS_ADDRESS :
-        YarnConfiguration.RM_WEBAPP_ADDRESS;
-    String host = conf.get(HAUtil.addSuffix(addressPropertyPrefix, rmId));
-    if (host == null) {
-      return null;
-    }
-    // Resolve like WebAppUtils.getProxyHostsAndPortsForAmFilter, so AmIpFilter can match
-    // this entry against the host:port of the PROXY_URI_BASES URLs.
-    try {
-      return WebAppUtils.getResolvedAddress(NetUtils.createSocketAddr(host));
-    } catch (IllegalArgumentException e) {
-      return host;
-    }
   }
 
   @VisibleForTesting
