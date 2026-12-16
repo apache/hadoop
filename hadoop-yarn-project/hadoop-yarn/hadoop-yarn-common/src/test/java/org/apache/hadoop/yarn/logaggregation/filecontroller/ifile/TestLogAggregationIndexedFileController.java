@@ -20,6 +20,7 @@ package org.apache.hadoop.yarn.logaggregation.filecontroller.ifile;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -44,6 +45,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.MockedStatic;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configured;
@@ -57,6 +59,7 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.local.TrackingLocalFs;
 import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.io.IOUtils;
+import org.apache.hadoop.io.SecureIOUtils;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.yarn.api.records.ApplicationAccessType;
 import org.apache.hadoop.yarn.api.records.ApplicationAttemptId;
@@ -84,7 +87,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -1039,6 +1046,162 @@ public class TestLogAggregationIndexedFileController
       }
     }
 
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testWriteMarksCopiedFilesAsUploaded() throws Exception {
+    Path localAppDir = new Path(rootLocalLogDirPath, appId.toString());
+    if (fs.exists(localAppDir)) {
+      fs.delete(localAppDir, true);
+    }
+    Path containerLogDir = new Path(localAppDir, containerId.toString());
+    assertTrue(fs.mkdirs(containerLogDir));
+    File syslog = createAndWriteLocalLogFile(containerLogDir, "syslog",
+        logMessage(containerId, "syslog"));
+    File stdout = createAndWriteLocalLogFile(containerLogDir, "stdout",
+        logMessage(containerId, "stdout"));
+
+    String user = USER_UGI.getShortUserName();
+    LogAggregationIndexedFileController controller =
+        new LogAggregationIndexedFileController();
+    controller.initialize(newIFileConfiguration(), "IFile");
+    Path appDir = controller.getRemoteAppLogDir(appId, user);
+    assertTrue(fs.mkdirs(appDir));
+    Path nodePath = new Path(appDir, LogAggregationUtils.getNodeString(nodeId));
+    LogAggregationFileControllerContext context =
+        new LogAggregationFileControllerContext(nodePath, nodePath, true,
+            1000, appId, new HashMap<>(), nodeId, USER_UGI);
+    LogValue value = new LogValue(Collections.singletonList(rootLocalLogDir),
+        containerId, user);
+    try {
+      controller.initializeWriter(context);
+      controller.write(new LogKey(containerId.toString()), value);
+      controller.postWrite(context);
+    } finally {
+      controller.closeWriter();
+    }
+
+    Set<Path> expectedPaths = new HashSet<>();
+    expectedPaths.add(new Path(syslog.getAbsolutePath()));
+    expectedPaths.add(new Path(stdout.getAbsolutePath()));
+    assertEquals(expectedPaths, value.getCurrentUpLoadedFilesPath(),
+        "Copied files should be reported as uploaded");
+    assertEquals(2, value.getCurrentUpLoadedFileMeta().size(),
+        "Copied files should have upload meta");
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testWriteDoesNotMarkFileWithFailedCopyAsUploaded() throws Exception {
+    Path localAppDir = new Path(rootLocalLogDirPath, appId.toString());
+    if (fs.exists(localAppDir)) {
+      fs.delete(localAppDir, true);
+    }
+    Path containerLogDir = new Path(localAppDir, containerId.toString());
+    assertTrue(fs.mkdirs(containerLogDir));
+    File syslog = createAndWriteLocalLogFile(containerLogDir, "syslog",
+        logMessage(containerId, "syslog"));
+    File stdout = createAndWriteLocalLogFile(containerLogDir, "stdout",
+        logMessage(containerId, "stdout"));
+
+    String user = USER_UGI.getShortUserName();
+    LogAggregationIndexedFileController controller =
+        new LogAggregationIndexedFileController();
+    controller.initialize(newIFileConfiguration(), "IFile");
+    Path appDir = controller.getRemoteAppLogDir(appId, user);
+    assertTrue(fs.mkdirs(appDir));
+    Path nodePath = new Path(appDir, LogAggregationUtils.getNodeString(nodeId));
+    LogAggregationFileControllerContext context =
+        new LogAggregationFileControllerContext(nodePath, nodePath, true,
+            1000, appId, new HashMap<>(), nodeId, USER_UGI);
+    LogValue value = new LogValue(Collections.singletonList(rootLocalLogDir),
+        containerId, user);
+    // reading stdout fails after it has been opened successfully
+    FileInputStream failingStream = new FileInputStream(stdout) {
+      @Override
+      public int read(byte[] b) throws IOException {
+        throw new IOException("injected read failure");
+      }
+    };
+    try (MockedStatic<SecureIOUtils> secureIOUtils =
+        mockStatic(SecureIOUtils.class, CALLS_REAL_METHODS)) {
+      secureIOUtils.when(() -> SecureIOUtils.openForRead(eq(stdout), any(),
+          any())).thenReturn(failingStream);
+      try {
+        controller.initializeWriter(context);
+        controller.write(new LogKey(containerId.toString()), value);
+        controller.postWrite(context);
+      } finally {
+        controller.closeWriter();
+        failingStream.close();
+      }
+    }
+
+    assertEquals(Collections.singleton(new Path(syslog.getAbsolutePath())),
+        value.getCurrentUpLoadedFilesPath(),
+        "Only the file copied successfully should be reported as uploaded");
+    assertEquals(1, value.getCurrentUpLoadedFileMeta().size(),
+        "Only the file copied successfully should have upload meta");
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testGetLogMetaFilesOfNodeReturnsAllRollingCycles() throws Exception {
+    Path localAppDir = new Path(rootLocalLogDirPath, appId.toString());
+    if (fs.exists(localAppDir)) {
+      fs.delete(localAppDir, true);
+    }
+    assertTrue(fs.mkdirs(localAppDir));
+    File syslog = createAndWriteLocalLogFile(containerId, localAppDir,
+        "syslog");
+    File stdout = createAndWriteLocalLogFile(containerId, localAppDir,
+        "stdout");
+
+    String user = USER_UGI.getShortUserName();
+    LogAggregationIndexedFileController controller =
+        new LogAggregationIndexedFileController();
+    controller.initialize(newIFileConfiguration(), "IFile");
+    Path appDir = controller.getRemoteAppLogDir(appId, user);
+    if (fs.exists(appDir)) {
+      fs.delete(appDir, true);
+    }
+    assertTrue(fs.mkdirs(appDir));
+    Path nodePath = new Path(appDir, LogAggregationUtils.getNodeString(nodeId));
+
+    List<Set<File>> cycles = new ArrayList<>();
+    cycles.add(Collections.singleton(syslog));
+    cycles.add(Collections.singleton(stdout));
+    for (Set<File> cycleFiles : cycles) {
+      LogValue value = mock(LogValue.class);
+      when(value.getPendingLogFilesToUploadForThisContainer())
+          .thenReturn(cycleFiles);
+      LogAggregationFileControllerContext context =
+          new LogAggregationFileControllerContext(nodePath, nodePath, true,
+              1000, appId, new HashMap<>(), nodeId, USER_UGI);
+      try {
+        controller.initializeWriter(context);
+        controller.write(new LogKey(containerId.toString()), value);
+        controller.postWrite(context);
+      } finally {
+        controller.closeWriter();
+      }
+    }
+
+    Path nodeFile = findAggregatedLogFile(appDir);
+    Map<String, List<ContainerLogFileInfo>> metas =
+        controller.getLogMetaFilesOfNode(
+            new ExtendedLogMetaRequest.ExtendedLogMetaRequestBuilder()
+                .build(), fs.getFileStatus(nodeFile), appId);
+    Set<String> fileNames = new HashSet<>();
+    for (ContainerLogFileInfo info : metas.get(containerId.toString())) {
+      fileNames.add(info.getFileName());
+    }
+    Set<String> expected = new HashSet<>();
+    expected.add("syslog");
+    expected.add("stdout");
+    assertEquals(expected, fileNames,
+        "Files of all rolling cycles should be returned");
   }
 
   /** Rolling init: failure after aggregated-log stream open (checksum create). */

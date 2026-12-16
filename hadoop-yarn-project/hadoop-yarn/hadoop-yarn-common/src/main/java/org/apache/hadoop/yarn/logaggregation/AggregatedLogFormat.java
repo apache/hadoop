@@ -381,6 +381,15 @@ public class AggregatedLogFormat {
       }
     }
 
+    /**
+     * Mark a log file as successfully uploaded in the current cycle, for
+     * file controllers that copy the pending log files themselves.
+     * @param logFile the uploaded log file
+     */
+    public void addUploadedFile(File logFile) {
+      this.uploadedFiles.add(logFile);
+    }
+
     public Set<Path> getCurrentUpLoadedFilesPath() {
       Set<Path> path = new HashSet<Path>();
       for (File file : this.uploadedFiles) {
