@@ -35,6 +35,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -1281,7 +1282,11 @@ public class TestDelegationTokenRenewer {
         new MockNM("127.0.0.1:1234", 15120, rm2.getResourceTrackerService());
     nm1.registerNode();
 
-    GenericTestUtils.waitFor(() -> secondRenewInvoked.get(), 100, 10000);
+    // The new token is renewed before it is added to the system credentials
+    // that the RM sends to NMs, so wait for the latter.
+    GenericTestUtils.waitFor(() -> rm2.getRMContext()
+        .getSystemCredentialsForApps().containsKey(app.getApplicationId()),
+        100, 10000);
 
     NodeHeartbeatResponse response = nm1.nodeHeartbeat(true);
 
@@ -1779,7 +1784,8 @@ public class TestDelegationTokenRenewer {
    * artificial delay.
    *
    * Because of time out, retries would be attempted till it reaches max retry
-   * attempt and finally asserted using used threads count.
+   * attempt and finally asserted using the number of delayed renewals that
+   * were interrupted by the timeout.
    *
    * @throws Exception
    */
@@ -1813,13 +1819,14 @@ public class TestDelegationTokenRenewer {
     Credentials credentials = new Credentials();
     credentials.addToken(userText, originalToken);
 
-    AtomicBoolean renewDelay = new AtomicBoolean(false);
+    AtomicBoolean renewDelay = new AtomicBoolean(true);
 
     // -1 is because of thread allocated to pool tracker runnable tasks
     AtomicInteger threadCounter = new AtomicInteger(-1);
-    renewDelay.set(true);
+    // Delayed renewToken calls interrupted by the renewer thread timeout.
+    AtomicInteger timedOutRenewals = new AtomicInteger(0);
     DelegationTokenRenewer renewer = createNewDelegationTokenRenewerForTimeout(
-        yarnConf, threadCounter, renewDelay);
+        yarnConf, threadCounter, renewDelay, timedOutRenewals);
 
     rm = new TestSecurityMockRM(yarnConf) {
       @Override
@@ -1838,17 +1845,20 @@ public class TestDelegationTokenRenewer {
             .withQueue("default")
             .withMaxAppAttempts(1)
             .withCredentials(credentials)
+            // The first renewal times out, so the app is rejected and never
+            // reaches ACCEPTED.
+            .withWaitForAppAcceptedState(false)
             .build());
 
     int attempts = yarnConf.getInt(
         YarnConfiguration.RM_DT_RENEWER_THREAD_RETRY_MAX_ATTEMPTS,
         YarnConfiguration.DEFAULT_RM_DT_RENEWER_THREAD_RETRY_MAX_ATTEMPTS);
 
-    GenericTestUtils.waitFor(() -> threadCounter.get() >= attempts, 100, 20000);
-
-    // Ensure no. of threads has been used in renewer service thread pool is
-    // higher than the configured max retry attempts
-    assertTrue(threadCounter.get() >= attempts);
+    // Each renewal attempt is delayed past the timeout, so every attempt,
+    // including the retries, must be interrupted by the pool tracker.
+    GenericTestUtils.waitFor(() -> timedOutRenewals.get() >= attempts, 100,
+        20000);
+    assertTrue(timedOutRenewals.get() >= attempts);
     rm.close();
   }
 
@@ -1892,7 +1902,7 @@ public class TestDelegationTokenRenewer {
     // -1 is because of thread allocated to pool tracker runnable tasks
     AtomicInteger threadCounter = new AtomicInteger(-1);
     DelegationTokenRenewer renwer = createNewDelegationTokenRenewerForTimeout(
-        yarnConf, threadCounter, renewDelay);
+        yarnConf, threadCounter, renewDelay, new AtomicInteger(0));
 
     rm = new TestSecurityMockRM(yarnConf) {
       @Override
@@ -1922,7 +1932,7 @@ public class TestDelegationTokenRenewer {
 
   private DelegationTokenRenewer createNewDelegationTokenRenewerForTimeout(
       Configuration config, final AtomicInteger renewerCounter,
-      final AtomicBoolean renewDelay) {
+      final AtomicBoolean renewDelay, final AtomicInteger timedOutRenewals) {
     DelegationTokenRenewer renew = new DelegationTokenRenewer() {
       @Override
       protected ThreadPoolExecutor createNewThreadPoolService(
@@ -1941,18 +1951,25 @@ public class TestDelegationTokenRenewer {
       @Override
       protected void renewToken(final DelegationTokenToRenew dttr)
           throws IOException {
-        try {
-          if (renewDelay.get()) {
+        if (renewDelay.get()) {
+          try {
             // Delay for 2 times than the configured timeout
             Thread.sleep(config.getTimeDuration(
                 YarnConfiguration.RM_DT_RENEWER_THREAD_TIMEOUT,
                 YarnConfiguration.DEFAULT_RM_DT_RENEWER_THREAD_TIMEOUT,
                 TimeUnit.MILLISECONDS) * 2);
+          } catch (InterruptedException e) {
+            // Fail like an interrupted RPC would. Returning normally would let
+            // the cancelled attempt register the token after the retry has
+            // already removed it, so the retry would skip the renewal.
+            timedOutRenewals.incrementAndGet();
+            InterruptedIOException iioe =
+                new InterruptedIOException("Token renewal interrupted");
+            iioe.initCause(e);
+            throw iioe;
           }
-          super.renewToken(dttr);
-        } catch (InterruptedException e) {
-          LOG.info("Sleep Interrupted", e);
         }
+        super.renewToken(dttr);
       }
     };
     renew.setDelegationTokenRenewerPoolTracker(true);
