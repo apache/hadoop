@@ -763,11 +763,11 @@ public class TestAMRMClient extends BaseAMRMClientTest{
         
       assertEquals(nodeCount, amClient.getClusterNodeCount());
       allocatedContainerCount += allocResponse.getAllocatedContainers().size();
-        
-      if(allocatedContainerCount == 0) {
-        // let NM heartbeat to RM and trigger allocations
-        triggerSchedulingWithNMHeartBeat();
-      }
+
+      // Let NM heartbeat to RM and trigger allocations. Do this even after
+      // some containers were allocated: FairScheduler assigns one container
+      // per node heartbeat, so the remaining ones need further heartbeats.
+      triggerSchedulingWithNMHeartBeat();
     }
     return allocatedContainerCount;
   }
