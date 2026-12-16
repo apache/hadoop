@@ -18,12 +18,18 @@
 
 package org.apache.hadoop.yarn.logaggregation.filecontroller;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentMatcher;
 import org.mockito.Mockito;
 
@@ -33,9 +39,19 @@ import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.yarn.api.records.ApplicationAttemptId;
+import org.apache.hadoop.yarn.api.records.ApplicationId;
+import org.apache.hadoop.yarn.api.records.ContainerId;
+import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
+import org.apache.hadoop.yarn.logaggregation.ContainerLogMeta;
+import org.apache.hadoop.yarn.logaggregation.ContainerLogsRequest;
+import org.apache.hadoop.yarn.logaggregation.LogAggregationUtils;
+import org.apache.hadoop.yarn.logaggregation.TestContainerLogsUtils;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.tfile.LogAggregationTFileController;
 
 import static org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileController.TLDIR_PERMISSIONS;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
@@ -98,6 +114,130 @@ public class TestLogAggregationFileController {
     controller.verifyAndCreateRemoteLogDir();
 
     verify(fs).setOwner(any(), eq("yarn_user"), eq(testGroupName));
+  }
+
+  @Test
+  void testCleanOldLogsKeepsFilesOfNodeWithSameSuffix(@TempDir File tempDir)
+      throws Exception {
+    Configuration conf = new Configuration();
+    conf.setInt(YarnConfiguration.NM_LOG_AGGREGATION_NUM_LOG_FILES_SIZE_PER_APP, 2);
+    LogAggregationFileController controller = mock(
+        LogAggregationFileController.class, Mockito.CALLS_REAL_METHODS);
+    controller.initialize(conf, "TFile");
+
+    NodeId thisNode = NodeId.newInstance("nm1.example.com", 8041);
+    NodeId otherNode = NodeId.newInstance("dev-nm1.example.com", 8041);
+    File appDir = new File(tempDir, "application_1_0001");
+    assertTrue(appDir.mkdirs());
+    File[] otherNodeFiles = {
+        createLogFile(appDir, LogAggregationUtils.getNodeString(otherNode) + "_1000", 1000),
+        createLogFile(appDir, LogAggregationUtils.getNodeString(otherNode) + "_2000", 2000)};
+    createLogFile(appDir, LogAggregationUtils.getNodeString(thisNode) + "_3000", 3000);
+
+    Path thisNodeLogFile = new Path(appDir.getAbsolutePath(),
+        LogAggregationUtils.getNodeString(thisNode));
+    controller.cleanOldLogs(thisNodeLogFile, thisNode,
+        UserGroupInformation.getCurrentUser());
+
+    for (File otherNodeFile : otherNodeFiles) {
+      assertTrue(otherNodeFile.exists(),
+          "cleanOldLogs deleted " + otherNodeFile.getName() + " of another node whose"
+              + " name only ends with this node's name");
+    }
+  }
+
+  @Test
+  void testTFileReadForNodeIgnoresFilesOfNodeWithSameSuffix(@TempDir File tempDir)
+      throws Exception {
+    Configuration conf = new Configuration();
+    conf.setBoolean(YarnConfiguration.LOG_AGGREGATION_ENABLED, true);
+    conf.setStrings(YarnConfiguration.LOG_AGGREGATION_FILE_FORMATS, "TFile");
+    conf.setClass(String.format(
+        YarnConfiguration.LOG_AGGREGATION_FILE_CONTROLLER_FMT, "TFile"),
+        LogAggregationTFileController.class, LogAggregationFileController.class);
+    conf.set(YarnConfiguration.NM_REMOTE_APP_LOG_DIR, tempDir.getAbsolutePath());
+    conf.set(YarnConfiguration.NM_REMOTE_APP_LOG_DIR_SUFFIX, "logs");
+    FileSystem fs = FileSystem.getLocal(conf);
+    String user = "testUser";
+    String logFileName = "syslog";
+    ApplicationId appId = ApplicationId.newInstance(200, 1);
+    ApplicationAttemptId attemptId = ApplicationAttemptId.newInstance(appId, 1);
+    ContainerId thisContainer = ContainerId.newContainerId(attemptId, 1);
+    ContainerId otherContainer = ContainerId.newContainerId(attemptId, 2);
+    NodeId thisNode = NodeId.newInstance("nm1.example.com", 8041);
+    NodeId otherNode = NodeId.newInstance("dev-nm1.example.com", 8041);
+    String rootLocalLogDir = new File(tempDir, "local").getAbsolutePath();
+
+    TestContainerLogsUtils.createContainerLogFileInRemoteFS(conf, fs,
+        rootLocalLogDir, appId, Collections.singletonMap(otherContainer, "other-node-log"),
+        otherNode, logFileName, user, true);
+    TestContainerLogsUtils.createContainerLogFileInRemoteFS(conf, fs,
+        rootLocalLogDir, appId, Collections.singletonMap(thisContainer, "this-node-log"),
+        thisNode, logFileName, user, false);
+
+    ContainerLogsRequest request = new ContainerLogsRequest();
+    request.setAppId(appId);
+    request.setAppOwner(user);
+    request.setNodeId(thisNode.toString());
+    request.setBytes(Long.MAX_VALUE);
+    LogAggregationFileController reader =
+        new LogAggregationFileControllerFactory(conf).getFileControllerForRead(appId, user);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    assertTrue(reader.readAggregatedLogs(request, output));
+
+    String logs = output.toString(StandardCharsets.UTF_8.name());
+    assertThat(logs).contains("this-node-log");
+    assertFalse(logs.contains("other-node-log"),
+        "TFile read for " + thisNode + " returned the log of " + otherNode);
+  }
+
+  @Test
+  void testTFileReadMetaForNodeIgnoresFilesOfNodeWithSameSuffix(
+      @TempDir File tempDir) throws Exception {
+    Configuration conf = new Configuration();
+    conf.setBoolean(YarnConfiguration.LOG_AGGREGATION_ENABLED, true);
+    conf.setStrings(YarnConfiguration.LOG_AGGREGATION_FILE_FORMATS, "TFile");
+    conf.setClass(String.format(
+        YarnConfiguration.LOG_AGGREGATION_FILE_CONTROLLER_FMT, "TFile"),
+        LogAggregationTFileController.class, LogAggregationFileController.class);
+    conf.set(YarnConfiguration.NM_REMOTE_APP_LOG_DIR, tempDir.getAbsolutePath());
+    conf.set(YarnConfiguration.NM_REMOTE_APP_LOG_DIR_SUFFIX, "logs");
+    FileSystem fs = FileSystem.getLocal(conf);
+    String user = "testUser";
+    String logFileName = "syslog";
+    ApplicationId appId = ApplicationId.newInstance(200, 1);
+    ApplicationAttemptId attemptId = ApplicationAttemptId.newInstance(appId, 1);
+    ContainerId thisContainer = ContainerId.newContainerId(attemptId, 1);
+    ContainerId otherContainer = ContainerId.newContainerId(attemptId, 2);
+    NodeId thisNode = NodeId.newInstance("nm1.example.com", 8041);
+    NodeId otherNode = NodeId.newInstance("dev-nm1.example.com", 8041);
+    String rootLocalLogDir = new File(tempDir, "local").getAbsolutePath();
+
+    TestContainerLogsUtils.createContainerLogFileInRemoteFS(conf, fs,
+        rootLocalLogDir, appId, Collections.singletonMap(otherContainer, "other-node-log"),
+        otherNode, logFileName, user, true);
+    TestContainerLogsUtils.createContainerLogFileInRemoteFS(conf, fs,
+        rootLocalLogDir, appId, Collections.singletonMap(thisContainer, "this-node-log"),
+        thisNode, logFileName, user, false);
+
+    ContainerLogsRequest request = new ContainerLogsRequest();
+    request.setAppId(appId);
+    request.setAppOwner(user);
+    request.setNodeId(thisNode.toString());
+    LogAggregationFileController reader =
+        new LogAggregationFileControllerFactory(conf).getFileControllerForRead(appId, user);
+    List<ContainerLogMeta> meta = reader.readAggregatedLogsMeta(request);
+
+    assertThat(meta).extracting(ContainerLogMeta::getContainerId)
+        .containsExactly(thisContainer.toString());
+  }
+
+  private static File createLogFile(File dir, String name, long modificationTime)
+      throws IOException {
+    File file = new File(dir, name);
+    assertTrue(file.createNewFile());
+    assertTrue(file.setLastModified(modificationTime));
+    return file;
   }
 
   private static class PathContainsString implements ArgumentMatcher<Path> {

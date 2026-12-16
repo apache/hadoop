@@ -201,6 +201,22 @@ public class LogAggregationUtils {
   }
 
   /**
+   * Checks whether an aggregated log file in the remote app log dir belongs
+   * to the node with the given node string. The file is named
+   * {@code nodeString} for a non-rolling upload and
+   * {@code nodeString + "_" + timestamp} for a rolling upload. The match must
+   * be exact so that a file of another node whose node string merely
+   * contains this one is never selected.
+   * @param fileName the name of the file in the remote app log dir
+   * @param nodeString the node string, see {@link #getNodeString(NodeId)}
+   * @return true if the file is a log file of the node.
+   */
+  public static boolean isNodeLogFile(String fileName, String nodeString) {
+    return fileName.equals(nodeString)
+        || fileName.startsWith(nodeString + "_");
+  }
+
+  /**
    * Return the remote application log directory.
    * @param conf the configuration
    * @param appId the application
