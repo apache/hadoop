@@ -265,6 +265,7 @@ public class TestCheckRemoveZKNodeRMStateStore extends RMStateStoreTestBase {
 
     ApplicationId appIdRemoved = ApplicationId.newInstance(1708333280, 1);
     storeApp(store, appIdRemoved, 123456, 654321);
+    waitNotify(dispatcher);
 
     ApplicationAttemptId attemptIdRemoved = ApplicationAttemptId.newInstance(appIdRemoved, 1);
     storeAttempt(store, attemptIdRemoved,
@@ -290,6 +291,7 @@ public class TestCheckRemoveZKNodeRMStateStore extends RMStateStoreTestBase {
 
     ApplicationId appIdRemoved = ApplicationId.newInstance(1708334188, 1);
     storeApp(store, appIdRemoved, 123456, 654321);
+    waitNotify(dispatcher);
 
     ApplicationAttemptId attemptIdRemoved = ApplicationAttemptId.newInstance(appIdRemoved, 1);
     storeAttempt(store, attemptIdRemoved,
@@ -400,6 +402,7 @@ public class TestCheckRemoveZKNodeRMStateStore extends RMStateStoreTestBase {
 
     ApplicationId appIdRemoved = ApplicationId.newInstance(1709705779, 1);
     storeApp(zKStore, appIdRemoved, 123456, 654321);
+    waitNotify(dispatcher);
 
     ApplicationAttemptId attemptIdRemoved = ApplicationAttemptId.newInstance(appIdRemoved, 1);
     storeAttempt(zKStore, attemptIdRemoved,

@@ -251,6 +251,7 @@ public class RMStateStoreTestBase {
         "appattempt_1352994193343_0001_000001");
     ApplicationId appId1 = attemptId1.getApplicationId();
     storeApp(store, appId1, submitTime, startTime);
+    waitNotify(dispatcher);
     verifier.afterStoreApp(store, appId1);
 
     // create application token and client token key for attempt1
@@ -283,6 +284,7 @@ public class RMStateStoreTestBase {
         "appattempt_1352994193343_0002_000001");
     ApplicationId appIdRemoved = attemptIdRemoved.getApplicationId();
     storeApp(store, appIdRemoved, submitTime, startTime);
+    waitNotify(dispatcher);
     storeAttempt(store, attemptIdRemoved,
         "container_1352994193343_0002_01_000001", null, null, dispatcher);
     verifier.afterStoreAppAttempt(store, attemptIdRemoved);
@@ -310,6 +312,7 @@ public class RMStateStoreTestBase {
 
     // remove application directory recursively.
     storeApp(store, appIdRemoved, submitTime, startTime);
+    waitNotify(dispatcher);
     storeAttempt(store, attemptIdRemoved,
         "container_1352994193343_0002_01_000001", null, null, dispatcher);
     store.removeApplication(mockRemovedApp);
@@ -676,6 +679,9 @@ public class RMStateStoreTestBase {
 
     ApplicationId appId = ApplicationId.newInstance(1383183339, 6);
     storeApp(store, appId, 123456, 564321);
+    // Consume APP_NEW_SAVED so that each storeAttempt below waits for its own
+    // attempt notification.
+    waitNotify(dispatcher);
 
     ApplicationAttemptId attemptId1 =
         ApplicationAttemptId.newInstance(appId, 1);
