@@ -40,6 +40,7 @@ import org.apache.hadoop.yarn.server.api.protocolrecords.BatchSaveFederationQueu
 import org.apache.hadoop.yarn.server.api.protocolrecords.BatchSaveFederationQueuePoliciesResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -47,6 +48,9 @@ import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -60,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -336,6 +341,31 @@ public class TestRouterCLI {
 
     assertEquals(-1, rmAdminCLI.parseXml2PoliciesAndBatchSavePolicies(filePath));
     verify(admin).batchSaveFederationQueuePolicies(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "<federation-weights/>",
+      "<federation-weight><queue/></federation-weight>",
+      "<federation-weights><queues/></federation-weights>"
+  })
+  public void testBatchSavePoliciesWithNoPolicies(String xml,
+      @TempDir Path tempDir) throws Exception {
+    Path policyFile = tempDir.resolve("policies.xml");
+    Files.write(policyFile, xml.getBytes(StandardCharsets.UTF_8));
+    PrintStream originalOut = System.out;
+    ByteArrayOutputStream dataOut = new ByteArrayOutputStream();
+    try (PrintStream out = new PrintStream(dataOut, true,
+        StandardCharsets.UTF_8.name())) {
+      System.setOut(out);
+      assertEquals(0,
+          rmAdminCLI.parseXml2PoliciesAndBatchSavePolicies(policyFile.toString()));
+    } finally {
+      System.setOut(originalOut);
+    }
+    assertEquals("No policies found in " + policyFile + "."
+        + System.lineSeparator(), dataOut.toString(StandardCharsets.UTF_8.name()));
+    verify(admin, never()).batchSaveFederationQueuePolicies(any());
   }
 
   @Test
