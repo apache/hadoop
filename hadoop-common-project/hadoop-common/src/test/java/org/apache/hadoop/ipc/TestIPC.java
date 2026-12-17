@@ -356,15 +356,15 @@ public class TestIPC {
   public void testSendingThreadExitsWhenConnectionClosed() throws Exception {
     // Long idle time: without the fix the sending thread would linger for
     // up to this long after the connection is closed.
-    final int maxIdleTimeMs = 60000;
-    final Configuration clientConf = new Configuration(conf);
+    int maxIdleTimeMs = 60000;
+    Configuration clientConf = new Configuration(conf);
     clientConf.setInt(
         CommonConfigurationKeysPublic.IPC_CLIENT_CONNECTION_MAXIDLETIME_KEY,
         maxIdleTimeMs);
 
-    final TestServer server = new TestServer(1, false);
-    final CountDownLatch callReceived = new CountDownLatch(1);
-    final CountDownLatch neverReleased = new CountDownLatch(1);
+    TestServer server = new TestServer(1, false);
+    CountDownLatch callReceived = new CountDownLatch(1);
+    CountDownLatch neverReleased = new CountDownLatch(1);
     // Keep a call in flight so the client reader is blocked on the socket
     // and observes the close immediately when the server goes away.
     server.callListener = () -> {
@@ -384,13 +384,13 @@ public class TestIPC {
         }
       }
     };
-    final InetSocketAddress addr = NetUtils.getConnectAddress(server);
+    InetSocketAddress addr = NetUtils.getConnectAddress(server);
     server.start();
 
-    final String senderName = "IPC Parameter Sending Thread for " + addr;
-    final Client client = new Client(LongWritable.class, clientConf);
-    final AtomicBoolean callFailed = new AtomicBoolean(false);
-    final Thread caller = new Thread(() -> {
+    String senderName = "IPC Parameter Sending Thread for " + addr;
+    Client client = new Client(LongWritable.class, clientConf);
+    AtomicBoolean callFailed = new AtomicBoolean(false);
+    Thread caller = new Thread(() -> {
       try {
         call(client, RANDOM.nextLong(), addr, clientConf);
       } catch (IOException expected) {
