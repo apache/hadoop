@@ -63,6 +63,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -876,6 +877,21 @@ public class TestResourceLocalizationService {
 
       verify(rsrc).unlock();
       assertTrue(runner.scheduled.isEmpty());
+
+      // A late heartbeat, e.g. an in-flight FETCH_FAILURE, arrives before
+      // cleanupPrivLocalizers() removes the runner. It must not hand out a
+      // pending resource, since nobody would unlock it.
+      LocalizedResource pendingRsrc = mock(LocalizedResource.class);
+      when(pendingRsrc.getState()).thenReturn(ResourceState.DOWNLOADING);
+      when(pendingRsrc.tryAcquire()).thenReturn(true);
+      LocalizerResourceRequestEvent pendingEvent =
+          mock(LocalizerResourceRequestEvent.class);
+      when(pendingEvent.getResource()).thenReturn(pendingRsrc);
+      runner.addResource(pendingEvent);
+      LocalizerHeartbeatResponse response = runner.processHeartbeat(
+          Collections.<LocalResourceStatus>emptyList());
+      assertEquals(LocalizerAction.DIE, response.getLocalizerAction());
+      verify(pendingRsrc, never()).tryAcquire();
       // Only the localization dir and _tmp download dir of the DOWNLOADING
       // resource. The nmPrivate token file path was never resolved, so no
       // deletion task is scheduled for it.
@@ -1019,6 +1035,13 @@ public class TestResourceLocalizationService {
       privateResourceList.add(req2);
       privateResourceList.add(req3);
       rsrcs.put(LocalResourceVisibility.PRIVATE, privateResourceList);
+      // Keep the localizer running until the heartbeats are done, as a real
+      // localizer does. Heartbeats to an exited runner are answered with DIE.
+      final CountDownLatch localizerDone = new CountDownLatch(1);
+      doAnswer(invocation -> {
+        localizerDone.await();
+        return null;
+      }).when(exec).startLocalizer(isA(LocalizerStartContext.class));
       spyService.handle(new ContainerLocalizationRequestEvent(c, rsrcs));
       // Sigh. Thread init of private localizer not accessible
       Thread.sleep(1000);
@@ -1126,6 +1149,9 @@ public class TestResourceLocalizationService {
       response = spyService.heartbeat(stat);
       assertEquals(LocalizerAction.DIE, response.getLocalizerAction());
 
+      LocalizerRunner runner = spyService.getLocalizerRunner(ctnrStr);
+      localizerDone.countDown();
+      runner.join();
       dispatcher.await();
       // verify container notification
       ArgumentMatcher<ContainerEvent> matchesContainerLoc =

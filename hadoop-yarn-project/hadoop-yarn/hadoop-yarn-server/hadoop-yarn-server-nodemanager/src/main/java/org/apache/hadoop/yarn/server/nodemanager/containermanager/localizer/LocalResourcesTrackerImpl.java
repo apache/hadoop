@@ -459,21 +459,25 @@ class LocalResourcesTrackerImpl implements LocalResourcesTracker {
    *        path for localization.
    */
   @Override
-  public Path getPathForLocalization(LocalResourceRequest req,
+  public synchronized Path getPathForLocalization(LocalResourceRequest req,
       Path localDirPath, DeletionService delService) {
-    LocalizedResource prevRsrc = localrsrc.get(req);
-    if (prevRsrc != null && prevRsrc.getLocalPath() != null) {
+    LocalizedResource rsrc = localrsrc.get(req);
+    if (rsrc == null) {
+      LOG.warn("Resource " + req + " has been removed"
+          + " and will no longer be localized");
+      return null;
+    }
+    if (rsrc.getLocalPath() != null) {
       // A previous attempt was abandoned (container killed while
       // downloading). Drop its bookkeeping before allocating a new path,
       // otherwise the stale started/ record removes the good copy on
       // recovery.
-      decrementFileCountForLocalCacheDirectory(req, prevRsrc);
+      decrementFileCountForLocalCacheDirectory(req, rsrc);
       try {
-        stateStore.removeLocalizedResource(user, appId,
-            prevRsrc.getLocalPath());
+        stateStore.removeLocalizedResource(user, appId, rsrc.getLocalPath());
       } catch (IOException e) {
-        LOG.error("Unable to remove stale localization record for "
-            + prevRsrc, e);
+        LOG.error("Unable to remove stale localization record for " + rsrc,
+            e);
       }
     }
     Path rPath = localDirPath;
@@ -514,12 +518,6 @@ class LocalResourcesTrackerImpl implements LocalResourcesTracker {
     }
 
     Path localPath = new Path(rPath, req.getPath().getName());
-    LocalizedResource rsrc = localrsrc.get(req);
-    if (rsrc == null) {
-      LOG.warn("Resource " + req + " has been removed"
-          + " and will no longer be localized");
-      return null;
-    }
     rsrc.setLocalPath(localPath);
     LocalResource lr = LocalResource.newInstance(req.getResource(),
         req.getType(), req.getVisibility(), req.getSize(),

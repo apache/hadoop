@@ -971,6 +971,19 @@ public class TestLocalResourcesTrackerImpl {
       // The directory count of the abandoned attempt is released.
       assertEquals(1,
           tracker.getDirectoryManager(localDir).getDirectory("").getCount());
+
+      // Container 2 is killed too. The resource is removed and its
+      // directory count is released exactly once.
+      tracker.handle(new ResourceReleaseEvent(lr1, cId2));
+      dispatcher.await();
+      assertNull(tracker.getLocalizedResource(lr1));
+      assertEquals(0,
+          tracker.getDirectoryManager(localDir).getDirectory("").getCount());
+
+      // A late retry for the removed resource allocates no directory.
+      assertNull(tracker.getPathForLocalization(lr1, localDir, null));
+      assertEquals(0,
+          tracker.getDirectoryManager(localDir).getDirectory("").getCount());
     } finally {
       dispatcher.stop();
     }

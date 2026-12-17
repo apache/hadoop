@@ -1038,6 +1038,9 @@ public class ResourceLocalizationService extends CompositeService
     // Its a shared list between Private Localizer and dispatcher thread.
     final List<LocalizerResourceRequestEvent> pending;
     private AtomicBoolean killContainerLocalizer = new AtomicBoolean(false);
+    // Set once run() has released the scheduled resources. Separate from
+    // killContainerLocalizer, which makes LocalizerTracker replace the runner.
+    private final AtomicBoolean exited = new AtomicBoolean(false);
 
     // TODO: threadsafe, use outer?
     private final RecordFactory recordFactory =
@@ -1148,6 +1151,13 @@ public class ResourceLocalizationService extends CompositeService
       String user = context.getUser();
       ApplicationId applicationId =
           context.getContainerId().getApplicationAttemptId().getApplicationId();
+
+      if (exited.get()) {
+        // run() already released the scheduled resources and nobody would
+        // unlock a resource handed out now.
+        response.setLocalizerAction(LocalizerAction.DIE);
+        return response;
+      }
 
       boolean fetchFailed = false;
       // Update resource statuses.
@@ -1329,6 +1339,7 @@ public class ResourceLocalizationService extends CompositeService
             event.getResource().unlock();
           }
           scheduled.clear();
+          exited.set(true);
         }
         if (!paths.isEmpty()) {
           FileDeletionTask deletionTask = new FileDeletionTask(delService,
