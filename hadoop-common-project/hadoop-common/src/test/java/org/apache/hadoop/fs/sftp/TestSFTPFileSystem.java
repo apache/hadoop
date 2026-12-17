@@ -60,6 +60,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
+import org.junit.jupiter.api.Timeout;
 
 public class TestSFTPFileSystem {
 
@@ -292,6 +293,47 @@ public class TestSFTPFileSystem {
       assertEquals(data.length, is.read(b));
       assertEquals(0, is.available());
       assertEquals(-1, is.read(b));
+    } finally {
+      if (is != null) {
+        is.close();
+      }
+    }
+    assertTrue(sftpFs.delete(file, false));
+    assertThat(
+        ((SFTPFileSystem) sftpFs).getConnectionPool().getLiveConnCount())
+        .isEqualTo(1);
+  }
+
+  /**
+   * Test writing a file with many small writes.
+   *
+   * @throws Exception
+   */
+  @Test
+  // JSch ignores the interrupt from a same-thread timeout when it hangs.
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  public void testWriteFileInSmallWrites(TestInfo testInfo) throws Exception {
+    Path file = new Path(localDir.toUri().getPath(),
+        testInfo.getDisplayName().toLowerCase());
+    int count = 256 * 1024;
+    FSDataOutputStream out = null;
+    try {
+      out = sftpFs.create(file);
+      for (int i = 0; i < count; i++) {
+        out.writeInt(i);
+      }
+    } finally {
+      if (out != null) {
+        out.close();
+      }
+    }
+    FSDataInputStream is = null;
+    try {
+      is = localFs.open(file);
+      for (int i = 0; i < count; i++) {
+        assertEquals(i, is.readInt());
+      }
+      assertEquals(-1, is.read());
     } finally {
       if (is != null) {
         is.close();
