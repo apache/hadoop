@@ -3771,31 +3771,11 @@ are idle beyond the keepalive window.
   <description>
     Comma-separated list of crypto codec implementations for AES/CTR/NoPadding.
     The first implementation will be used if available, others are fallbacks.
-  </description>
-</property>
-
-<property>
-  <name>hadoop.security.crypto.openssl.self-test.on-failure</name>
-  <value>fallback</value>
-  <description>
-    What to do when libcrypto loads but the native AES-CTR cipher of
-    org.apache.hadoop.crypto.OpensslAesCtrCryptoCodec fails its one-time
-    known-answer self-test, for example because of the host OpenSSL
-    configuration.
-    fallback: skip the OpenSSL codec and use the next codec listed in
-      hadoop.security.crypto.codec.classes.aes.ctr.nopadding (by default the
-      JCE codec). One WARN is logged per process.
-    fail-in-fips: as fallback, unless the host is in FIPS mode
-      (/proc/sys/crypto/fips_enabled is 1). In FIPS mode, encryption with the
-      OpenSSL codec fails instead of moving to another crypto module, which
-      may not be FIPS validated.
-    fail: never fall back; encryption with the OpenSSL codec fails.
-    Any other value is treated as fail. If the FIPS state cannot be read, it is
-    treated as enabled. FIPS deployments that must not switch crypto modules
-    should set fail-in-fips.
-    This setting governs the cipher only: if the native random source fails,
-    org.apache.hadoop.crypto.random.OpensslSecureRandom uses
-    java.security.SecureRandom (one WARN per process).
+    The OpenSSL codec runs a one-time known-answer self-test. If it fails, the
+    codec is skipped with one WARN and the next listed codec is used. To fail
+    instead of falling back, list only
+    org.apache.hadoop.crypto.OpensslAesCtrCryptoCodec; encryption then fails
+    with an error saying that no codec is available.
   </description>
 </property>
 

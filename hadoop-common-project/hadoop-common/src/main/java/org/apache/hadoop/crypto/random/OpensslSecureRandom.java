@@ -86,13 +86,18 @@ public class OpensslSecureRandom extends Random {
    */
   @Override
   public void nextBytes(byte[] bytes) {
-    if (!nativeEnabled || !nativeNextBytes(bytes)) {
-      java.security.SecureRandom f = fallback;
-      if (f == null) {
-        f = createFallback();
+    if (nativeEnabled) {
+      if (nativeNextBytes(bytes)) {
+        return;
       }
-      f.nextBytes(bytes);
+      LOG.debug("Native OpenSSL RAND_bytes failed, using "
+          + "java.security.SecureRandom for this call.");
     }
+    java.security.SecureRandom f = fallback;
+    if (f == null) {
+      f = createFallback();
+    }
+    f.nextBytes(bytes);
   }
 
   /**
