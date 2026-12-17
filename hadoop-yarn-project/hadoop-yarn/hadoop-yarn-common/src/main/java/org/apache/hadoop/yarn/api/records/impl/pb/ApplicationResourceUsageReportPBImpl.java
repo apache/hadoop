@@ -26,9 +26,11 @@ import org.apache.hadoop.yarn.api.records.ResourceInformation;
 import org.apache.hadoop.yarn.proto.YarnProtos.ApplicationResourceUsageReportProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.ApplicationResourceUsageReportProtoOrBuilder;
 import org.apache.hadoop.yarn.proto.YarnProtos.ResourceProto;
+import org.apache.hadoop.yarn.proto.YarnProtos.StringLongMapProto;
 
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
 
+import java.util.List;
 import java.util.Map;
 
 @Private
@@ -97,18 +99,15 @@ extends ApplicationResourceUsageReport {
     if (this.neededResources != null) {
       builder.setNeededResources(convertToProtoFormat(this.neededResources));
     }
+    // Convert before clearing: an unloaded map getter decodes the builder.
+    List<StringLongMapProto> usage =
+        ProtoUtils.convertMapToStringLongMapProtoList(getResourceSecondsMap());
+    List<StringLongMapProto> preemptedUsage =
+        ProtoUtils.convertMapToStringLongMapProtoList(getPreemptedResourceSecondsMap());
     builder.clearApplicationResourceUsageMap();
+    builder.addAllApplicationResourceUsageMap(usage);
     builder.clearApplicationPreemptedResourceUsageMap();
-
-    if (preemptedResourceSecondsMap != null && !preemptedResourceSecondsMap
-        .isEmpty()) {
-      builder.addAllApplicationPreemptedResourceUsageMap(ProtoUtils
-          .convertMapToStringLongMapProtoList(preemptedResourceSecondsMap));
-    }
-    if (resourceSecondsMap != null && !resourceSecondsMap.isEmpty()) {
-      builder.addAllApplicationResourceUsageMap(
-          ProtoUtils.convertMapToStringLongMapProtoList(resourceSecondsMap));
-    }
+    builder.addAllApplicationPreemptedResourceUsageMap(preemptedUsage);
 
     builder.setMemorySeconds(this.getMemorySeconds());
     builder.setVcoreSeconds(this.getVcoreSeconds());
@@ -316,17 +315,14 @@ extends ApplicationResourceUsageReport {
   @Override
   public synchronized void setResourceSecondsMap(
       Map<String, Long> resourceSecondsMap) {
-    this.resourceSecondsMap = resourceSecondsMap;
+    Map<String, Long> current = getResourceSecondsMap();
     if (resourceSecondsMap == null) {
-      return;
+      current.clear();
+    } else {
+      ProtoUtils.replaceContents(current, resourceSecondsMap);
     }
-    if (!resourceSecondsMap
-        .containsKey(ResourceInformation.MEMORY_MB.getName())) {
-      this.setMemorySeconds(0L);
-    }
-    if (!resourceSecondsMap.containsKey(ResourceInformation.VCORES.getName())) {
-      this.setVcoreSeconds(0L);
-    }
+    current.putIfAbsent(ResourceInformation.MEMORY_MB.getName(), 0L);
+    current.putIfAbsent(ResourceInformation.VCORES.getName(), 0L);
   }
 
   @Override
@@ -338,34 +334,26 @@ extends ApplicationResourceUsageReport {
     this.resourceSecondsMap = ProtoUtils
         .convertStringLongMapProtoListToMap(
             p.getApplicationResourceUsageMapList());
-    if (!this.resourceSecondsMap
-        .containsKey(ResourceInformation.MEMORY_MB.getName())) {
+    if (p.hasMemorySeconds()) {
       this.setMemorySeconds(p.getMemorySeconds());
     }
-    if (!this.resourceSecondsMap
-        .containsKey(ResourceInformation.VCORES.getName())) {
+    if (p.hasVcoreSeconds()) {
       this.setVcoreSeconds(p.getVcoreSeconds());
     }
-    this.setMemorySeconds(p.getMemorySeconds());
-    this.setVcoreSeconds(p.getVcoreSeconds());
     return this.resourceSecondsMap;
   }
 
   @Override
   public synchronized void setPreemptedResourceSecondsMap(
       Map<String, Long> preemptedResourceSecondsMap) {
-    this.preemptedResourceSecondsMap = preemptedResourceSecondsMap;
+    Map<String, Long> current = getPreemptedResourceSecondsMap();
     if (preemptedResourceSecondsMap == null) {
-      return;
+      current.clear();
+    } else {
+      ProtoUtils.replaceContents(current, preemptedResourceSecondsMap);
     }
-    if (!preemptedResourceSecondsMap
-        .containsKey(ResourceInformation.MEMORY_MB.getName())) {
-      this.setPreemptedMemorySeconds(0L);
-    }
-    if (!preemptedResourceSecondsMap
-        .containsKey(ResourceInformation.VCORES.getName())) {
-      this.setPreemptedVcoreSeconds(0L);
-    }
+    current.putIfAbsent(ResourceInformation.MEMORY_MB.getName(), 0L);
+    current.putIfAbsent(ResourceInformation.VCORES.getName(), 0L);
   }
 
   @Override
@@ -377,16 +365,12 @@ extends ApplicationResourceUsageReport {
     this.preemptedResourceSecondsMap = ProtoUtils
         .convertStringLongMapProtoListToMap(
             p.getApplicationPreemptedResourceUsageMapList());
-    if (!this.preemptedResourceSecondsMap
-        .containsKey(ResourceInformation.MEMORY_MB.getName())) {
+    if (p.hasPreemptedMemorySeconds()) {
       this.setPreemptedMemorySeconds(p.getPreemptedMemorySeconds());
     }
-    if (!this.preemptedResourceSecondsMap
-        .containsKey(ResourceInformation.VCORES.getName())) {
+    if (p.hasPreemptedVcoreSeconds()) {
       this.setPreemptedVcoreSeconds(p.getPreemptedVcoreSeconds());
     }
-    this.setPreemptedMemorySeconds(p.getPreemptedMemorySeconds());
-    this.setPreemptedVcoreSeconds(p.getPreemptedVcoreSeconds());
     return this.preemptedResourceSecondsMap;
   }
 }

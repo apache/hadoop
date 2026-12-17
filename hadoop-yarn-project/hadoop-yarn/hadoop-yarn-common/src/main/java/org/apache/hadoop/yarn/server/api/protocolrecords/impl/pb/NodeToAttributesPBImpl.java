@@ -23,6 +23,7 @@ import java.util.List;
 
 import org.apache.hadoop.yarn.api.records.NodeAttribute;
 import org.apache.hadoop.yarn.api.records.impl.pb.NodeAttributePBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeAttributeProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeToAttributesProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeToAttributesProtoOrBuilder;
@@ -53,6 +54,7 @@ public class NodeToAttributesPBImpl extends NodeToAttributes {
       maybeInitBuilder();
     }
     if (this.nodeAttributes != null) {
+      builder.clearNodeAttributes();
       for (NodeAttribute nodeAttribute : nodeAttributes) {
         builder.addNodeAttributes(
             ((NodeAttributePBImpl) nodeAttribute).getProto());
@@ -119,11 +121,10 @@ public class NodeToAttributesPBImpl extends NodeToAttributes {
 
   @Override
   public void setNodeAttributes(List<NodeAttribute> attributes) {
-    if (nodeAttributes == null) {
-      nodeAttributes = new ArrayList<>();
-    }
-    nodeAttributes.clear();
-    nodeAttributes.addAll(attributes);
+    // Assign only after the replacement succeeds, so a null input keeps the proto.
+    List<NodeAttribute> target = nodeAttributes == null ? new ArrayList<>() : nodeAttributes;
+    ProtoUtils.replaceContents(target, attributes);
+    nodeAttributes = target;
   }
 
   @Override

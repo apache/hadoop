@@ -21,6 +21,7 @@ import org.apache.commons.lang3.builder.EqualsBuilder;
 import org.apache.hadoop.classification.InterfaceAudience.Private;
 import org.apache.hadoop.classification.InterfaceStability.Unstable;
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.FederationQueueWeightProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.BatchSaveFederationQueuePoliciesRequestProtoOrBuilder;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.BatchSaveFederationQueuePoliciesRequestProto;
@@ -66,6 +67,7 @@ public class BatchSaveFederationQueuePoliciesRequestPBImpl
       maybeInitBuilder();
     }
     if (this.federationQueueWeights != null) {
+      builder.clearFederationQueueWeights();
       for (FederationQueueWeight federationQueueWeight : federationQueueWeights) {
         FederationQueueWeightPBImpl federationQueueWeightPBImpl =
             (FederationQueueWeightPBImpl) federationQueueWeight;
@@ -121,8 +123,7 @@ public class BatchSaveFederationQueuePoliciesRequestPBImpl
     if (federationQueueWeights == null) {
       federationQueueWeights = new ArrayList<>();
     }
-    federationQueueWeights.clear();
-    federationQueueWeights.addAll(pFederationQueueWeights);
+    ProtoUtils.replaceContents(federationQueueWeights, pFederationQueueWeights);
   }
 
   @Override

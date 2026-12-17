@@ -30,6 +30,7 @@ import org.apache.hadoop.yarn.api.records.NodeAttributeKey;
 import org.apache.hadoop.yarn.api.records.NodeToAttributeValue;
 import org.apache.hadoop.yarn.api.records.impl.pb.NodeAttributeKeyPBImpl;
 import org.apache.hadoop.yarn.api.records.impl.pb.NodeToAttributeValuePBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.AttributeToNodesProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeAttributeKeyProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeToAttributeValueProto;
@@ -77,10 +78,8 @@ public class GetAttributesToNodesResponsePBImpl
       for (NodeToAttributeValueProto valueProto : nodeValueMapList) {
         nodeToAttributeValue.add(convertFromProtoFormat(valueProto));
       }
-      if (!nodeToAttributeValue.isEmpty()) {
-        this.attributesToNodes.put(convertFromProtoFormat(c.getNodeAttribute()),
-            nodeToAttributeValue);
-      }
+      this.attributesToNodes.put(convertFromProtoFormat(c.getNodeAttribute()),
+          nodeToAttributeValue);
     }
   }
 
@@ -194,8 +193,7 @@ public class GetAttributesToNodesResponsePBImpl
   public void setAttributeToNodes(
       Map<NodeAttributeKey, List<NodeToAttributeValue>> map) {
     initAttributesToNodes();
-    attributesToNodes.clear();
-    attributesToNodes.putAll(map);
+    ProtoUtils.replaceContents(attributesToNodes, map);
   }
 
   @Override

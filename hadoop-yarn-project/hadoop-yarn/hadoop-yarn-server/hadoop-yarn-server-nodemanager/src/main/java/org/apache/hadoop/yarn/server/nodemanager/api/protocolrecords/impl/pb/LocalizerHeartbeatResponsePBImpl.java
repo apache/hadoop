@@ -107,11 +107,10 @@ public class LocalizerHeartbeatResponsePBImpl
 
   public void setResourceSpecs(List<ResourceLocalizationSpec> rsrcs) {
     maybeInitBuilder();
+    this.resourceSpecs = rsrcs;
     if (rsrcs == null) {
       builder.clearResources();
-      return;
     }
-    this.resourceSpecs = rsrcs;
   }
 
   private void initResources() {

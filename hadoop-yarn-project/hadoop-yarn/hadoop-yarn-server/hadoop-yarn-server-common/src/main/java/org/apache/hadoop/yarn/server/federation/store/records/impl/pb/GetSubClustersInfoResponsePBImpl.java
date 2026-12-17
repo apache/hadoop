@@ -96,8 +96,10 @@ public class GetSubClustersInfoResponsePBImpl
 
   @Override
   public void setSubClusters(Collection<SubClusterInfo> subClusters) {
+    maybeInitBuilder();
     if (subClusters == null) {
       builder.clearSubClusterInfos();
+      this.subClusterInfos = null;
       return;
     }
     this.subClusterInfos = subClusters.stream().collect(Collectors.toList());

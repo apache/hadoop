@@ -84,11 +84,11 @@ public class ReservationRequestsPBImpl extends ReservationRequests {
 
   @Override
   public void setReservationResources(List<ReservationRequest> resources) {
+    maybeInitBuilder();
+    this.reservationRequests = resources;
     if (resources == null) {
       builder.clearReservationResources();
-      return;
     }
-    this.reservationRequests = resources;
   }
 
   @Override

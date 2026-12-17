@@ -21,6 +21,7 @@ package org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.AttributeMappingOperationTypeProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeToAttributesProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.NodesToAttributesMappingRequestProto;
@@ -56,6 +57,7 @@ public class NodesToAttributesMappingRequestPBImpl
       maybeInitBuilder();
     }
     if (this.nodeAttributesMapping != null) {
+      builder.clearNodeToAttributes();
       for (NodeToAttributes nodeAttributes : nodeAttributesMapping) {
         builder.addNodeToAttributes(
             ((NodeToAttributesPBImpl) nodeAttributes).getProto());
@@ -81,14 +83,13 @@ public class NodesToAttributesMappingRequestPBImpl
 
   @Override
   public void setNodesToAttributes(List<NodeToAttributes> nodesToAttributes) {
-    if (nodeAttributesMapping == null) {
-      nodeAttributesMapping = new ArrayList<>();
-    }
     if(nodesToAttributes == null) {
       throw new IllegalArgumentException("nodesToAttributes cannot be null");
     }
-    nodeAttributesMapping.clear();
-    nodeAttributesMapping.addAll(nodesToAttributes);
+    if (nodeAttributesMapping == null) {
+      nodeAttributesMapping = new ArrayList<>();
+    }
+    ProtoUtils.replaceContents(nodeAttributesMapping, nodesToAttributes);
   }
 
   private void initNodeAttributesMapping() {

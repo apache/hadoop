@@ -275,7 +275,11 @@ public class AllocateResponsePBImpl extends AllocateResponse {
   public synchronized void setUpdatedNodes(
       final List<NodeReport> updatedNodes) {
     if (updatedNodes == null) {
-      this.updatedNodes.clear();
+      maybeInitBuilder();
+      if (this.updatedNodes != null) {
+        this.updatedNodes.clear();
+      }
+      builder.clearUpdatedNodes();
       return;
     }
     this.updatedNodes = new ArrayList<NodeReport>(updatedNodes.size());
@@ -314,8 +318,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
     if (containers == null)
       return;
     initLocalNewContainerList();
-    allocatedContainers.clear();
-    allocatedContainers.addAll(containers);
+    ProtoUtils.replaceContents(allocatedContainers, containers);
   }
 
   @Override
@@ -330,8 +333,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
     if (containers == null)
       return;
     initLocalUpdatedContainerList();
-    updatedContainers.clear();
-    updatedContainers.addAll(containers);
+    ProtoUtils.replaceContents(updatedContainers, containers);
   }
 
   //// Finished containers
@@ -347,8 +349,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
     if (containers == null)
       return;
     initLocalFinishedContainerList();
-    completedContainersStatuses.clear();
-    completedContainersStatuses.addAll(containers);
+    ProtoUtils.replaceContents(completedContainersStatuses, containers);
   }
 
   @Override
@@ -361,9 +362,8 @@ public class AllocateResponsePBImpl extends AllocateResponse {
       builder.clearNmTokens();
       return;
     }
-    // Implementing it as an append rather than set for consistency
     initLocalNewNMTokenList();
-    this.nmTokens.addAll(nmTokens);
+    ProtoUtils.replaceContents(this.nmTokens, nmTokens);
   }
 
   @Override
@@ -507,8 +507,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
       return;
     }
     initContainersFromPreviousAttemptsList();
-    containersFromPreviousAttempts.clear();
-    containersFromPreviousAttempts.addAll(containers);
+    ProtoUtils.replaceContents(containersFromPreviousAttempts, containers);
   }
 
   @Override
@@ -525,8 +524,7 @@ public class AllocateResponsePBImpl extends AllocateResponse {
       return;
     }
     initRejectedRequestsList();
-    this.rejectedRequests.clear();
-    this.rejectedRequests.addAll(rejectedReqs);
+    ProtoUtils.replaceContents(this.rejectedRequests, rejectedReqs);
   }
 
   private synchronized void initLocalUpdatedContainerList() {

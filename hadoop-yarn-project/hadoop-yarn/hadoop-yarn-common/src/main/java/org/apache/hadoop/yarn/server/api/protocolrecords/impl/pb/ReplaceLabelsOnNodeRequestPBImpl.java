@@ -28,6 +28,7 @@ import java.util.Set;
 import org.apache.hadoop.util.Sets;
 import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.api.records.impl.pb.NodeIdPBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeIdProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeIdToLabelsProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.ReplaceLabelsOnNodeRequestProto;
@@ -141,8 +142,7 @@ public class ReplaceLabelsOnNodeRequestPBImpl extends
   @Override
   public void setNodeToLabels(Map<NodeId, Set<String>> map) {
     initNodeToLabels();
-    nodeIdToLabels.clear();
-    nodeIdToLabels.putAll(map);
+    ProtoUtils.replaceContents(nodeIdToLabels, map);
   }
 
   @Override

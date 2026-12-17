@@ -25,6 +25,7 @@ import java.util.Map;
 import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.api.records.ResourceOption;
 import org.apache.hadoop.yarn.api.records.impl.pb.NodeIdPBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.api.records.impl.pb.ResourceOptionPBImpl;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeIdProto;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeResourceMapProto;
@@ -62,8 +63,7 @@ public class UpdateNodeResourceRequestPBImpl extends UpdateNodeResourceRequest {
       return;
     }
     initNodeResourceMap();
-    this.nodeResourceMap.clear();
-    this.nodeResourceMap.putAll(nodeResourceMap);
+    ProtoUtils.replaceContents(this.nodeResourceMap, nodeResourceMap);
   }
 
   @Override
