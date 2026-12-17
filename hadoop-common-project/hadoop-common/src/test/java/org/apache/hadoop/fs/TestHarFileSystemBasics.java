@@ -20,7 +20,10 @@ package org.apache.hadoop.fs;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.permission.FsPermission;
+import org.apache.hadoop.fs.viewfs.ConfigUtil;
+import org.apache.hadoop.fs.viewfs.NotInMountpointException;
 import org.apache.hadoop.test.GenericTestUtils;
+import org.apache.hadoop.test.LambdaTestUtils;
 import org.apache.hadoop.util.Shell;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -401,6 +404,90 @@ public class TestHarFileSystemBasics {
     } catch (IOException ioe) {
       // ok, expected.
     }
+  }
+
+  @Test
+  public void testNegativeHarFsCreateFileAndAppendFileBuilders() throws Exception {
+    // the builders must not write through to the underlying file system
+    final Path fooPath = new Path(rootPath, "foo/bar");
+    final byte[] data = {1, 2, 3};
+    try (FSDataOutputStream out = localFileSystem.create(fooPath)) {
+      out.write(data);
+    }
+
+    LambdaTestUtils.intercept(IOException.class,
+        () -> harFileSystem.createFile(fooPath).build());
+    LambdaTestUtils.intercept(IOException.class, "not allowed",
+        () -> harFileSystem.createFile(fooPath).recursive().build());
+    LambdaTestUtils.intercept(IOException.class, "not allowed",
+        () -> harFileSystem.appendFile(fooPath).build());
+    assertEquals(data.length, localFileSystem.getFileStatus(fooPath).getLen());
+  }
+
+  @Test
+  public void testNegativeHarFsBuildersWithQualifiedHarPath() throws Exception {
+    assertBuildersRejectWrites(harFileSystem,
+        harFileSystem.makeQualified(new Path("foo")));
+
+    // mount the test root at the same path, so the archive resolves through ViewFS
+    final Configuration viewConf = new Configuration(conf);
+    ConfigUtil.addLink(viewConf, rootPath.toString(),
+        localFileSystem.makeQualified(rootPath).toUri());
+    final FileSystem viewFs =
+        FileSystem.newInstance(new URI("viewfs://default/"), viewConf);
+    // closing the HAR also closes the underlying ViewFS
+    try (HarFileSystem harViewFs = new HarFileSystem(viewFs)) {
+      harViewFs.initialize(
+          new URI("har://viewfs-default" + harPath.toUri().getPath()), viewConf);
+      assertBuildersRejectWrites(harViewFs,
+          harViewFs.makeQualified(new Path("foo")));
+    }
+  }
+
+  @Test
+  public void testNegativeHarFsBuildersWithIndividuallyMountedArchiveFiles()
+      throws Exception {
+    final Path archive = new Path(rootPath, "split.har");
+    final Path fixture = new Path(getClass().getResource("/test.har").toURI());
+    final Configuration viewConf = new Configuration(conf);
+    for (String name : new String[] {"_index", "_masterindex", "part-0"}) {
+      ConfigUtil.addLink(viewConf, new Path(archive, name).toUri().getPath(),
+          new Path(fixture, name).toUri());
+    }
+    final FileSystem viewFs =
+        FileSystem.newInstance(URI.create("viewfs://default/"), viewConf);
+    try (HarFileSystem harViewFs = new HarFileSystem(viewFs)) {
+      harViewFs.initialize(
+          new URI("har://viewfs-default" + archive.toUri().getPath()), viewConf);
+      final Path member = harViewFs.makeQualified(new Path("dir1/1.txt"));
+      // HAR opens the mounted part file even though the member has no mount.
+      try (FSDataInputStream in = harViewFs.open(member)) {
+        assertEquals(-1, in.read());
+      }
+      LambdaTestUtils.intercept(NotInMountpointException.class,
+          () -> viewFs.getDefaultReplication(
+              new Path(member.toUri().getPath())));
+      assertBuildersRejectWrites(harViewFs, member);
+      LambdaTestUtils.intercept(IllegalArgumentException.class,
+          "Unknown mandatory key",
+          () -> harViewFs.createFile(member)
+              .must("har.test.unsupported", true).build());
+    }
+  }
+
+  private static void assertBuildersRejectWrites(HarFileSystem harFs,
+      Path path) throws Exception {
+    assertEquals("har", path.toUri().getScheme());
+    final FSDataOutputStreamBuilder<?, ?> create = harFs.createFile(path);
+    final FSDataOutputStreamBuilder<?, ?> recursive =
+        harFs.createFile(path).recursive();
+    final FSDataOutputStreamBuilder<?, ?> append = harFs.appendFile(path);
+    LambdaTestUtils.intercept(IOException.class, "not allowed",
+        create::build);
+    LambdaTestUtils.intercept(IOException.class, "not allowed",
+        recursive::build);
+    LambdaTestUtils.intercept(IOException.class, "not allowed",
+        append::build);
   }
 
   @Test
