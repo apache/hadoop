@@ -33,6 +33,7 @@ import org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants;
 import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
 import org.apache.hadoop.fs.azurebfs.constants.AuthConfigurations;
 import org.apache.hadoop.fs.azurebfs.constants.HttpOperationType;
+import org.apache.hadoop.fs.azurebfs.constants.SessionAuthenticationType;
 import org.apache.hadoop.fs.azurebfs.contracts.annotations.ConfigurationValidationAnnotations.Base64StringConfigurationValidatorAnnotation;
 import org.apache.hadoop.fs.azurebfs.contracts.annotations.ConfigurationValidationAnnotations.BooleanConfigurationValidatorAnnotation;
 import org.apache.hadoop.fs.azurebfs.contracts.annotations.ConfigurationValidationAnnotations.IntegerConfigurationValidatorAnnotation;
@@ -658,10 +659,70 @@ public class AbfsConfiguration{
   DefaultValue = DEFAULT_FS_AZURE_RESTRICT_GPS_ON_OPENFILE)
   private boolean restrictGpsOnOpenFile;
 
-
   @BooleanConfigurationValidatorAnnotation(ConfigurationKey = FS_AZURE_RBAC_ONLY_MODE,
       DefaultValue = DEFAULT_FS_AZURE_RBAC_ONLY_MODE)
   private boolean rbacOnlyMode;
+
+  @StringConfigurationValidatorAnnotation(
+      ConfigurationKey = FS_AZURE_SESSION_AUTHENTICATION_TYPE,
+      DefaultValue = DEFAULT_FS_AZURE_SESSION_AUTHENTICATION_TYPE)
+  private String sessionAuthenticationType;
+
+  @BooleanConfigurationValidatorAnnotation(
+      ConfigurationKey = FS_AZURE_ENABLE_SESSION_AUTH,
+      DefaultValue = DEFAULT_FS_AZURE_ENABLE_SESSION_AUTH)
+  private boolean enableSessionAuth;
+
+  @IntegerConfigurationValidatorAnnotation(
+      ConfigurationKey = FS_AZURE_SESSION_REFRESH_THRESHOLD_SECONDS,
+      MinValue = 0,
+      MaxValue = 300,
+      DefaultValue = DEFAULT_FS_AZURE_SESSION_REFRESH_THRESHOLD_SECONDS)
+  private int sessionRefreshThresholdSeconds;
+
+  @IntegerConfigurationValidatorAnnotation(
+      ConfigurationKey = FS_AZURE_SESSION_FALLBACK_DURATION_SECONDS,
+      MinValue = 0,
+      MaxValue = 3600,
+      DefaultValue = DEFAULT_FS_AZURE_SESSION_FALLBACK_DURATION_SECONDS)
+  private int sessionFallbackDurationSeconds;
+
+  @IntegerConfigurationValidatorAnnotation(
+      ConfigurationKey = FS_AZURE_SESSION_MAX_RETRY_COUNT,
+      MinValue = 0,
+      MaxValue = 10,
+      DefaultValue = DEFAULT_FS_AZURE_SESSION_MAX_RETRY_COUNT)
+  private int sessionMaxRetryCount;
+
+  @IntegerConfigurationValidatorAnnotation(
+      ConfigurationKey = FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS,
+      MinValue = 0,
+      MaxValue = 600,
+      DefaultValue = DEFAULT_FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS)
+  private int sessionRetryIntervalSeconds;
+
+  @BooleanConfigurationValidatorAnnotation(
+      ConfigurationKey = FS_AZURE_SESSION_REQUEST_RETRY_ON_INVALID_SESSION,
+      DefaultValue = DEFAULT_FS_AZURE_SESSION_REQUEST_RETRY_ON_INVALID_SESSION)
+  private boolean sessionRequestRetryOnInvalidSession;
+
+  @BooleanConfigurationValidatorAnnotation(
+      ConfigurationKey = FS_AZURE_ALLOW_SHARED_KEY_SESSION_AUTH,
+      DefaultValue = DEFAULT_FS_AZURE_ALLOW_SHARED_KEY_SESSION_AUTH)
+  private boolean allowSharedKeySessionAuth;
+
+  /**
+   * Test-only escape hatch: enables session authentication on SharedKey
+   * accounts for pre-OAuth testing. Production storage accounts require
+   * OAuth for Create Session; this config exists solely to unblock
+   * integration testing on accounts that do not yet have OAuth configured.
+   * MUST NOT be enabled in production.
+   *
+   * @return {@code true} if session auth is allowed on SharedKey accounts.
+   */
+  public boolean isSharedKeySessionAuthAllowed() {
+    return allowSharedKeySessionAuth;
+  }
 
   private String clientProvidedEncryptionKey;
   private String clientProvidedEncryptionKeySHA;
@@ -1364,6 +1425,42 @@ public class AbfsConfiguration{
 
   public DelegatingSSLSocketFactory.SSLChannelMode getPreferredSSLFactoryOption() {
     return getEnum(FS_AZURE_SSL_CHANNEL_MODE_KEY, DEFAULT_FS_AZURE_SSL_CHANNEL_MODE);
+  }
+
+  /**
+   * Returns the configured session authentication type.
+   *
+   * @return configured session authentication type.
+   * @throws IllegalArgumentException if the configured value is not a supported
+   *         {@link SessionAuthenticationType}.
+   */
+  public SessionAuthenticationType getSessionAuthenticationType() {
+    return getEnum(FS_AZURE_SESSION_AUTHENTICATION_TYPE,
+        SessionAuthenticationType.valueOf(DEFAULT_FS_AZURE_SESSION_AUTHENTICATION_TYPE));
+  }
+
+  public boolean isSessionAuthEnabled() {
+    return enableSessionAuth;
+  }
+
+  public int getSessionRefreshThresholdSeconds() {
+    return sessionRefreshThresholdSeconds;
+  }
+
+  public int getSessionFallbackDurationSeconds() {
+    return sessionFallbackDurationSeconds;
+  }
+
+  public int getSessionMaxRetryCount() {
+    return sessionMaxRetryCount;
+  }
+
+  public int getSessionRetryIntervalSeconds() {
+    return sessionRetryIntervalSeconds;
+  }
+
+  public boolean isSessionRequestRetryOnInvalidSession() {
+    return sessionRequestRetryOnInvalidSession;
   }
 
   /**

@@ -137,6 +137,40 @@ public class AbfsRestOperation {
   private int apacheHttpClientIoExceptions = 0;
 
   /**
+   * When {@code true}, this operation must not use session authentication
+   * even if it is otherwise enabled. Set on Create Session API call.
+   */
+  private boolean sessionAuthDisabledForOperation = false;
+
+  /**
+   * Tracks whether this operation has already been retried once after a
+   * session invalidation. Prevents infinite retry loops if the service
+   * keeps returning session-authentication failures.
+   */
+  private boolean retriedAfterSessionInvalidation = false;
+
+  /**
+   * Set inside the auth switch when this attempt was signed with session
+   * credentials. Used by the 401 retry hook to distinguish session-auth
+   * failures from OAuth failures, so we only invalidate the session on a
+   * failure that could actually be caused by a bad session.
+   */
+  private boolean signedWithSessionCreds = false;
+
+  /**
+   * Marks this operation as ineligible for session authentication. Used by
+   * the Create Session call itself so that it authenticates using OAuth
+   * rather than attempting to sign the request with a session that does
+   * not yet exist.
+   *
+   * @param disabled {@code true} to disable session authentication for
+   *     this operation.
+   */
+  public void setSessionAuthDisabledForOperation(final boolean disabled) {
+    this.sessionAuthDisabledForOperation = disabled;
+  }
+
+  /**
    * Checks if there is non-null HTTP response.
    * @return true if there is a non-null HTTP response from the ABFS call.
    */
@@ -416,7 +450,7 @@ public class AbfsRestOperation {
       incrementCounter(AbfsStatistic.CONNECTIONS_MADE, 1);
       tracingContext.constructHeader(httpOperation, failureReason, retryPolicy.getAbbreviation());
 
-      signRequest(httpOperation, hasRequestBody ? bufferLength : 0, tracingContext.isMetricCall());
+      signRequest(httpOperation, hasRequestBody ? bufferLength : 0, tracingContext);
 
     } catch (IOException e) {
       LOG.debug("Auth failure: {}, {}", method, url);
@@ -483,6 +517,11 @@ public class AbfsRestOperation {
       LOG.debug("HttpRequest: {}: {}", operationType, httpOperation);
 
       int status = httpOperation.getStatusCode();
+
+      if (handleSessionInvalidation401(status)) {
+        return false;
+      }
+
       failureReason = RetryReason.getAbbreviation(null, status, httpOperation.getStorageErrorMessage());
       retryPolicy = client.getRetryPolicy(failureReason);
 
@@ -578,15 +617,35 @@ public class AbfsRestOperation {
   }
 
   /**
+   * Returns whether session authentication should be used for this operation.
+   *
+   * <p>Session authentication is used only if it is enabled for the client,
+   * not disabled for this operation, and the session manager determines that
+   * the operation is eligible.
+   *
+   * @return {@code true} if session authentication should be used;
+   *     {@code false} otherwise.
+   */
+  private boolean shouldUseSessionAuth() {
+    if (sessionAuthDisabledForOperation) {
+      return false;
+    }
+    if (client == null || !client.isSessionAuthEnabled()) {
+      return false;
+    }
+    final AbfsSessionManager sessionManager = client.getSessionManager();
+    return sessionManager != null && sessionManager.isEligible(this);
+  }
+
+  /**
    * Sign an operation.
    * @param httpOperation operation to sign
    * @param bytesToSign how many bytes to sign for shared key auth.
    * @throws IOException failure
    */
   @VisibleForTesting
-  public void signRequest(final AbfsHttpOperation httpOperation, int bytesToSign,
-      boolean isMetricCall) throws IOException {
-    if (isMetricCall && client.getAbfsMetricsManager() != null
+  public void signRequest(final AbfsHttpOperation httpOperation, int bytesToSign, TracingContext tracingContext) throws IOException {
+    if (tracingContext.isMetricCall() && client.getAbfsMetricsManager() != null
         && client.getAbfsMetricsManager().hasSeparateMetricAccount()) {
       client.getAbfsMetricsManager().getMetricSharedkeyCredentials()
           .signRequest(httpOperation, bytesToSign);
@@ -594,6 +653,19 @@ public class AbfsRestOperation {
       switch (client.getAuthType()) {
       case Custom:
       case OAuth:
+        if (shouldUseSessionAuth()) {
+          final SessionKeyCredentials sessionCredentials =
+              client.getSessionManager().getSessionCredentials(tracingContext);
+          if (sessionCredentials != null) {
+            LOG.debug("Signing request with session credentials");
+            sessionCredentials.signRequest(httpOperation, bytesToSign);
+            signedWithSessionCreds = true;
+            break;
+          }
+          // Session unavailable (fallback window, transient failure, or
+          // feature disabled for this operation). Fall through to the
+          // existing OAuth authentication path.
+        }
         LOG.debug("Authenticating request with OAuth2 access token");
         httpOperation.setRequestProperty(HttpHeaderConfigurations.AUTHORIZATION,
             client.getAccessToken());
@@ -750,6 +822,42 @@ public class AbfsRestOperation {
   }
 
   /**
+   * Handles the session-invalidation retry contract when a
+   * session-signed request receives HTTP 401.
+   *
+   * <p>A 401 on a session-signed request indicates the cached session
+   * has been rejected server-side (revocation, expiry drift, backend
+   * failover, etc.). The driver responds by invalidating the manager's
+   * cached session and signaling a one-shot retry that will either
+   * mint a fresh session or drop to OAuth fallback.
+   *
+   * <p>Fires only when all three preconditions hold: the status is
+   * exactly 401, the current attempt was signed with session
+   * credentials, and this operation has not already retried after a
+   * prior session invalidation. Bounds the driver to at most one
+   * session-invalidation retry per operation.
+   *
+   * @param statusCode the HTTP status code observed on the response.
+   * @return {@code true} if the operation should be retried;
+   *     {@code false} otherwise.
+   */
+  @VisibleForTesting
+  boolean handleSessionInvalidation401(final int statusCode) {
+    if (statusCode != HttpURLConnection.HTTP_UNAUTHORIZED
+        || !signedWithSessionCreds
+        || retriedAfterSessionInvalidation) {
+      return false;
+    }
+    LOG.debug("Received 401 on a session-signed request; invalidating "
+        + "cached session and retrying once.");
+    client.getSessionManager().invalidateCurrentSession();
+    retriedAfterSessionInvalidation = true;
+    // Reset so the retry attempt's outcome is judged on its own merits.
+    signedWithSessionCreds = false;
+    return true;
+  }
+
+  /**
    * Creates a new Tracing context before entering the retry loop of a rest operation.
    * This will ensure all rest operations have unique
    * tracing context that will be used for all the retries.
@@ -772,5 +880,9 @@ public class AbfsRestOperation {
 
   int getRetryCount() {
     return retryCount;
+  }
+
+  public String getMethod() {
+    return method;
   }
 }
