@@ -332,8 +332,15 @@ public class LogAggregationIndexedFileController
                 currentRemoteLogFile.getName())) {
               overwriteCheckSum = false;
               long endIndex = checksumFileInputStream.readLong();
-              IndexedLogsMeta recoveredLogsMeta = loadIndexedLogsMeta(
-                  currentRemoteLogFile, endIndex, appId);
+              IndexedLogsMeta recoveredLogsMeta = null;
+              try {
+                recoveredLogsMeta = loadIndexedLogsMeta(
+                    currentRemoteLogFile, endIndex, appId);
+              } catch (InvalidLogFooterException e) {
+                LOG.warn("Ignoring checkpoint {} for {} because it points to an invalid footer",
+                    endIndex, currentRemoteLogFile, e);
+                overwriteCheckSum = true;
+              }
               if (recoveredLogsMeta != null) {
                 session.indexedLogsMeta = recoveredLogsMeta;
                 // Finish recovering this file before replacing its checksum
