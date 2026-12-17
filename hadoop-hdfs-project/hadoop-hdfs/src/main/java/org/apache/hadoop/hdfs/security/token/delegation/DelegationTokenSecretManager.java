@@ -34,7 +34,6 @@ import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.hdfs.server.namenode.FSNamesystem;
 import org.apache.hadoop.hdfs.server.namenode.FsImageProto.SecretManagerSection;
 import org.apache.hadoop.hdfs.server.namenode.NameNode;
-import org.apache.hadoop.hdfs.server.namenode.NameNode.OperationCategory;
 import org.apache.hadoop.hdfs.server.namenode.startupprogress.Phase;
 import org.apache.hadoop.hdfs.server.namenode.startupprogress.StartupProgress;
 import org.apache.hadoop.hdfs.server.namenode.startupprogress.StartupProgress.Counter;
@@ -108,13 +107,7 @@ public class DelegationTokenSecretManager
   public byte[] retrievePassword(
       DelegationTokenIdentifier identifier) throws InvalidToken {
     try {
-      // this check introduces inconsistency in the authentication to a
-      // HA standby NN.  non-token auths are allowed into the namespace which
-      // decides whether to throw a StandbyException.  tokens are a bit
-      // different in that a standby may be behind and thus not yet know
-      // of all tokens issued by the active NN.  the following check does
-      // not allow ANY token auth, however it should allow known tokens in
-      namesystem.checkOperation(OperationCategory.READ);
+      return retrievePasswordForHaRead(identifier);
     } catch (StandbyException se) {
       // FIXME: this is a hack to get around changing method signatures by
       // tunneling a non-InvalidToken exception as the cause which the
@@ -123,15 +116,27 @@ public class DelegationTokenSecretManager
       wrappedStandby.initCause(se);
       throw wrappedStandby;
     }
-    return super.retrievePassword(identifier);
   }
-  
+
+  private byte[] retrievePasswordForHaRead(DelegationTokenIdentifier identifier)
+      throws InvalidToken, StandbyException {
+    namesystem.checkTokenReadAllowed();
+    try {
+      return super.retrievePassword(identifier);
+    } catch (InvalidToken invalid) {
+      if (namesystem.isInStandbyState()) {
+        // The Standby token cache can lag. Active must decide validity.
+        throw new StandbyException("Delegation token unavailable on Standby");
+      }
+      throw invalid;
+    }
+  }
+
   @Override
   public byte[] retriableRetrievePassword(DelegationTokenIdentifier identifier)
       throws InvalidToken, StandbyException, RetriableException, IOException {
-    namesystem.checkOperation(OperationCategory.READ);
     try {
-      return super.retrievePassword(identifier);
+      return retrievePasswordForHaRead(identifier);
     } catch (InvalidToken it) {
       if (namesystem.inTransitionToActive()) {
         // if the namesystem is currently in the middle of transition to 
