@@ -40,6 +40,7 @@ import org.apache.hadoop.hdfs.server.common.TokenVerifier;
 import org.apache.hadoop.hdfs.server.namenode.startupprogress.StartupProgress;
 import org.apache.hadoop.hdfs.server.namenode.web.resources.NamenodeWebHdfsMethods;
 import org.apache.hadoop.hdfs.web.ParamFilter;
+import org.apache.hadoop.hdfs.web.QueryParamLowercaseFilter;
 import org.apache.hadoop.hdfs.web.WebHdfsFileSystem;
 import org.apache.hadoop.hdfs.web.resources.AclPermissionParam;
 import org.apache.hadoop.hdfs.web.resources.ExceptionHandler;
@@ -118,6 +119,7 @@ public class NameNodeHttpServer {
     final Map<String, String> params = new HashMap<>();
     ResourceConfig config = new ResourceConfig();
     config.register(ExceptionHandler.class);
+    config.register(QueryParamLowercaseFilter.class);
     config.packages(jerseyResourcePackage, Param.class.getPackage().getName());
     config.register(new AbstractBinder() {
       // add a factory to generate UserGroupInformation
