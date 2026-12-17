@@ -56,6 +56,8 @@ public class NodeManagerMetrics {
   @Metric MutableGaugeInt availableVCores;
   @Metric("Container launch duration")
       MutableRate containerLaunchDuration;
+  @Metric("Duration of a container RUNNING period in milliseconds")
+      MutableRate containerExecutionDuration;
 
   @Metric("Containers queued (Guaranteed)")
   MutableGaugeInt containersGuaranteedQueued;
@@ -268,6 +270,10 @@ public class NodeManagerMetrics {
 
   public void addContainerLaunchDuration(long value) {
     containerLaunchDuration.add(value);
+  }
+
+  public void addContainerExecutionDuration(long duration) {
+    containerExecutionDuration.add(duration);
   }
 
   public void setBadLocalDirs(int badLocalDirs) {
