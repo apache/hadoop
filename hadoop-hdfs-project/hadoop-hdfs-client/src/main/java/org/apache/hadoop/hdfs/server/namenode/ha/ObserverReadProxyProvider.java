@@ -217,6 +217,7 @@ public class ObserverReadProxyProvider<T>
     // Get all NameNode proxies
     nameNodeProxies = getProxyAddresses(uri,
         HdfsClientConfigKeys.DFS_NAMENODE_RPC_ADDRESS_KEY);
+    ReadReplicaLocality.order(conf, uri, nameNodeProxies);
 
     // Create a wrapped proxy containing all the proxies. Since this combined
     // proxy is just redirecting to other proxies, all invocations can share it.
