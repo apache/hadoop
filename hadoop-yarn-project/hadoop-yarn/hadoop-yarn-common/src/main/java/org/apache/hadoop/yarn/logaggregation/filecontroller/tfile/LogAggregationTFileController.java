@@ -189,8 +189,8 @@ public class LogAggregationTFileController
         nodeFiles = HarFs.get(p.toUri(), conf).listStatusIterator(p);
         continue;
       }
-      if ((nodeId == null || nodeName.contains(LogAggregationUtils
-          .getNodeString(nodeId))) && !nodeName.endsWith(
+      if ((nodeId == null || LogAggregationUtils.isNodeLogFile(nodeName,
+          LogAggregationUtils.getNodeString(nodeId))) && !nodeName.endsWith(
               LogAggregationUtils.TMP_FILE_SUFFIX)) {
         try (LogReader reader = new LogReader(conf, thisNodeFile.getPath())) {
           DataInputStream valueStream;
@@ -334,7 +334,8 @@ public class LogAggregationTFileController
         continue;
       }
       if (nodeIdStr != null) {
-        if (!thisNodeFile.getPath().getName().contains(nodeIdStr)) {
+        if (!LogAggregationUtils.isNodeLogFile(
+            thisNodeFile.getPath().getName(), nodeIdStr)) {
           continue;
         }
       }

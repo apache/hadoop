@@ -743,6 +743,97 @@ public class TestLogAggregationIndexedFileController
     assertReadableLogs(restarted, nextContainer);
   }
 
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRollingAppendIgnoresFilesOfNodeWithSameSuffix() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    NodeId thisNode = NodeId.newInstance("nm1.example.com", 8041);
+    NodeId otherNode = NodeId.newInstance("dev-nm1.example.com", 8041);
+    ContainerId otherContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+
+    LogAggregationIndexedFileController writer = newControllerWithClock(clock);
+    writer.initialize(ifileConf, "IFile");
+    clock.setTime(2000);
+    uploadAppLogsWithController(writer, appId, otherContainer, user, true, otherNode);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    Path otherNodeLog = findAggregatedLogFile(appDir);
+    long otherNodeLogLength = fs.getFileStatus(otherNodeLog).getLen();
+
+    clock.setTime(1000);
+    uploadAppLogsWithController(writer, appId, containerId, user, false, thisNode);
+
+    assertEquals(otherNodeLogLength, fs.getFileStatus(otherNodeLog).getLen(),
+        "Rolling cycle of " + thisNode + " appended to the log file of " + otherNode);
+    String thisNodePrefix = LogAggregationUtils.getNodeString(thisNode) + "_";
+    assertThat(fs.listStatus(appDir)).extracting(status -> status.getPath().getName())
+        .anyMatch(name -> name.startsWith(thisNodePrefix)
+            && !name.endsWith(LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX));
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testInitializeWriterIgnoresEmptyFileOfNodeWithSameSuffix() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    NodeId thisNode = NodeId.newInstance("nm1.example.com", 8041);
+    NodeId otherNode = NodeId.newInstance("dev-nm1.example.com", 8041);
+
+    LogAggregationIndexedFileController writer = new LogAggregationIndexedFileController();
+    writer.initialize(ifileConf, "IFile");
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    assertTrue(fs.mkdirs(appDir));
+    Path otherNodeLog = new Path(appDir,
+        LogAggregationUtils.getNodeString(otherNode) + "_1");
+    fs.create(otherNodeLog).close();
+
+    uploadAppLogsWithController(writer, appId, containerId, user, false, thisNode);
+
+    String thisNodePrefix = LogAggregationUtils.getNodeString(thisNode) + "_";
+    assertThat(fs.listStatus(appDir)).extracting(status -> status.getPath().getName())
+        .anyMatch(name -> name.startsWith(thisNodePrefix)
+            && !name.endsWith(LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX));
+    assertTrue(fs.exists(otherNodeLog),
+        "Rolling cycle of " + thisNode + " removed the log file of " + otherNode);
+    assertEquals(0, fs.getFileStatus(otherNodeLog).getLen(),
+        "Rolling cycle of " + thisNode + " wrote to the log file of " + otherNode);
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testReadAggregatedLogsMetaForNodeIgnoresFilesOfNodeWithSameSuffix() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    NodeId thisNode = NodeId.newInstance("nm1.example.com", 8041);
+    NodeId otherNode = NodeId.newInstance("dev-nm1.example.com", 8041);
+    ContainerId otherContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+
+    Map<ContainerId, String> otherLogs = new HashMap<>();
+    otherLogs.put(otherContainer, logMessage(otherContainer, "syslog"));
+    TestContainerLogsUtils.createContainerLogFileInRemoteFS(ifileConf, fs,
+        rootLocalLogDir, appId, otherLogs, otherNode, "syslog", user, true);
+    Map<ContainerId, String> thisLogs = new HashMap<>();
+    thisLogs.put(containerId, logMessage(containerId, "syslog"));
+    TestContainerLogsUtils.createContainerLogFileInRemoteFS(ifileConf, fs,
+        rootLocalLogDir, appId, thisLogs, thisNode, "syslog", user, false);
+
+    ContainerLogsRequest request = new ContainerLogsRequest();
+    request.setAppId(appId);
+    request.setAppOwner(user);
+    request.setNodeId(thisNode.toString());
+    request.setBytes(Long.MAX_VALUE);
+    LogAggregationFileController reader =
+        new LogAggregationFileControllerFactory(ifileConf).getFileControllerForRead(appId, user);
+
+    assertThat(reader.readAggregatedLogsMeta(request))
+        .as("Log meta for %s must not contain containers of %s", thisNode, otherNode)
+        .extracting(ContainerLogMeta::getContainerId)
+        .containsExactly(containerId.toString());
+  }
+
   private LogAggregationIndexedFileController newControllerWithClock(Clock clock) {
     return new LogAggregationIndexedFileController() {
       @Override
@@ -857,6 +948,14 @@ public class TestLogAggregationIndexedFileController
       LogAggregationIndexedFileController controller, ApplicationId targetAppId,
       ContainerId targetContainerId, String user, boolean deleteRemoteLogDir)
       throws Exception {
+    uploadAppLogsWithController(controller, targetAppId, targetContainerId, user,
+        deleteRemoteLogDir, nodeId);
+  }
+
+  private void uploadAppLogsWithController(
+      LogAggregationIndexedFileController controller, ApplicationId targetAppId,
+      ContainerId targetContainerId, String user, boolean deleteRemoteLogDir,
+      NodeId targetNodeId) throws Exception {
     Path localAppDir = new Path(rootLocalLogDirPath, targetAppId.toString());
     if (fs.exists(localAppDir)) {
       fs.delete(localAppDir, true);
@@ -874,13 +973,13 @@ public class TestLogAggregationIndexedFileController
       fs.delete(appDir, true);
     }
     assertTrue(fs.mkdirs(appDir), "Failed to create remote app log directory");
-    Path nodePath = new Path(appDir, LogAggregationUtils.getNodeString(nodeId));
+    Path nodePath = new Path(appDir, LogAggregationUtils.getNodeString(targetNodeId));
 
     Map<ApplicationAccessType, String> appAcls = new HashMap<>();
     appAcls.put(ApplicationAccessType.VIEW_APP, user);
     LogAggregationFileControllerContext context =
         new LogAggregationFileControllerContext(
-            nodePath, nodePath, true, 1000, targetAppId, appAcls, nodeId, USER_UGI);
+            nodePath, nodePath, true, 1000, targetAppId, appAcls, targetNodeId, USER_UGI);
     try {
       controller.initializeWriter(context);
       controller.write(new LogKey(targetContainerId.toString()),

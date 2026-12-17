@@ -101,8 +101,9 @@ public class TFileAggregatedLogsBlock extends LogAggregationHtmlBlock {
             nodeFiles = HarFs.get(p.toUri(), conf).listStatusIterator(p);
             continue;
           }
-          if (!thisNodeFile.getPath().getName()
-              .contains(LogAggregationUtils.getNodeString(nodeId))
+          if (!LogAggregationUtils.isNodeLogFile(
+              thisNodeFile.getPath().getName(),
+              LogAggregationUtils.getNodeString(nodeId))
               || thisNodeFile.getPath().getName()
                   .endsWith(LogAggregationUtils.TMP_FILE_SUFFIX)) {
             continue;
