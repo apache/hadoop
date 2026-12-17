@@ -90,19 +90,16 @@
                     <exclude>commons-logging:commons-logging</exclude>
                     <!-- Leave reload4j unshaded so downstream users can configure logging. -->
                     <exclude>ch.qos.reload4j:reload4j</exclude>
-                    <!-- Leave JUnit unshaded so downstream can use our test helper classes -->
-                    <exclude>junit:junit</exclude>
-                    <!-- JUnit brings in hamcrest -->
-                    <exclude> org.hamcrest:hamcrest-core</exclude>
                     <!-- Leave javax annotations we need exposed -->
                     <exclude>com.google.code.findbugs:jsr305</exclude>
+                    <!-- Hadoop classes carry JAXB annotations. -->
+                    <exclude>jakarta.xml.bind:jakarta.xml.bind-api</exclude>
+                    <exclude>jakarta.activation:jakarta.activation-api</exclude>
                     <!-- Leave bouncycastle unshaded because it's signed with a special Oracle certificate so it can be a custom JCE security provider -->
                     <exclude>org.bouncycastle:*</exclude>
                     <!-- Leave snappy/zstd-jni that includes native methods which cannot be relocated. -->
                     <exclude>org.xerial.snappy:*</exclude>
                     <exclude>com.github.luben:zstd-jni</exclude>
-                    <exclude>org.ehcache:*</exclude>
-                    <exclude>org.glassfish.jersey:*</exclude>
                   </excludes>
                 </banTransitiveDependencies>
                 <banDuplicateClasses>
