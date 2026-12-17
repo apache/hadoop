@@ -743,6 +743,339 @@ public class TestLogAggregationIndexedFileController
     assertReadableLogs(restarted, nextContainer);
   }
 
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testEmptyRollingCycleDoesNotCreateNewFileWithoutAppend() throws Exception {
+    verifyEmptyRollingCycles(0L, false);
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testEmptyRollingCycleDoesNotAppendFooterWithAppend() throws Exception {
+    verifyEmptyRollingCycles(10L * 1024 * 1024 * 1024, true);
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testEmptyRollingCycleKeepsInterruptedCycleChecksum() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    clock.setTime(1000);
+
+    LogAggregationIndexedFileController writer = newControllerWithClock(clock);
+    writer.initialize(ifileConf, "IFile");
+    uploadAppLogsWithController(writer, appId, containerId, user, true);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    Path firstLog = findAggregatedLogFile(appDir);
+    long committedLength = fs.getFileStatus(firstLog).getLen();
+
+    // Simulate a checksum file left by an interrupted cycle on the same file.
+    Path checksumFile = new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
+        + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX);
+    try (FSDataOutputStream out = FileSystem.create(fs, checksumFile, LOG_FILE_UMASK)) {
+      String fileName = firstLog.getName();
+      out.writeInt(fileName.length());
+      out.write(fileName.getBytes(StandardCharsets.UTF_8));
+      out.writeLong(committedLength);
+    }
+    // An interrupted upload leaves footer-less data after the committed footer.
+    byte[] committedLog = new byte[Math.toIntExact(committedLength)];
+    try (FSDataInputStream in = fs.open(firstLog)) {
+      in.readFully(committedLog);
+    }
+    try (FSDataOutputStream out = fs.create(firstLog, true)) {
+      out.write(committedLog);
+      out.write("partial-upload".getBytes(StandardCharsets.UTF_8));
+    }
+    long interruptedLength = fs.getFileStatus(firstLog).getLen();
+    assertTrue(interruptedLength > committedLength);
+
+    Path containerLogDir = new Path(
+        new Path(rootLocalLogDirPath, appId.toString()), containerId.toString());
+    assertTrue(fs.delete(new Path(containerLogDir, "syslog"), false),
+        "Failed to delete local syslog before the empty cycle");
+    clock.setTime(2000);
+    runEmptyRollingCycle(writer, appDir, user, containerId);
+    assertTrue(fs.exists(checksumFile),
+        "Empty cycle must keep the checksum of an interrupted cycle");
+    assertThat(listNodeLogFiles(appDir)).containsExactly(firstLog);
+    assertEquals(interruptedLength, fs.getFileStatus(firstLog).getLen());
+
+    clock.setTime(3000);
+    ContainerId nextContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+    LogAggregationIndexedFileController restarted = newControllerWithClock(clock);
+    restarted.initialize(ifileConf, "IFile");
+    uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
+
+    assertFalse(fs.exists(checksumFile), "Checksum file left behind after recovery");
+    assertThat(listNodeLogFiles(appDir)).containsExactly(firstLog);
+    assertReadableLogs(restarted, containerId, nextContainer);
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRolledLogFilesCappedByMaxFiles() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ifileConf.setInt("indexedFile.log.roll-over.max-files", 2);
+    ControlledClock clock = new ControlledClock();
+    LogAggregationIndexedFileController writer = newAlwaysRollingController(clock);
+    writer.initialize(ifileConf, "IFile");
+
+    List<ContainerId> containers = runDataCycles(writer, clock, user, 4);
+
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    List<Path> nodeLogs = listNodeLogFiles(appDir);
+    assertThat(nodeLogs).extracting(Path::getName)
+        .containsExactlyInAnyOrder(nodeLogName(3000L), nodeLogName(4000L));
+    assertReadableLogs(writer, containers.get(2), containers.get(3));
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRolledLogFilesUnlimitedByDefault() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    LogAggregationIndexedFileController writer = newAlwaysRollingController(clock);
+    writer.initialize(ifileConf, "IFile");
+
+    List<ContainerId> containers = runDataCycles(writer, clock, user, 4);
+
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    assertThat(listNodeLogFiles(appDir)).hasSize(4);
+    assertReadableLogs(writer, containers.toArray(new ContainerId[0]));
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRolledLogFilesMaxFilesOneKeepsCurrentFile() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ifileConf.setInt("indexedFile.log.roll-over.max-files", 1);
+    ControlledClock clock = new ControlledClock();
+    LogAggregationIndexedFileController writer = newAlwaysRollingController(clock);
+    writer.initialize(ifileConf, "IFile");
+
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    for (int cycle = 1; cycle <= 3; cycle++) {
+      ContainerId container = runDataCycles(writer, clock, user, cycle, cycle)
+          .get(0);
+      assertThat(listNodeLogFiles(appDir)).extracting(Path::getName)
+          .containsExactly(nodeLogName(1000L * cycle));
+      assertReadableLogs(writer, container);
+    }
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRolledLogFilesNotPrunedOnEmptyCycleOrWithChecksum() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ifileConf.setInt("indexedFile.log.roll-over.max-files", 2);
+    ControlledClock clock = new ControlledClock();
+    LogAggregationIndexedFileController writer = newAlwaysRollingController(clock);
+    writer.initialize(ifileConf, "IFile");
+
+    List<ContainerId> containers = runDataCycles(writer, clock, user, 2);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    List<Path> nodeLogs = listNodeLogFiles(appDir);
+    assertEquals(2, nodeLogs.size());
+    Path newest = new Path(appDir, nodeLogName(2000L));
+    assertTrue(fs.exists(newest));
+
+    // Simulate a checksum file left by an interrupted cycle on the newest file.
+    Path checksumFile = new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
+        + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX);
+    try (FSDataOutputStream out = FileSystem.create(fs, checksumFile, LOG_FILE_UMASK)) {
+      out.writeInt(newest.getName().length());
+      out.write(newest.getName().getBytes(StandardCharsets.UTF_8));
+      out.writeLong(fs.getFileStatus(newest).getLen());
+    }
+
+    Path containerLogDir = new Path(
+        new Path(rootLocalLogDirPath, appId.toString()), containers.get(1).toString());
+    assertTrue(fs.delete(new Path(containerLogDir, "syslog"), false),
+        "Failed to delete local syslog before the empty cycle");
+    clock.setTime(3000);
+    runEmptyRollingCycle(writer, appDir, user, containers.get(1));
+
+    assertTrue(fs.exists(checksumFile), "Empty cycle must keep the checksum file");
+    assertThat(listNodeLogFiles(appDir)).extracting(Path::getName)
+        .containsExactlyInAnyOrder(nodeLogName(1000L), nodeLogName(2000L));
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRolledLogFilesCleanupKeepsOtherNodeFiles() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ifileConf.setInt("indexedFile.log.roll-over.max-files", 1);
+    ControlledClock clock = new ControlledClock();
+    LogAggregationIndexedFileController writer = newAlwaysRollingController(clock);
+    writer.initialize(ifileConf, "IFile");
+
+    runDataCycles(writer, clock, user, 1, 1);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    // A node whose node string has this node's string as a suffix.
+    Path decoy = new Path(appDir,
+        "other-" + LogAggregationUtils.getNodeString(nodeId) + "_1");
+    // Existing readers of the app dir parse every matching file, so give
+    // the decoy valid content (a copy of this node's first file).
+    byte[] content = new byte[Math.toIntExact(
+        fs.getFileStatus(new Path(appDir, nodeLogName(1000L))).getLen())];
+    try (FSDataInputStream in = fs.open(new Path(appDir, nodeLogName(1000L)))) {
+      in.readFully(content);
+    }
+    try (FSDataOutputStream out = fs.create(decoy, true)) {
+      out.write(content);
+    }
+    fs.setTimes(decoy, 1L, 1L);
+    runDataCycles(writer, clock, user, 2, 3);
+
+    assertTrue(fs.exists(decoy), "Another node's file must not be deleted");
+    assertThat(listNodeLogFiles(appDir)).extracting(Path::getName)
+        .containsExactly(nodeLogName(3000L));
+  }
+
+  private String nodeLogName(long timestamp) {
+    return LogAggregationUtils.getNodeString(nodeId) + "_" + timestamp;
+  }
+
+  private LogAggregationIndexedFileController newAlwaysRollingController(
+      Clock clock) {
+    return new LogAggregationIndexedFileController() {
+      @Override
+      public long getRollOverLogMaxSize(Configuration conf) {
+        return 0L;
+      }
+
+      @Override
+      public Clock getSystemClock() {
+        return clock;
+      }
+    };
+  }
+
+  /** Runs {@code count} data cycles at clock times 1000, 2000, ... */
+  private List<ContainerId> runDataCycles(
+      LogAggregationIndexedFileController writer, ControlledClock clock,
+      String user, int count) throws Exception {
+    return runDataCycles(writer, clock, user, 1, count);
+  }
+
+  private List<ContainerId> runDataCycles(
+      LogAggregationIndexedFileController writer, ControlledClock clock,
+      String user, int firstCycle, int lastCycle) throws Exception {
+    List<ContainerId> containers = new ArrayList<>();
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    for (int cycle = firstCycle; cycle <= lastCycle; cycle++) {
+      clock.setTime(1000L * cycle);
+      ContainerId container = ContainerId.newContainerId(
+          containerId.getApplicationAttemptId(), cycle);
+      uploadAppLogsWithController(writer, appId, container, user, cycle == 1);
+      // Make the modification times deterministic for the age based cleanup.
+      for (Path log : listNodeLogFiles(appDir)) {
+        long nameTime = Long.parseLong(
+            log.getName().substring(log.getName().lastIndexOf('_') + 1));
+        fs.setTimes(log, nameTime, nameTime);
+      }
+      containers.add(container);
+    }
+    return containers;
+  }
+
+  private void verifyEmptyRollingCycles(long rollOverMaxSize, boolean checkLength)
+      throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    clock.setTime(1000);
+    LogAggregationIndexedFileController writer =
+        new LogAggregationIndexedFileController() {
+          @Override
+          public long getRollOverLogMaxSize(Configuration conf) {
+            return rollOverMaxSize;
+          }
+
+          @Override
+          public Clock getSystemClock() {
+            return clock;
+          }
+        };
+    writer.initialize(ifileConf, "IFile");
+
+    uploadAppLogsWithController(writer, appId, containerId, user, true);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    List<Path> nodeLogs = listNodeLogFiles(appDir);
+    assertEquals(1, nodeLogs.size(), "Unexpected node log files after cycle 1");
+    // Leave the container pending but without any new log file for the next cycles.
+    Path containerLogDir = new Path(
+        new Path(rootLocalLogDirPath, appId.toString()), containerId.toString());
+    assertTrue(fs.delete(new Path(containerLogDir, "syslog"), false),
+        "Failed to delete local syslog before empty cycles");
+    long lengthAfterFirstCycle = fs.getFileStatus(nodeLogs.get(0)).getLen();
+
+    for (int cycle = 2; cycle <= 3; cycle++) {
+      clock.setTime(1000L * cycle);
+      runEmptyRollingCycle(writer, appDir, user, containerId);
+
+      nodeLogs = listNodeLogFiles(appDir);
+      assertEquals(1, nodeLogs.size(),
+          "Unexpected node log files after empty cycle " + cycle + ": " + nodeLogs);
+      if (checkLength) {
+        assertEquals(lengthAfterFirstCycle,
+            fs.getFileStatus(nodeLogs.get(0)).getLen(),
+            "Node log file grew after empty cycle " + cycle);
+      }
+      assertFalse(fs.exists(new Path(appDir,
+              LogAggregationUtils.getNodeString(nodeId)
+                  + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX)),
+          "Checksum file left behind after empty cycle " + cycle);
+    }
+
+    LogAggregationFileController reader =
+        new LogAggregationFileControllerFactory(ifileConf)
+            .getFileControllerForRead(appId, user);
+    assertReadableLogs(reader, containerId);
+  }
+
+  private void runEmptyRollingCycle(
+      LogAggregationIndexedFileController controller, Path appDir, String user,
+      ContainerId targetContainerId) throws Exception {
+    Path nodePath = new Path(appDir, LogAggregationUtils.getNodeString(nodeId));
+    Map<ApplicationAccessType, String> appAcls = new HashMap<>();
+    appAcls.put(ApplicationAccessType.VIEW_APP, user);
+    LogAggregationFileControllerContext context =
+        new LogAggregationFileControllerContext(
+            nodePath, nodePath, true, 1000, appId, appAcls, nodeId, USER_UGI);
+    try {
+      controller.initializeWriter(context);
+      // The container is still pending but has no new log files, as in AppLogAggregatorImpl.
+      controller.write(new LogKey(targetContainerId.toString()),
+          new LogValue(Collections.singletonList(rootLocalLogDir), targetContainerId, user));
+      controller.postWrite(context);
+    } finally {
+      controller.closeWriter();
+    }
+  }
+
+  private List<Path> listNodeLogFiles(Path appDir) throws IOException {
+    String nodeString = LogAggregationUtils.getNodeString(nodeId);
+    List<Path> nodeLogs = new ArrayList<>();
+    for (FileStatus status : fs.listStatus(appDir)) {
+      String name = status.getPath().getName();
+      if (name.startsWith(nodeString)
+          && !name.endsWith(LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX)
+          && !name.endsWith(".tmp")) {
+        nodeLogs.add(status.getPath());
+      }
+    }
+    return nodeLogs;
+  }
+
   private LogAggregationIndexedFileController newControllerWithClock(Clock clock) {
     return new LogAggregationIndexedFileController() {
       @Override
@@ -1056,9 +1389,14 @@ public class TestLogAggregationIndexedFileController
       LogAggregationFileControllerContext context =
           newWriterContext(fileFormat, /*logAggregationInRolling=*/true);
 
+      // The rolling file is opened lazily, on the first log file to upload.
+      fileFormat.initializeWriter(context);
       assertThrows(IOException.class,
-          () -> fileFormat.initializeWriter(context),
-          "initializeWriter must propagate the injected failure");
+          () -> writeOneLocalLog(fileFormat),
+          "write must propagate the injected failure");
+      assertThrows(IOException.class,
+          () -> fileFormat.postWrite(context),
+          "postWrite must report the failed open");
       assertTrue(TrackingLocalFs.wasFailureInjected(),
           "Expected failure when creating the checksum file");
       assertTrue(TrackingLocalFs.CREATE_CALLS.get() >= 2,
@@ -1157,9 +1495,11 @@ public class TestLogAggregationIndexedFileController
       LogAggregationFileControllerContext context =
           newWriterContext(fileFormat, /*logAggregationInRolling=*/true);
 
+      // The rolling file is opened lazily, on the first log file to upload.
+      fileFormat.initializeWriter(context);
       assertThrows(IOException.class,
-          () -> fileFormat.initializeWriter(context),
-          "initializeWriter must propagate the injected flush failure");
+          () -> writeOneLocalLog(fileFormat),
+          "write must propagate the injected flush failure");
       assertTrue(TrackingLocalFs.wasFailureInjected(),
           "Expected failure on append-path aggregated-log flush");
 
@@ -1179,17 +1519,33 @@ public class TestLogAggregationIndexedFileController
           newWriterContext(fileFormat, /*logAggregationInRolling=*/true);
 
       fileFormat.initializeWriter(context);
+      assertTrue(TrackingLocalFs.OPEN_STREAMS.isEmpty(),
+          "Rolling init must not open the aggregated-log stream");
+      writeOneLocalLog(fileFormat);
       assertEquals(1, TrackingLocalFs.OPEN_STREAMS.size(),
-          "Successful init should leave one aggregated-log stream open");
+          "First log file should leave one aggregated-log stream open");
 
       fileFormat.initializeWriter(context);
-      assertEquals(1, TrackingLocalFs.OPEN_STREAMS.size(),
+      assertTrue(TrackingLocalFs.OPEN_STREAMS.isEmpty(),
           "Re-init must close the prior stream, not accumulate a second one");
 
       fileFormat.closeWriter();
       assertTrue(TrackingLocalFs.OPEN_STREAMS.isEmpty(),
           "closeWriter must close the active session stream");
     });
+  }
+
+  private void writeOneLocalLog(LogAggregationIndexedFileController fileFormat)
+      throws IOException {
+    Path containerLogDir = new Path(
+        new Path(rootLocalLogDirPath, appId.toString()), containerId.toString());
+    assertTrue(fs.mkdirs(containerLogDir),
+        "Failed to create local container log directory");
+    createAndWriteLocalLogFile(containerLogDir, "syslog",
+        logMessage(containerId, "syslog"));
+    fileFormat.write(new LogKey(containerId.toString()),
+        new LogValue(Collections.singletonList(rootLocalLogDir), containerId,
+            USER_UGI.getShortUserName()));
   }
 
   @FunctionalInterface
