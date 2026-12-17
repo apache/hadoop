@@ -287,7 +287,8 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
     return params;
   }
 
-  private void uploadLogsForContainers(boolean appFinished)
+  @VisibleForTesting
+  void uploadLogsForContainers(boolean appFinished)
       throws LogAggregationDFSException {
     if (this.logAggregationDisabled) {
       return;
@@ -332,7 +333,9 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
     LOG.debug("Cycle #{} of log aggregator", logAggregationTimes);
     String diagnosticMessage = "";
     boolean logAggregationSucceedInThisCycle = true;
+    boolean postWriteSucceeded = false;
     DeletionTask deletionTask = null;
+    List<ContainerLogAggregator> aggregatorsInThisCycle = new ArrayList<>();
     try {
       try {
         logAggregationFileController.initializeWriter(logControllerContext);
@@ -352,6 +355,7 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
           aggregator = new ContainerLogAggregator(container);
           containerLogAggregators.put(container, aggregator);
         }
+        aggregatorsInThisCycle.add(aggregator);
         Set<Path> uploadedFilePathsInThisCycle =
             aggregator.doContainerLogAggregation(logAggregationFileController,
             appFinished, finishedContainers.contains(container));
@@ -391,6 +395,7 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
       logControllerContext.increLogAggregationTimes();
       try {
         this.logAggregationFileController.postWrite(logControllerContext);
+        postWriteSucceeded = true;
         diagnosticMessage = "Log uploaded successfully for Application: "
             + appId + " in NodeManager: "
             + LogAggregationUtils.getNodeString(nodeId) + " at "
@@ -410,6 +415,12 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
         renameTemporaryLogFileFailed = true;
         logAggregationSucceedInThisCycle = false;
         exc = e;
+      }
+      for (ContainerLogAggregator aggregator : aggregatorsInThisCycle) {
+        // Uploaded files are only remembered once the cycle succeeded,
+        // otherwise they have to be uploaded again in the next cycle.
+        aggregator.finishCycle(
+            logAggregationSucceedInThisCycle && postWriteSucceeded);
       }
       if (logAggregationSucceedInThisCycle && deletionTask != null) {
         delService.delete(deletionTask);
@@ -672,6 +683,7 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
     private final AggregatedLogFormat.LogRetentionContext retentionContext;
     private final ContainerId containerId;
     private Set<String> uploadedFileMeta = new HashSet<String>();
+    private Set<String> pendingUploadedFileMeta = new HashSet<String>();
     public ContainerLogAggregator(ContainerId containerId) {
       this.containerId = containerId;
       this.retentionContext = getRetentionContext();
@@ -704,8 +716,8 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
             + ". Skipping this container.", e);
         return new HashSet<Path>();
       }
-      this.uploadedFileMeta.addAll(logValue
-        .getCurrentUpLoadedFileMeta());
+      this.pendingUploadedFileMeta = new HashSet<String>(
+          logValue.getCurrentUpLoadedFileMeta());
       // if any of the previous uploaded logs have been deleted,
       // we need to remove them from alreadyUploadedLogs
       this.uploadedFileMeta = uploadedFileMeta.stream().filter(
@@ -715,6 +727,17 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
       return Sets.union(logValue.getCurrentUpLoadedFilesPath(),
           logValue.getObsoleteRetentionLogFiles());
 
+    }
+
+    /**
+     * Commit the files uploaded in this cycle if the cycle succeeded,
+     * otherwise forget them so that they are uploaded again.
+     */
+    void finishCycle(boolean cycleSucceeded) {
+      if (cycleSucceeded) {
+        this.uploadedFileMeta.addAll(this.pendingUploadedFileMeta);
+      }
+      this.pendingUploadedFileMeta = new HashSet<String>();
     }
   }
 
