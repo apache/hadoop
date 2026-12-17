@@ -379,7 +379,8 @@ class LocalResourcesTrackerImpl implements LocalResourcesTracker {
   }
 
   @Override
-  public boolean remove(LocalizedResource rem, DeletionService delService) {
+  public synchronized boolean remove(LocalizedResource rem,
+      DeletionService delService) {
  // current synchronization guaranteed by crude RLS event for cleanup
     LocalizedResource rsrc = localrsrc.get(rem.getRequest());
     if (null == rsrc) {
