@@ -761,14 +761,6 @@ public class TestCacheDirectives {
   private static void waitForCachedBlocks(NameNode nn,
       final int expectedCachedBlocks, final int expectedCachedReplicas,
       final String logString) throws Exception {
-    final String bpid = nn.getNamesystem().getBlockPoolId();
-    final NamenodeProtocols nnRpc = nn.getRpcServer();
-    Thread.sleep(5000);
-    for (DataNode dn : cluster.getDataNodes()) {
-      if (dn.getFSDataset() != null && dn.getFSDataset().getCacheUsed() == 0L) {
-        nnRpc.cacheReport(dn.getDNRegistrationForBP(bpid), bpid, Collections.emptyList());
-      }
-    }
     final FSNamesystem namesystem = nn.getNamesystem();
     final CacheManager cacheManager = namesystem.getCacheManager();
     LOG.info("Waiting for " + expectedCachedBlocks + " blocks with " +
@@ -969,6 +961,10 @@ public class TestCacheDirectives {
     LinkedList<Long> bogusBlockIds = new LinkedList<Long> ();
     bogusBlockIds.add(999999L);
     nnRpc.cacheReport(dn0.getDNRegistrationForBP(bpid), bpid, bogusBlockIds);
+    // dn0 does not know about the report above, and a DataNode only sends an
+    // empty cache report when its own cache becomes empty, so clear it here.
+    nnRpc.cacheReport(dn0.getDNRegistrationForBP(bpid), bpid,
+        Collections.emptyList());
 
     Path rootDir = helper.getDefaultWorkingDirectory(dfs);
     // Create the pool
