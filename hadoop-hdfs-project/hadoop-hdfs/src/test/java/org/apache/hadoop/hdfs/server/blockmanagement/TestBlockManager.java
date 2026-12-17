@@ -2367,4 +2367,42 @@ public class TestBlockManager {
     assertEquals(DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT_DEFAULT,
         blockManager.getExcessRedundancyTimeoutCheckLimit());
   }
+
+  /**
+   * Test that the check for timed-out excess redundancy blocks is only run
+   * once per check interval, instead of in every RedundancyMonitor iteration.
+   */
+  @Test
+  public void testExcessRedundancyTimeoutCheckInterval() throws Exception {
+    // The default interval is used.
+    assertEquals(DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_DEFAULT,
+        bm.getExcessRedundancyTimeoutCheckInterval());
+    // The interval has not elapsed since the BlockManager was created.
+    assertFalse(bm.processTimedOutExcessBlocksIfNeeded());
+    assertFalse(bm.processTimedOutExcessBlocksIfNeeded());
+
+    // A non-positive interval runs the check in every iteration.
+    bm.setExcessRedundancyTimeoutCheckInterval(0);
+    assertEquals(0, bm.getExcessRedundancyTimeoutCheckInterval());
+    assertTrue(bm.processTimedOutExcessBlocksIfNeeded());
+    assertTrue(bm.processTimedOutExcessBlocksIfNeeded());
+    bm.setExcessRedundancyTimeoutCheckInterval(-1);
+    assertEquals(0, bm.getExcessRedundancyTimeoutCheckInterval());
+    assertTrue(bm.processTimedOutExcessBlocksIfNeeded());
+
+    // The check is skipped until the interval has elapsed.
+    bm.setExcessRedundancyTimeoutCheckInterval(1);
+    assertEquals(1, bm.getExcessRedundancyTimeoutCheckInterval());
+    assertFalse(bm.processTimedOutExcessBlocksIfNeeded());
+    Thread.sleep(1100);
+    assertTrue(bm.processTimedOutExcessBlocksIfNeeded());
+    assertFalse(bm.processTimedOutExcessBlocksIfNeeded());
+
+    // The configured value is used.
+    Configuration conf = new HdfsConfiguration();
+    conf.setLong(
+        DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_KEY, 300L);
+    assertEquals(300L,
+        new BlockManager(fsn, false, conf).getExcessRedundancyTimeoutCheckInterval());
+  }
 }
