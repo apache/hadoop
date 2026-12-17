@@ -25,7 +25,6 @@ import org.apache.hadoop.hdfs.AddBlockFlag;
 import org.apache.hadoop.fs.CreateFlag;
 import org.apache.hadoop.fs.FileAlreadyExistsException;
 import org.apache.hadoop.fs.FileEncryptionInfo;
-import org.apache.hadoop.fs.XAttr;
 import org.apache.hadoop.fs.permission.AclEntry;
 import org.apache.hadoop.fs.permission.FsAction;
 import org.apache.hadoop.fs.permission.PermissionStatus;
@@ -48,6 +47,11 @@ import org.apache.hadoop.hdfs.server.blockmanagement.BlockInfoStriped;
 
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockManager;
 import org.apache.hadoop.hdfs.protocol.BlockType;
+import org.apache.hadoop.hdfs.XAttrHelper;
+import org.apache.hadoop.fs.XAttr;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicy;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicyDatacenter;
+import org.apache.hadoop.hdfs.server.blockmanagement.DatacenterFilePolicy;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockUnderConstructionFeature;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatanodeStorageInfo;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants;
@@ -172,6 +176,10 @@ class FSDirWriteFileOp {
     INodesInPath iip = fsn.dir.resolvePath(pc, src, fileId);
     FileState fileState = analyzeFileState(fsn, iip, fileId, clientName,
                                            previous, onRetryBlock);
+    DatacenterFilePolicy fileProfile = fileState.inode.getDatacenterFilePolicy();
+    if (fileProfile != null) {
+      fileProfile.validateReplication(fileState.inode.getFileReplication());
+    }
     if (onRetryBlock[0] != null && onRetryBlock[0].getLocations().length > 0) {
       // This is a retry. No need to generate new locations.
       // Use the last block if it has locations.
@@ -203,7 +211,7 @@ class FSDirWriteFileOp {
     }
     storagePolicyID = pendingFile.getStoragePolicyID();
     return new ValidateAddBlockResult(blockSize, numTargets, storagePolicyID,
-                                      clientMachine, blockType, ecPolicy);
+                                      clientMachine, blockType, ecPolicy, fileProfile);
   }
 
   static LocatedBlock makeLocatedBlock(FSNamesystem fsn, BlockInfo blk,
@@ -295,6 +303,13 @@ class FSDirWriteFileOp {
         (favoredNodes == null) ? Collections.emptyList()
             : Arrays.asList(favoredNodes);
 
+    // The profile was captured from the inode under namespace lock, not from
+    // this path during the later unlocked selection (rename may race here).
+    if (r.fileProfile != null) {
+      return bm.chooseTarget4NewBlock(src, r.numTargets, clientNode, excludedNodesSet,
+          r.blockSize, favoredNodesList, r.storagePolicyID, r.blockType, r.ecPolicy,
+          flags, r.fileProfile);
+    }
     // choose targets for the new block to be allocated.
     return bm.chooseTarget4NewBlock(src, r.numTargets, clientNode,
                                     excludedNodesSet, r.blockSize,
@@ -360,6 +375,8 @@ class FSDirWriteFileOp {
    * For description of parameters and exceptions thrown see
    * {@link ClientProtocol#create}
    */
+  // Keep the existing protocol or recovery arguments explicit at this boundary.
+  @SuppressWarnings("checkstyle:ParameterNumber")
   static HdfsFileStatus startFile(
       FSNamesystem fsn, INodesInPath iip,
       PermissionStatus permissions, String holder, String clientMachine,
@@ -367,7 +384,7 @@ class FSDirWriteFileOp {
       short replication, long blockSize,
       FileEncryptionInfo feInfo, INode.BlocksMapUpdateInfo toRemoveBlocks,
       boolean shouldReplicate, String ecPolicyName, String storagePolicy,
-      boolean logRetryEntry)
+      boolean logRetryEntry, boolean datacenterAsync)
       throws IOException {
     assert fsn.hasWriteLock(RwLockMode.FS);
     boolean overwrite = flag.contains(CreateFlag.OVERWRITE);
@@ -375,6 +392,43 @@ class FSDirWriteFileOp {
 
     final String src = iip.getPath();
     FSDirectory fsd = fsn.getFSDirectory();
+    // Validate before overwrite can remove the existing inode. The descriptor
+    // is included in the same logOpenFile AddOp as the new inode below.
+    XAttr datacenterProfile = null;
+    BlockPlacementPolicy placement = fsd.getBlockManager().getBlockPlacementPolicy();
+    if (datacenterAsync && !(placement instanceof BlockPlacementPolicyDatacenter)) {
+      throw new IOException("Async create requires native datacenter placement");
+    }
+    if (datacenterAsync && (feInfo != null || !EnumSet.of(CreateFlag.CREATE,
+        CreateFlag.OVERWRITE, CreateFlag.SYNC_BLOCK).containsAll(flag))) {
+      throw new IOException("Async create flags/encryption combination is not supported");
+    }
+    if (placement instanceof BlockPlacementPolicyDatacenter) {
+      DatacenterFilePolicy profile = ((BlockPlacementPolicyDatacenter) placement)
+          .getNewFileProfile(replication);
+      byte[] profileBytes = datacenterAsync
+          ? ((BlockPlacementPolicyDatacenter) placement).getNewAsyncFileContract(replication)
+              .toBytes()
+          : profile == null ? null : profile.toBytes();
+      if (profileBytes != null) {
+        if (datacenterAsync) {
+          fsn.getDatacenterAsyncNamespace().requireNewAsyncFile();
+        }
+        fsn.requireEffectiveLayoutVersionForFeature(
+            NameNodeLayoutVersion.Feature.DATACENTER_FILE_POLICY);
+        ErasureCodingPolicy ec = shouldReplicate ? null
+            : FSDirErasureCodingOp.getErasureCodingPolicy(fsn, ecPolicyName,
+                iip.getParentINodesInPath());
+        if (ec != null && !ec.isReplicationPolicy()) {
+          throw new IOException("Recorded datacenter profiles do not support EC files");
+        }
+        datacenterProfile = XAttrHelper.buildXAttr(DatacenterFilePolicy.XATTR_NAME,
+            profileBytes);
+        FSDirXAttrOp.checkXAttrsConfigFlag(fsd);
+        FSDirXAttrOp.checkXAttrSize(fsd, datacenterProfile);
+        DatacenterMovementBarrier.ensureActivated(fsn);
+      }
+    }
 
     if (iip.getLastINode() != null) {
       fsn.writeLock(RwLockMode.BM);
@@ -421,6 +475,15 @@ class FSDirWriteFileOp {
           XAttrSetFlag.CREATE);
     }
     setNewINodeStoragePolicy(fsd.getBlockManager(), iip, isLazyPersist);
+    if (datacenterProfile != null) {
+      fsd.writeLock();
+      try {
+        FSDirXAttrOp.unprotectedSetXAttrs(fsd, iip, Collections.singletonList(datacenterProfile),
+            EnumSet.of(XAttrSetFlag.CREATE));
+      } finally {
+        fsd.writeUnlock();
+      }
+    }
     fsd.getEditLog().logOpenFile(src, newNode, overwrite, logRetryEntry);
     if (NameNode.stateChangeLog.isDebugEnabled()) {
       NameNode.stateChangeLog.debug("DIR* NameSystem.startFile: added " +
@@ -764,7 +827,7 @@ class FSDirWriteFileOp {
   /**
    * Persist the new block (the last block of the given file).
    */
-  private static void persistNewBlock(
+  static void persistNewBlock(
       FSNamesystem fsn, String path, INodeFile file) {
     Preconditions.checkArgument(file.isUnderConstruction());
     fsn.getEditLog().logAddBlock(path, file);
@@ -860,11 +923,19 @@ class FSDirWriteFileOp {
     private final String clientMachine;
     private final BlockType blockType;
     private final ErasureCodingPolicy ecPolicy;
+    private final DatacenterFilePolicy fileProfile;
 
     ValidateAddBlockResult(
         long blockSize, int numTargets, byte storagePolicyID,
         String clientMachine, BlockType blockType,
         ErasureCodingPolicy ecPolicy) {
+      this(blockSize, numTargets, storagePolicyID, clientMachine, blockType, ecPolicy, null);
+    }
+
+    ValidateAddBlockResult(long blockSize, int numTargets, byte storagePolicyID,
+        String clientMachine, BlockType blockType, ErasureCodingPolicy ecPolicy,
+        DatacenterFilePolicy fileProfile) {
+      this.fileProfile = fileProfile;
       this.blockSize = blockSize;
       this.numTargets = numTargets;
       this.storagePolicyID = storagePolicyID;

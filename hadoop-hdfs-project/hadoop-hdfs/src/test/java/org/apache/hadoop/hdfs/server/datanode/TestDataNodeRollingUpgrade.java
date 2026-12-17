@@ -73,6 +73,8 @@ public class TestDataNodeRollingUpgrade {
   @TempDir
   public java.nio.file.Path baseDir;
 
+  private final int originalLayoutVersion = DataNodeLayoutVersion.getCurrentLayoutVersion();
+
   Configuration conf;
   MiniDFSCluster cluster = null;
   DistributedFileSystem fs = null;
@@ -94,9 +96,17 @@ public class TestDataNodeRollingUpgrade {
   }
 
   private void shutdownCluster() {
-    if (cluster != null) {
-      cluster.shutdown();
-      cluster = null;
+    try {
+      if (cluster != null) {
+        cluster.shutdown();
+        cluster = null;
+      }
+    } finally {
+      int current = DataNodeLayoutVersion.getCurrentLayoutVersion();
+      if (current != originalLayoutVersion) {
+        DataNodeLayoutVersion.setCurrentLayoutVersionForTesting(originalLayoutVersion);
+        DataNodeLayoutVersion.FEATURES.remove(current);
+      }
     }
     fs = null;
     nn = null;
@@ -375,8 +385,7 @@ public class TestDataNodeRollingUpgrade {
       // Restart the DN with a new layout version to trigger layout upgrade.
       LOG.info("Shutting down the Datanode");
       MiniDFSCluster.DataNodeProperties dnprop = cluster.stopDataNode(0);
-      addDataNodeLayoutVersion(
-          DataNodeLayoutVersion.getCurrentLayoutVersion() - 1);
+      addSyntheticDataNodeLayoutVersion();
       LOG.info("Restarting the DataNode");
       cluster.restartDataNode(dnprop, true);
       cluster.waitActive();
@@ -436,8 +445,7 @@ public class TestDataNodeRollingUpgrade {
       // Restart the DN with a new layout version to trigger layout upgrade.
       LOG.info("Shutting down the Datanode");
       MiniDFSCluster.DataNodeProperties dnprop = cluster.stopDataNode(0);
-      addDataNodeLayoutVersion(
-          DataNodeLayoutVersion.getCurrentLayoutVersion() - 1);
+      addSyntheticDataNodeLayoutVersion();
       LOG.info("Restarting the DataNode");
       cluster.restartDataNode(dnprop, true);
       cluster.waitActive();
@@ -484,17 +492,14 @@ public class TestDataNodeRollingUpgrade {
     }
   }
 
-  static void addDataNodeLayoutVersion(final int lv) {
-    assertTrue(lv < DataNodeLayoutVersion.getCurrentLayoutVersion());
-    DataNodeLayoutVersion.setCurrentLayoutVersionForTesting(lv);
-
-    // Inject the feature into the FEATURES map.
-    final LayoutVersion.FeatureInfo featureInfo =
-        new LayoutVersion.FeatureInfo(lv, lv + 1,
-            "Test Layout for TestDataNodeRollingUpgrade", false);
-
-    // Update the FEATURES map with the new layout version.
+  private void addSyntheticDataNodeLayoutVersion() {
+    int current = DataNodeLayoutVersion.getCurrentLayoutVersion();
+    // The async pool format reserves a version outside the ordinary DN layout map.
+    int next = Math.min(current, DatacenterAsyncStorageLayout.LAYOUT) - 1;
+    LayoutVersion.FeatureInfo feature = new LayoutVersion.FeatureInfo(next,
+        current, "Test Layout for TestDataNodeRollingUpgrade", false);
     LayoutVersion.updateMap(DataNodeLayoutVersion.FEATURES,
-        new LayoutVersion.LayoutFeature[]{() -> featureInfo});
+        new LayoutVersion.LayoutFeature[]{() -> feature});
+    DataNodeLayoutVersion.setCurrentLayoutVersionForTesting(next);
   }
 }

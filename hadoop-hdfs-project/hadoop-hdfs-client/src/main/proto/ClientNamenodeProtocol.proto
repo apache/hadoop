@@ -50,6 +50,7 @@ message GetBlockLocationsRequestProto {
   required string src = 1;     // file name
   required uint64 offset = 2;  // range start offset
   required uint64 length = 3;  // range length
+  optional bool acceptConfirmedAsyncPrefix = 4 [default = false];
 }
 
 message GetBlockLocationsResponseProto {
@@ -870,6 +871,66 @@ message ListOpenFilesResponseProto {
   repeated OpenFilesTypeProto types = 3;
 }
 
+message AutonomousReadBoundaryRequestProto {
+  required string receiverId = 1;
+  required uint64 minimumTxId = 2;
+}
+
+message AutonomousReadBoundaryResponseProto {
+  required string blockPoolId = 1;
+  required string receiverId = 2;
+  required uint64 writerEpoch = 3;
+  required uint64 syncedTxId = 4;
+  optional string staticSecurityDigest = 5;
+}
+
+message OpenAutonomousReadSessionRequestProto {
+  required bool optedIn = 1;
+  required bool allowStaleAuthorization = 2;
+  required uint64 minimumTxId = 3;
+  required uint64 epochFloor = 4;
+  required uint64 lifetimeMs = 5;
+  required uint64 maxProofAgeMs = 6;
+}
+
+message OpenAutonomousReadSessionResponseProto {
+  required string blockPoolId = 1;
+  required string serverBootId = 2;
+  required string handle = 3;
+  required uint64 confirmedTxId = 4;
+  required uint64 writerEpoch = 5;
+  required uint64 remainingMs = 6;
+  required bool degraded = 7;
+}
+
+message GetAutonomousReadBlockRequestProto {
+  required string blockPoolId = 1;
+  required string serverBootId = 2;
+  required string handle = 3;
+  required string src = 4;
+  required uint64 offset = 5;
+  required uint64 minimumTxId = 6;
+  required string datacenter = 7;
+}
+
+message GetAutonomousReadBlockResponseProto {
+  required OpenAutonomousReadSessionResponseProto session = 1;
+  required uint64 fileId = 2;
+  required uint64 fileLength = 3;
+  required uint64 offset = 4;
+  required string datacenter = 5;
+  optional LocatedBlockProto block = 6;
+}
+
+message CloseAutonomousReadSessionRequestProto {
+  required string blockPoolId = 1;
+  required string serverBootId = 2;
+  required string handle = 3;
+}
+
+message CloseAutonomousReadSessionResponseProto {
+}
+
 message MsyncRequestProto {
 }
 
@@ -889,9 +950,129 @@ message HAServiceStateRequestProto {
 
 message HAServiceStateResponseProto {
   required hadoop.common.HAServiceStateProto state = 1;
+  optional bool standbyReadsEnabled = 2 [default = false];
+}
+
+message CreateDatacenterAsyncFileRequestProto {
+  required string src = 1;
+  required FsPermissionProto permission = 2;
+  required string holder = 3;
+  required uint32 replication = 4;
+  required uint64 blockSize = 5;
+  // Absent fields retain the private prototype's CREATE/recursive semantics.
+  optional uint32 createFlag = 6 [default = 1];
+  optional bool createParent = 7 [default = true];
+  optional FsPermissionProto unmasked = 8;
+}
+
+message AllocateDatacenterAsyncBlockRequestProto {
+  required string src = 1;
+  required uint64 fileId = 2;
+  required string holder = 3;
+  required bytes checksum = 4; // Native five-byte DataChecksum header.
+  optional ExtendedBlockProto previous = 5;
+}
+message AllocateDatacenterAsyncBlockResponseProto {
+  required bytes allocation = 1;
+}
+
+message GetDatacenterAsyncCheckpointAuthorityRequestProto {
+  required string src = 1;
+  required uint64 fileId = 2;
+  required string holder = 3;
+  required ExtendedBlockProto block = 4;
+  required bool sync = 5;
+}
+message GetDatacenterAsyncCheckpointAuthorityResponseProto {
+  required bytes authority = 1;
+}
+message CommitDatacenterAsyncPrefixRequestProto {
+  required string src = 1;
+  required uint64 fileId = 2;
+  required string holder = 3;
+  required ExtendedBlockProto prefix = 4;
+  required string boundary = 5;
+  required bool sync = 6;
+  repeated bytes receipts = 7;
+}
+message CommitDatacenterAsyncPrefixResponseProto {
+}
+
+message PrepareDatacenterAsyncWriterSuccessorRequestProto {
+  required FreezeDatacenterAsyncWriterPipelineRequestProto source = 1;
+  required string attempt = 2;
+}
+message PrepareDatacenterAsyncWriterSuccessorResponseProto {
+}
+
+message FreezeDatacenterAsyncWriterPipelineRequestProto {
+  required string src = 1;
+  required uint64 fileId = 2;
+  required string holder = 3;
+  required ExtendedBlockProto block = 4;
+  required string operation = 5;
+}
+message FreezeDatacenterAsyncWriterPipelineResponseProto {
+}
+
+message BeginDatacenterAsyncWriterRecoveryRequestProto {
+  required string src = 1;
+  required uint64 fileId = 2;
+  required string holder = 3;
+  required ExtendedBlockProto block = 4;
+  required string operation = 5;
+  required uint64 acknowledged = 6;
+  required uint64 sent = 7;
+}
+message BeginDatacenterAsyncWriterRecoveryResponseProto {
+}
+
+message CommitDatacenterAsyncWriterSuccessorSealRequestProto {
+  required string src = 1;
+  required uint64 fileId = 2;
+  required string holder = 3;
+  required ExtendedBlockProto origin = 4;
+  required ExtendedBlockProto block = 5;
+  required string boundary = 6;
+  repeated bytes receipts = 7;
+}
+message CommitDatacenterAsyncWriterSuccessorSealResponseProto {
+}
+
+message PublishDatacenterAsyncWriterResponseProto {
+  required bytes resumeHeader = 1;
 }
 
 service ClientNamenodeProtocol {
+  rpc publishDatacenterAsyncWriter(PrepareDatacenterAsyncWriterSuccessorRequestProto)
+      returns(PublishDatacenterAsyncWriterResponseProto);
+  rpc migrateDatacenterAsyncWriter(PrepareDatacenterAsyncWriterSuccessorRequestProto)
+      returns(PrepareDatacenterAsyncWriterSuccessorResponseProto);
+  rpc adoptDatacenterAsyncWriterTarget(PrepareDatacenterAsyncWriterSuccessorRequestProto)
+      returns(PrepareDatacenterAsyncWriterSuccessorResponseProto);
+  rpc prepareDatacenterAsyncWriterTarget(PrepareDatacenterAsyncWriterSuccessorRequestProto)
+      returns(PrepareDatacenterAsyncWriterSuccessorResponseProto);
+  rpc prepareDatacenterAsyncWriterSuccessor(PrepareDatacenterAsyncWriterSuccessorRequestProto)
+      returns(PrepareDatacenterAsyncWriterSuccessorResponseProto);
+  rpc freezeDatacenterAsyncWriterPipeline(FreezeDatacenterAsyncWriterPipelineRequestProto)
+      returns(FreezeDatacenterAsyncWriterPipelineResponseProto);
+  rpc beginDatacenterAsyncWriterRecovery(BeginDatacenterAsyncWriterRecoveryRequestProto)
+      returns(BeginDatacenterAsyncWriterRecoveryResponseProto);
+  rpc commitDatacenterAsyncWriterSuccessorSeal(CommitDatacenterAsyncWriterSuccessorSealRequestProto)
+      returns(CommitDatacenterAsyncWriterSuccessorSealResponseProto);
+  rpc createDatacenterAsyncFile(CreateDatacenterAsyncFileRequestProto)
+      returns(CreateResponseProto);
+  rpc allocateDatacenterAsyncBlock(AllocateDatacenterAsyncBlockRequestProto)
+      returns(AllocateDatacenterAsyncBlockResponseProto);
+  rpc getDatacenterAsyncCheckpointAuthority(GetDatacenterAsyncCheckpointAuthorityRequestProto)
+      returns(GetDatacenterAsyncCheckpointAuthorityResponseProto);
+  rpc commitDatacenterAsyncPrefix(CommitDatacenterAsyncPrefixRequestProto)
+      returns(CommitDatacenterAsyncPrefixResponseProto);
+  rpc commitDatacenterAsyncSeal(CommitDatacenterAsyncPrefixRequestProto)
+      returns(CommitDatacenterAsyncPrefixResponseProto);
+  rpc completeDatacenterAsyncFile(CompleteRequestProto)
+      returns(CompleteResponseProto);
+
   rpc getBlockLocations(GetBlockLocationsRequestProto)
       returns(GetBlockLocationsResponseProto);
   rpc getServerDefaults(GetServerDefaultsRequestProto)
@@ -1082,6 +1263,16 @@ service ClientNamenodeProtocol {
       returns(GetQuotaUsageResponseProto);
   rpc listOpenFiles(ListOpenFilesRequestProto)
       returns(ListOpenFilesResponseProto);
+  rpc getAutonomousReadBoundary(AutonomousReadBoundaryRequestProto)
+      returns(AutonomousReadBoundaryResponseProto);
+
+  rpc openAutonomousReadSession(OpenAutonomousReadSessionRequestProto)
+      returns(OpenAutonomousReadSessionResponseProto);
+  rpc getAutonomousReadBlock(GetAutonomousReadBlockRequestProto)
+      returns(GetAutonomousReadBlockResponseProto);
+  rpc closeAutonomousReadSession(CloseAutonomousReadSessionRequestProto)
+      returns(CloseAutonomousReadSessionResponseProto);
+
   rpc msync(MsyncRequestProto)
       returns(MsyncResponseProto);
   rpc satisfyStoragePolicy(SatisfyStoragePolicyRequestProto)

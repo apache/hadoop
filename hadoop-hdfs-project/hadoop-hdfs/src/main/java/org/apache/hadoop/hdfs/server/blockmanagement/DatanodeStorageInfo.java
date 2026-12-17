@@ -127,6 +127,29 @@ public class DatanodeStorageInfo {
 
   /** The number of block reports received */
   private int blockReportCount = 0;
+  private Object asyncReportRegistration = new Object();
+  private boolean asyncReportSeen;
+  private long asyncLastReportId;
+  private long asyncReportSequence;
+
+  Object getAsyncReportRegistration() {
+    return asyncReportRegistration;
+  }
+
+  long getAsyncReportSequence() {
+    return asyncReportSequence;
+  }
+
+  /** Count distinct forward full reports, not retries or IBRs. Owned by the GLOBAL lock. */
+  void recordAsyncFullReport(long reportId) {
+    if (!asyncReportSeen || reportId - asyncLastReportId > 0) {
+      asyncReportSeen = true;
+      asyncLastReportId = reportId;
+      if (asyncReportSequence < Long.MAX_VALUE) {
+        asyncReportSequence++;
+      }
+    }
+  }
 
   /** Whether the NameNode has received block reports for this storage since it
    * was started.*/
@@ -170,6 +193,11 @@ public class DatanodeStorageInfo {
 
   void setBlockReportCount(int blockReportCount) {
     this.blockReportCount = blockReportCount;
+    if (blockReportCount == 0) {
+      asyncReportRegistration = new Object();
+      asyncReportSeen = false;
+      asyncReportSequence = 0;
+    }
   }
 
   public boolean areBlockContentsStale() {

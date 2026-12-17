@@ -52,6 +52,8 @@ public class BlockMetadataHeader {
       BlockMetadataHeader.class);
 
   public static final short VERSION = 1;
+  /** Same checksum offsets; native pool format and local label enforce mutation semantics. */
+  public static final short DATACENTER_ASYNC_VERSION = 2;
 
   /**
    * Header includes everything except the checksum(s) themselves.
@@ -98,7 +100,8 @@ public class BlockMetadataHeader {
       final Object name) throws IOException {
     // read and handle the common header here. For now just a version
     final BlockMetadataHeader header = readHeader(metaIn);
-    if (header.getVersion() != VERSION) {
+    if (header.getVersion() != VERSION
+        && header.getVersion() != DATACENTER_ASYNC_VERSION) {
       LOG.warn("Unexpected meta-file version for " + name
           + ": version in file is " + header.getVersion()
           + " but expected version is " + VERSION);

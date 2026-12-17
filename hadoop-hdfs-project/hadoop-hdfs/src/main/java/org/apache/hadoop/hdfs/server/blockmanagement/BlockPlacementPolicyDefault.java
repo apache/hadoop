@@ -966,7 +966,7 @@ public class BlockPlacementPolicyDefault extends BlockPlacementPolicy {
       List<DatanodeStorageInfo> results,
       StorageType storageType) {
     DatanodeStorageInfo storage =
-        dnd.chooseStorage4Block(storageType, blockSize, minBlocksForWrite);
+        dnd.chooseStorage4Block(storageType, blockSize, getMinBlocksForWrite());
     if (storage != null) {
       results.add(storage);
     } else {
@@ -1128,7 +1128,7 @@ public class BlockPlacementPolicyDefault extends BlockPlacementPolicy {
     }
 
     // check if the target is a slow node
-    if (dataNodePeerStatsEnabled && excludeSlowNodesEnabled) {
+    if (dataNodePeerStatsEnabled && getExcludeSlowNodesEnabled()) {
       Set<String> slowNodesUuidSet = DatanodeManager.getSlowNodesUuidSet();
       if (slowNodesUuidSet.contains(node.getDatanodeUuid())) {
         logNodeIsNotChosen(node, NodeNotChosenReason.NODE_SLOW);
@@ -1145,7 +1145,7 @@ public class BlockPlacementPolicyDefault extends BlockPlacementPolicy {
    * starts from the writer and traverses all <i>nodes</i>
    * This is basically a traveling salesman problem.
    */
-  private DatanodeStorageInfo[] getPipeline(Node writer,
+  protected DatanodeStorageInfo[] getPipeline(Node writer,
       DatanodeStorageInfo[] storages) {
     if (storages.length == 0) {
       return storages;

@@ -41,6 +41,7 @@ public class DatanodeRegistration extends DatanodeID
   private ExportedBlockKeys exportedKeys;
   private final String softwareVersion;
   private NamespaceInfo nsInfo;
+  private boolean datacenterMovementGuardEnabled;
 
   @VisibleForTesting
   public DatanodeRegistration(String uuid, DatanodeRegistration dnr) {
@@ -48,6 +49,7 @@ public class DatanodeRegistration extends DatanodeID
          dnr.getStorageInfo(),
          dnr.getExportedKeys(),
          dnr.getSoftwareVersion());
+    datacenterMovementGuardEnabled = dnr.isDatacenterMovementGuardEnabled();
   }
 
   public DatanodeRegistration(DatanodeID dn, StorageInfo info,
@@ -56,6 +58,14 @@ public class DatanodeRegistration extends DatanodeID
     this.storageInfo = info;
     this.exportedKeys = keys;
     this.softwareVersion = softwareVersion;
+  }
+
+  public boolean isDatacenterMovementGuardEnabled() {
+    return datacenterMovementGuardEnabled;
+  }
+
+  public void setDatacenterMovementGuardEnabled(boolean enabled) {
+    datacenterMovementGuardEnabled = enabled;
   }
 
   public StorageInfo getStorageInfo() {

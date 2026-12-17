@@ -121,8 +121,15 @@ public class BlockStorageMovementAttemptedItems {
    */
   public void add(long startPathId, long fileId, long monotonicNow,
       Map<Block, Set<StorageTypeNodePair>> assignedBlocks, int retryCount) {
+    add(startPathId, fileId, monotonicNow, assignedBlocks, retryCount, -1);
+  }
+
+  public void add(long startPathId, long fileId, long monotonicNow,
+      Map<Block, Set<StorageTypeNodePair>> assignedBlocks, int retryCount,
+      long profileRemainingMoves) {
     AttemptedItemInfo itemInfo = new AttemptedItemInfo(startPathId, fileId,
         monotonicNow, assignedBlocks.keySet(), retryCount);
+    itemInfo.setProfileRemainingMoves(profileRemainingMoves);
     synchronized (storageMovementAttemptedItems) {
       storageMovementAttemptedItems.add(itemInfo);
     }
@@ -255,6 +262,7 @@ public class BlockStorageMovementAttemptedItems {
           long file = itemInfo.getFile();
           ItemInfo candidate = new ItemInfo(itemInfo.getStartPath(), file,
               itemInfo.getRetryCount() + 1);
+          candidate.setProfileRemainingMoves(itemInfo.getProfileRemainingMoves());
           blockStorageMovementNeeded.add(candidate);
           iter.remove();
           LOG.info("TrackID: {} becomes timed out and moved to needed "
@@ -279,9 +287,10 @@ public class BlockStorageMovementAttemptedItems {
           AttemptedItemInfo attemptedItemInfo = iterator.next();
           attemptedItemInfo.getBlocks().remove(blk);
           if (attemptedItemInfo.getBlocks().isEmpty()) {
-            blockStorageMovementNeeded.add(new ItemInfo(
-                attemptedItemInfo.getStartPath(), attemptedItemInfo.getFile(),
-                attemptedItemInfo.getRetryCount() + 1));
+            ItemInfo candidate = new ItemInfo(attemptedItemInfo.getStartPath(),
+                attemptedItemInfo.getFile(), attemptedItemInfo.getRetryCount() + 1);
+            candidate.setProfileRemainingMoves(attemptedItemInfo.getProfileRemainingMoves());
+            blockStorageMovementNeeded.add(candidate);
             iterator.remove();
           }
         }

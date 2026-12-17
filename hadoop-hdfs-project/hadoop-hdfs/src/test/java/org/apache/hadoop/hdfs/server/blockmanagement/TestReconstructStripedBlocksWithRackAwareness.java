@@ -147,6 +147,16 @@ public class TestReconstructStripedBlocksWithRackAwareness {
    * all the internal blocks but distributed in <6 racks. Then we check if the
    * redundancy monitor can correctly schedule the reconstruction work for it.
    */
+  private boolean isPlacementPolicySatisfied(BlockManager bm, BlockInfo block) {
+    var namesystem = cluster.getNamesystem();
+    namesystem.readLock(RwLockMode.GLOBAL);
+    try {
+      return bm.isPlacementPolicySatisfied(block);
+    } finally {
+      namesystem.readUnlock(RwLockMode.GLOBAL, "testPlacementPolicy");
+    }
+  }
+
   @Test
   public void testReconstructForNotEnoughRacks() throws Exception {
     LOG.info("cluster hosts: {}, racks: {}", Arrays.asList(hosts),
@@ -342,7 +352,7 @@ public class TestReconstructStripedBlocksWithRackAwareness {
         getDataNode(hostNames[hostNames.length - 1]));
 
     // start decommissioning h9
-    boolean satisfied = bm.isPlacementPolicySatisfied(blockInfo);
+    boolean satisfied = isPlacementPolicySatisfied(bm, blockInfo);
     assertFalse(satisfied);
     final DatanodeAdminManager decomManager =
         (DatanodeAdminManager) Whitebox.getInternalState(
@@ -363,6 +373,6 @@ public class TestReconstructStripedBlocksWithRackAwareness {
       decommissioned = dn9.isDecommissioned();
     }
     assertTrue(decommissioned);
-    assertTrue(bm.isPlacementPolicySatisfied(blockInfo));
+    assertTrue(isPlacementPolicySatisfied(bm, blockInfo));
   }
 }

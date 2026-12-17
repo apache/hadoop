@@ -183,6 +183,9 @@ public class InotifyFSEditLogOpTranslator {
       FSEditLogOp.TruncateOp tOp = (FSEditLogOp.TruncateOp) op;
       return new EventBatch(op.txid, new Event[] {
           new Event.TruncateEvent(tOp.src, tOp.newLength, tOp.timestamp) });
+    case OP_DATACENTER_ASYNC_STATE:
+      // Internal durability bookkeeping has no namespace event.
+      return null;
     default:
       return null;
     }

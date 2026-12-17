@@ -78,7 +78,7 @@ public class TestDFSInotifyEventInputStream {
    */
   @Test
   public void testOpcodeCount() {
-    assertEquals(54, FSEditLogOpCodes.values().length);
+    assertEquals(55, FSEditLogOpCodes.values().length);
   }
 
 

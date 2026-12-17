@@ -190,6 +190,24 @@ public class Groups {
         staticUserToGroupsMap.isEmpty() ? null : staticUserToGroupsMap);
   }
 
+  /**
+   * Server-side snapshot of explicit static overrides only. No cache refresh or
+   * external group lookup. Absence of a user must never be treated as attestation
+   * of that user's dynamically resolved groups.
+   * @return immutable detached map, empty when no static overrides exist
+   */
+  @InterfaceAudience.Private
+  public Map<String, Set<String>> getStaticMappingsSnapshot() {
+    Map<String, Set<String>> mappings = staticMapRef.get();
+    if (mappings == null) {
+      return Collections.emptyMap();
+    }
+    Map<String, Set<String>> snapshot = new HashMap<>();
+    mappings.forEach((user, values) -> snapshot.put(user,
+        Collections.unmodifiableSet(new LinkedHashSet<>(values))));
+    return Collections.unmodifiableMap(snapshot);
+  }
+
   private boolean isNegativeCacheEnabled() {
     return negativeCacheTimeout > 0;
   }

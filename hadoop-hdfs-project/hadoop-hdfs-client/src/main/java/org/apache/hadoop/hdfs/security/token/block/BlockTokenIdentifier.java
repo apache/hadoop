@@ -18,22 +18,26 @@
 
 package org.apache.hadoop.hdfs.security.token.block;
 
+import java.io.ByteArrayInputStream;
 import java.io.DataInput;
 import java.io.DataInputStream;
 import java.io.DataOutput;
 import java.io.EOFException;
 import java.io.IOException;
 import java.util.Arrays;
+import java.nio.charset.StandardCharsets;
 import java.util.EnumSet;
 import java.util.Optional;
 
 import org.apache.hadoop.classification.VisibleForTesting;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.fs.StorageType;
+import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.hdfs.protocol.proto.HdfsProtos.AccessModeProto;
 import org.apache.hadoop.hdfs.protocol.proto.HdfsProtos.BlockTokenSecretProto;
 import org.apache.hadoop.hdfs.protocolPB.PBHelperClient;
 import org.apache.hadoop.io.IOUtils;
+import org.apache.hadoop.io.DataOutputBuffer;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.WritableUtils;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -45,8 +49,13 @@ public class BlockTokenIdentifier extends TokenIdentifier {
   static final Text KIND_NAME = new Text("HDFS_BLOCK_TOKEN");
 
   public enum AccessMode {
-    READ, WRITE, COPY, REPLACE
+    READ, WRITE, COPY, REPLACE, READ_AT_CUT, ASYNC_TRANSPORT
   }
+
+  private static final int AUTONOMOUS_MAX_BYTES = 65536;
+  private static final byte AUTONOMOUS_FENCE_KEY = -88;
+  private static final byte[] AUTONOMOUS_MAGIC =
+      "HDFS-READ-AT-CUT/1\0".getBytes(StandardCharsets.US_ASCII);
 
   private long expiryDate;
   private int keyId;
@@ -57,6 +66,8 @@ public class BlockTokenIdentifier extends TokenIdentifier {
   private StorageType[] storageTypes;
   private String[] storageIds;
   private boolean useProto;
+  private Long readAtCutGenerationStamp;
+  private Long readAtCutLength;
   private byte[] handshakeMsg;
 
   private byte [] cache;
@@ -82,6 +93,80 @@ public class BlockTokenIdentifier extends TokenIdentifier {
     this.handshakeMsg = new byte[0];
   }
 
+  /** Separate capability: exact finalized version and finite expiry are enforced downstream. */
+  public static BlockTokenIdentifier forAutonomousRead(String user, ExtendedBlock block) {
+    if (user == null || user.isEmpty() || block == null || block.getBlockPoolId() == null
+        || block.getBlockPoolId().isEmpty() || block.getGenerationStamp() < 0
+        || block.getNumBytes() < 0) {
+      throw new IllegalArgumentException("Autonomous token requires principal and block version");
+    }
+    BlockTokenIdentifier id = new BlockTokenIdentifier(user, block.getBlockPoolId(),
+        block.getBlockId(), EnumSet.of(AccessMode.READ_AT_CUT), null, null, true);
+    id.readAtCutGenerationStamp = block.getGenerationStamp();
+    id.readAtCutLength = block.getNumBytes();
+    return id;
+  }
+
+  public static final int MAX_ASYNC_TRANSPORT_BYTES = 16 * 1024;
+
+  /** Strict protobuf-only transport role parser;decoding is NOT password verification. */
+  public static BlockTokenIdentifier decodeAsyncTransport(byte[] bytes) throws IOException {
+    if (bytes == null || bytes.length == 0 || bytes.length > MAX_ASYNC_TRANSPORT_BYTES) {
+      throw new IOException("Invalid bounded async transport identifier");
+    }
+    BlockTokenSecretProto p = BlockTokenSecretProto.parseFrom(bytes);
+    if (!p.getUnknownFields().asMap().isEmpty() || !p.hasExpiryDate() || p.getExpiryDate() <= 0
+        || !p.hasKeyId() || p.getKeyId() < 0 || !p.hasUserId() || !p.hasBlockPoolId()
+        || !p.hasBlockId() || p.getBlockId() == 0 || p.getModesCount() != 1
+        || p.getModes(0) != AccessModeProto.ASYNC_TRANSPORT || p.getStorageTypesCount() != 0
+        || p.getStorageIdsCount() == 0 || p.getStorageIdsCount() > DatacenterAsyncProof.MAX_TARGETS
+        || !p.getUserIdBytes().isValidUtf8() || !p.getBlockPoolIdBytes().isValidUtf8()
+        || p.getHandshakeSecret().size() > 1024 || p.hasReadAtCutGenerationStamp()
+        || p.hasReadAtCutLength() || !Arrays.equals(bytes, p.toByteArray())) {
+      throw new IOException("Unsupported async transport identifier shape/role/encoding");
+    }
+    DatacenterAsyncProof.requireText(p.getUserId());
+    DatacenterAsyncProof.requireText(p.getBlockPoolId());
+    for (int i = 0; i < p.getStorageIdsCount(); i++) {
+      if (!p.getStorageIdsBytes(i).isValidUtf8()) {
+        throw new IOException("Invalid async transport storage text");
+      }
+      DatacenterAsyncProof.requireText(p.getStorageIds(i));
+    }
+    BlockTokenIdentifier result = new BlockTokenIdentifier();
+    // Shape and byte/count bounds above precede the native identifier decoder.
+    result.readFields(new DataInputStream(new ByteArrayInputStream(bytes)));
+    return result;
+  }
+
+  /** Handshake credential only;no data operation or DataNode IPC permission. */
+  public boolean isAsyncTransport() {
+    return modes.contains(AccessMode.ASYNC_TRANSPORT);
+  }
+
+  public boolean isAutonomousRead() {
+    return modes.contains(AccessMode.READ_AT_CUT);
+  }
+
+  public long getReadAtCutGenerationStamp() {
+    return readAtCutGenerationStamp == null ? -1 : readAtCutGenerationStamp;
+  }
+
+  public long getReadAtCutLength() {
+    return readAtCutLength == null ? -1 : readAtCutLength;
+  }
+
+  private void validateAutonomousRead() throws IOException {
+    if (isAutonomousRead()) {
+      if (!useProto || modes.size() != 1 || getReadAtCutGenerationStamp() < 0
+          || getReadAtCutLength() < 0) {
+        throw new IOException("Invalid autonomous block token constraints");
+      }
+    } else if (readAtCutGenerationStamp != null || readAtCutLength != null) {
+      throw new IOException("Autonomous block constraints require exclusive READ_AT_CUT");
+    }
+  }
+
   @Override
   public Text getKind() {
     return KIND_NAME;
@@ -89,7 +174,7 @@ public class BlockTokenIdentifier extends TokenIdentifier {
 
   @Override
   public UserGroupInformation getUser() {
-    if (userId == null || "".equals(userId)) {
+    if (isAutonomousRead() || userId == null || "".equals(userId)) {
       String user = blockPoolId + ":" + Long.toString(blockId);
       return UserGroupInformation.createRemoteUser(user);
     }
@@ -173,6 +258,8 @@ public class BlockTokenIdentifier extends TokenIdentifier {
           && isEqual(this.userId, that.userId)
           && isEqual(this.blockPoolId, that.blockPoolId)
           && this.blockId == that.blockId
+          && isEqual(this.readAtCutGenerationStamp, that.readAtCutGenerationStamp)
+          && isEqual(this.readAtCutLength, that.readAtCutLength)
           && isEqual(this.modes, that.modes)
           && Arrays.equals(this.storageTypes, that.storageTypes)
           && Arrays.equals(this.storageIds, that.storageIds);
@@ -183,6 +270,8 @@ public class BlockTokenIdentifier extends TokenIdentifier {
   @Override
   public int hashCode() {
     return (int) expiryDate ^ keyId ^ (int) blockId ^ modes.hashCode()
+        ^ (readAtCutGenerationStamp == null ? 0 : readAtCutGenerationStamp.hashCode())
+        ^ (readAtCutLength == null ? 0 : readAtCutLength.hashCode())
         ^ (userId == null ? 0 : userId.hashCode())
         ^ (blockPoolId == null ? 0 : blockPoolId.hashCode())
         ^ (storageTypes == null ? 0 : Arrays.hashCode(storageTypes))
@@ -222,6 +311,26 @@ public class BlockTokenIdentifier extends TokenIdentifier {
     // for something (e.g retrieve password), we should return the raw bytes
     // instead of serializing the instance self fields to bytes, because we may
     // lose newly added fields which we can't recognize
+    dis.mark(Integer.MAX_VALUE);
+    int first = dis.read();
+    int second = dis.read();
+    dis.reset();
+    if (first == 0 && second == (AUTONOMOUS_FENCE_KEY & 0xff)) {
+      try (DataOutputBuffer bounded = new DataOutputBuffer()) {
+        byte[] part = new byte[4096];
+        int count;
+        while ((count = dis.read(part, 0,
+            Math.min(part.length, AUTONOMOUS_MAX_BYTES + 1 - bounded.getLength()))) >= 0) {
+          if (bounded.getLength() + count > AUTONOMOUS_MAX_BYTES) {
+            throw new IOException("Oversized autonomous block capability");
+          }
+          bounded.write(part, 0, count);
+        }
+        this.cache = Arrays.copyOf(bounded.getData(), bounded.getLength());
+      }
+      readAutonomousFence(cache);
+      return;
+    }
     this.cache = IOUtils.readFullyToByteArray(dis);
     dis.reset();
 
@@ -233,10 +342,86 @@ public class BlockTokenIdentifier extends TokenIdentifier {
     } else {
       readFieldsProtobuf(dis);
     }
+    if (isAutonomousRead()) {
+      throw new IOException("Autonomous block tokens require the transport fence");
+    }
+  }
+
+  /**
+   * Old readers see an expired non-user token. Only new readers unwrap the
+   * bounded inner capability; the native signature covers the WHOLE envelope.
+   */
+  private void readAutonomousFence(byte[] bytes) throws IOException {
+    if (bytes.length > AUTONOMOUS_MAX_BYTES) {
+      throw new IOException("Oversized autonomous block capability");
+    }
+    DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes));
+    if (WritableUtils.readVLong(input) != 0
+        || WritableUtils.readVInt(input) != AUTONOMOUS_FENCE_KEY || input.readInt() != -1) {
+      throw new IOException("Invalid autonomous block transport fence");
+    }
+    int poolSize = input.readInt();
+    if (poolSize <= 0 || poolSize > 256 || poolSize > input.available()) {
+      throw new IOException("Invalid autonomous block pool scope");
+    }
+    byte[] poolBytes = new byte[poolSize];
+    input.readFully(poolBytes);
+    String pool = new String(poolBytes, StandardCharsets.UTF_8);
+    if (!Arrays.equals(poolBytes, pool.getBytes(StandardCharsets.UTF_8))) {
+      throw new IOException("Invalid autonomous block pool encoding");
+    }
+    long outerBlock = WritableUtils.readVLong(input);
+    if (WritableUtils.readVInt(input) != 0 || WritableUtils.readVInt(input) != 0
+        || WritableUtils.readVInt(input) != 0) {
+      throw new IOException("Autonomous transport fence cannot carry ordinary privileges");
+    }
+    int payloadSize = WritableUtils.readVInt(input);
+    if (payloadSize <= AUTONOMOUS_MAGIC.length || payloadSize != input.available()) {
+      throw new IOException("Invalid autonomous capability envelope length");
+    }
+    byte[] magic = new byte[AUTONOMOUS_MAGIC.length];
+    input.readFully(magic);
+    if (!Arrays.equals(magic, AUTONOMOUS_MAGIC)) {
+      throw new IOException("Unsupported autonomous capability envelope version");
+    }
+    readFieldsProtobuf(input);
+    if (!isAutonomousRead() || !pool.equals(blockPoolId) || outerBlock != blockId) {
+      throw new IOException("Autonomous inner and outer scope mismatch");
+    }
+  }
+
+  private void writeAutonomousFence(DataOutput out) throws IOException {
+    validateAutonomousRead();
+    byte[] pool = blockPoolId == null ? new byte[0]
+        : blockPoolId.getBytes(StandardCharsets.UTF_8);
+    byte[] inner = PBHelperClient.convert(this).toByteArray();
+    if (pool.length == 0 || pool.length > 256 || inner.length > AUTONOMOUS_MAX_BYTES - 512) {
+      throw new IOException("Oversized autonomous block scope/capability");
+    }
+    try (DataOutputBuffer framed = new DataOutputBuffer()) {
+      WritableUtils.writeVLong(framed, 0);
+      WritableUtils.writeVInt(framed, AUTONOMOUS_FENCE_KEY);
+      WritableUtils.writeString(framed, null);
+      WritableUtils.writeString(framed, blockPoolId);
+      WritableUtils.writeVLong(framed, blockId);
+      WritableUtils.writeVInt(framed, 0); // No ordinary modes.
+      WritableUtils.writeVInt(framed, 0); // No storage types.
+      WritableUtils.writeVInt(framed, 0); // No storage IDs.
+      WritableUtils.writeVInt(framed, AUTONOMOUS_MAGIC.length + inner.length);
+      framed.write(AUTONOMOUS_MAGIC);
+      framed.write(inner);
+      if (framed.getLength() > AUTONOMOUS_MAX_BYTES) {
+        throw new IOException("Oversized autonomous capability envelope");
+      }
+      out.write(framed.getData(), 0, framed.getLength());
+    }
   }
 
   @VisibleForTesting
   void readFieldsLegacy(DataInput in) throws IOException {
+    modes.clear();
+    readAtCutGenerationStamp = null;
+    readAtCutLength = null;
     expiryDate = WritableUtils.readVLong(in);
     keyId = WritableUtils.readVInt(in);
     userId = WritableUtils.readString(in);
@@ -276,10 +461,14 @@ public class BlockTokenIdentifier extends TokenIdentifier {
     }
 
     useProto = false;
+    validateAutonomousRead();
   }
 
   @VisibleForTesting
   void readFieldsProtobuf(DataInput in) throws IOException {
+    modes.clear();
+    readAtCutGenerationStamp = null;
+    readAtCutLength = null;
     BlockTokenSecretProto blockTokenSecretProto =
         BlockTokenSecretProto.parseFrom((DataInputStream)in);
     expiryDate = blockTokenSecretProto.getExpiryDate();
@@ -306,6 +495,13 @@ public class BlockTokenIdentifier extends TokenIdentifier {
     storageIds = blockTokenSecretProto.getStorageIdsList().stream()
         .toArray(String[]::new);
     useProto = true;
+    if (blockTokenSecretProto.hasReadAtCutGenerationStamp()) {
+      readAtCutGenerationStamp = blockTokenSecretProto.getReadAtCutGenerationStamp();
+    }
+    if (blockTokenSecretProto.hasReadAtCutLength()) {
+      readAtCutLength = blockTokenSecretProto.getReadAtCutLength();
+    }
+    validateAutonomousRead();
 
     if(blockTokenSecretProto.hasHandshakeSecret()) {
       handshakeMsg = blockTokenSecretProto
@@ -317,7 +513,9 @@ public class BlockTokenIdentifier extends TokenIdentifier {
 
   @Override
   public void write(DataOutput out) throws IOException {
-    if (useProto) {
+    if (isAutonomousRead()) {
+      writeAutonomousFence(out);
+    } else if (useProto) {
       writeProtobuf(out);
     } else {
       writeLegacy(out);
@@ -326,6 +524,9 @@ public class BlockTokenIdentifier extends TokenIdentifier {
 
   @VisibleForTesting
   void writeLegacy(DataOutput out) throws IOException {
+    if (isAutonomousRead() || readAtCutGenerationStamp != null || readAtCutLength != null) {
+      throw new IOException("Autonomous block tokens require protobuf encoding");
+    }
     WritableUtils.writeVLong(out, expiryDate);
     WritableUtils.writeVInt(out, keyId);
     WritableUtils.writeString(out, userId);
@@ -355,6 +556,7 @@ public class BlockTokenIdentifier extends TokenIdentifier {
 
   @VisibleForTesting
   void writeProtobuf(DataOutput out) throws IOException {
+    validateAutonomousRead();
     BlockTokenSecretProto secret = PBHelperClient.convert(this);
     out.write(secret.toByteArray());
   }

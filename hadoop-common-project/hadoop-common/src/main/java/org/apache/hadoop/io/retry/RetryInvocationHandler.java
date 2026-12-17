@@ -88,6 +88,7 @@ public class RetryInvocationHandler<T> implements RpcInvocationHandler {
     /** Invoke the call once without retrying. */
     synchronized CallReturn invokeOnce() {
       try {
+        RpcCallDeadline.checkCurrent();
         if (retryInfo != null) {
           return processWaitTimeAndRetryInfo();
         }
@@ -107,6 +108,7 @@ public class RetryInvocationHandler<T> implements RpcInvocationHandler {
             throw e;
           }
 
+          RpcCallDeadline.checkCurrent();
           retryInfo = retryInvocationHandler.handleException(
               method, callId, retryPolicy, counters, failoverCount, e);
           return processWaitTimeAndRetryInfo();
@@ -126,13 +128,13 @@ public class RetryInvocationHandler<T> implements RpcInvocationHandler {
      * @return {@link CallReturn#RETRY} if the retryInfo is processed;
      *         otherwise, return {@link CallReturn#WAIT_RETRY}.
      */
-    CallReturn processWaitTimeAndRetryInfo() throws InterruptedIOException {
+    CallReturn processWaitTimeAndRetryInfo() throws IOException {
       final Long waitTime = getWaitTime(Time.monotonicNow());
       LOG.trace("#{} processRetryInfo: retryInfo={}, waitTime={}",
           callId, retryInfo, waitTime);
       if (waitTime != null && waitTime > 0) {
         try {
-          Thread.sleep(waitTime);
+          RpcCallDeadline.sleep(waitTime);
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
           if (LOG.isDebugEnabled()) {
@@ -366,6 +368,15 @@ public class RetryInvocationHandler<T> implements RpcInvocationHandler {
   @Override
   public Object invoke(Object proxy, Method method, Object[] args)
       throws Throwable {
+    long timeoutMs = proxyDescriptor.fpp.getCallTimeoutMillis(method);
+    if (timeoutMs > 0) {
+      return RpcCallDeadline.invoke(timeoutMs, () -> invokeWithRetry(method, args));
+    }
+    return invokeWithRetry(method, args);
+  }
+
+  private Object invokeWithRetry(Method method, Object[] args) throws Throwable {
+    RpcCallDeadline.checkCurrent();
     final boolean isRpc = isRpcInvocation(proxyDescriptor.getProxy());
     final int callId = isRpc? Client.nextCallId(): RpcConstants.INVALID_CALL_ID;
 

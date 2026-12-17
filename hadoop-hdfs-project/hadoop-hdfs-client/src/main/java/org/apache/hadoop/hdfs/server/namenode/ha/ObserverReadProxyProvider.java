@@ -48,6 +48,7 @@ import org.apache.hadoop.ipc.AlignmentContext;
 import org.apache.hadoop.ipc.Client.ConnectionId;
 import org.apache.hadoop.ipc.ObserverRetryOnActiveException;
 import org.apache.hadoop.ipc.RPC;
+import org.apache.hadoop.ipc.RpcCallDeadline;
 import org.apache.hadoop.ipc.RemoteException;
 import org.apache.hadoop.ipc.RpcInvocationHandler;
 import org.apache.hadoop.ipc.StandbyException;
@@ -120,6 +121,8 @@ public class ObserverReadProxyProvider<T>
    * requests will still go to active NN.
    */
   private boolean observerReadEnabled;
+  private final boolean standbyReadEnabled;
+  private final long standbyReadTimeoutMs;
 
   /**
    * This adjusts how frequently this proxy provider should auto-msync to the
@@ -159,6 +162,11 @@ public class ObserverReadProxyProvider<T>
    * methods.
    */
   private NNProxyInfo<T> currentProxy;
+
+  private final int localCandidateCount;
+  private final long localFailbackPeriodMs;
+  // Accessed only while holding this provider's monitor.
+  private long lastLocalProbeTimeMs;
 
   /** The last proxy that has been used. Only used for testing. */
   private volatile ProxyInfo<T> lastProxy = null;
@@ -204,6 +212,20 @@ public class ObserverReadProxyProvider<T>
       AbstractNNFailoverProxyProvider<T> failoverProxy) {
     super(conf, uri, xface, factory);
     this.failoverProxy = failoverProxy;
+    standbyReadEnabled = conf.getBoolean(
+        HdfsClientConfigKeys.Failover.STANDBY_READS_ENABLED_KEY + "." + uri.getHost(),
+        conf.getBoolean(HdfsClientConfigKeys.Failover.STANDBY_READS_ENABLED_KEY,
+            HdfsClientConfigKeys.Failover.STANDBY_READS_ENABLED_DEFAULT));
+    standbyReadTimeoutMs = conf.getTimeDuration(
+        HdfsClientConfigKeys.Failover.STANDBY_READ_TIMEOUT_KEY + "." + uri.getHost(),
+        conf.getTimeDuration(HdfsClientConfigKeys.Failover.STANDBY_READ_TIMEOUT_KEY,
+            HdfsClientConfigKeys.Failover.STANDBY_READ_TIMEOUT_DEFAULT,
+            TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS);
+    if (standbyReadTimeoutMs < 0 || standbyReadTimeoutMs > Integer.MAX_VALUE ||
+        (standbyReadTimeoutMs > 0 && !standbyReadEnabled)) {
+      throw new IllegalArgumentException("Standby read timeout requires standby reads "
+          + "and a duration between 0 and " + Integer.MAX_VALUE + " ms");
+    }
     this.alignmentContext = new ClientGSIContext();
     factory.setAlignmentContext(alignmentContext);
     this.lastObserverProbeTime = 0;
@@ -217,6 +239,19 @@ public class ObserverReadProxyProvider<T>
     // Get all NameNode proxies
     nameNodeProxies = getProxyAddresses(uri,
         HdfsClientConfigKeys.DFS_NAMENODE_RPC_ADDRESS_KEY);
+    localCandidateCount = ReadReplicaLocality.order(conf, uri, nameNodeProxies);
+    String failbackKey = HdfsClientConfigKeys.Failover.OBSERVER_LOCALITY_FAILBACK_PERIOD_KEY;
+    localFailbackPeriodMs = conf.getTimeDuration(failbackKey + "." + uri.getHost(),
+        conf.getTimeDuration(failbackKey,
+            HdfsClientConfigKeys.Failover.OBSERVER_LOCALITY_FAILBACK_PERIOD_DEFAULT,
+            TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS);
+    boolean localityEnabled = conf.getBoolean(
+        ReadReplicaLocality.ENABLED_KEY + "." + uri.getHost(),
+        conf.getBoolean(ReadReplicaLocality.ENABLED_KEY, false));
+    if (localFailbackPeriodMs < 0 || (localFailbackPeriodMs > 0 && !localityEnabled)) {
+      throw new IllegalArgumentException(failbackKey
+          + " must be nonnegative and requires Observer locality when positive");
+    }
 
     // Create a wrapped proxy containing all the proxies. Since this combined
     // proxy is just redirecting to other proxies, all invocations can share it.
@@ -236,7 +271,11 @@ public class ObserverReadProxyProvider<T>
     autoMsyncPeriodMs = conf.getTimeDuration(
         // The host of the URI is the nameservice ID
         AUTO_MSYNC_PERIOD_KEY_PREFIX + "." + uri.getHost(),
-        AUTO_MSYNC_PERIOD_DEFAULT, TimeUnit.MILLISECONDS);
+        standbyReadEnabled ? 0 : AUTO_MSYNC_PERIOD_DEFAULT, TimeUnit.MILLISECONDS);
+    if (standbyReadEnabled && autoMsyncPeriodMs != 0) {
+      throw new IllegalArgumentException("Coordinated Standby reads require "
+          + AUTO_MSYNC_PERIOD_KEY_PREFIX + "." + uri.getHost() + "=0ms");
+    }
     observerProbeRetryPeriodMs = conf.getTimeDuration(
         OBSERVER_PROBE_RETRY_PERIOD_KEY,
         OBSERVER_PROBE_RETRY_PERIOD_DEFAULT, TimeUnit.MILLISECONDS);
@@ -268,6 +307,12 @@ public class ObserverReadProxyProvider<T>
   @Override
   public ProxyInfo<T> getProxy() {
     return combinedProxy;
+  }
+
+  @Override
+  public long getCallTimeoutMillis(Method method) {
+    return method.isAnnotationPresent(ReadOnly.class) &&
+        !method.getName().equals("msync") ? standbyReadTimeoutMs : 0;
   }
 
   @Override
@@ -321,12 +366,32 @@ public class ObserverReadProxyProvider<T>
       return currentProxy;
     }
     currentIndex = (currentIndex + 1) % nameNodeProxies.size();
+    if (localFailbackPeriodMs > 0 && currentIndex < localCandidateCount) {
+      lastLocalProbeTimeMs = localityTimeNow();
+    }
     currentProxy = createProxyIfNeeded(nameNodeProxies.get(currentIndex));
     currentProxy.setCachedState(getHAServiceStateWithTimeout(currentProxy));
     LOG.debug("Changed current proxy from {} to {}",
         initial == null ? "none" : initial.proxyInfo,
         currentProxy.proxyInfo);
     return currentProxy;
+  }
+
+  @VisibleForTesting
+  protected long localityTimeNow() {
+    return Time.monotonicNow();
+  }
+
+  /** Reconsider the local prefix once per period while using a remote replica. */
+  private synchronized void maybeFailbackToLocal() {
+    if (localFailbackPeriodMs == 0 || localCandidateCount == 0
+        || currentProxy == null || currentIndex < localCandidateCount
+        || localityTimeNow() - lastLocalProbeTimeMs < localFailbackPeriodMs) {
+      return;
+    }
+    lastLocalProbeTimeMs = localityTimeNow();
+    currentIndex = -1;
+    currentProxy = null;
   }
 
   /**
@@ -346,9 +411,9 @@ public class ObserverReadProxyProvider<T>
 
     try {
       Future<HAServiceState> task =
-          nnProbingThreadPool.submit(getHAServiceStateTask);
+          nnProbingThreadPool.submit(RpcCallDeadline.wrap(getHAServiceStateTask));
       return getHAServiceStateWithTimeout(proxyInfo, task);
-    } catch (RejectedExecutionException e) {
+    } catch (RejectedExecutionException | IOException e) {
       LOG.warn("Run out of threads to submit the request to query HA state. "
           + "Ok to return null and we will fallback to use active NN to serve "
           + "this request.");
@@ -360,7 +425,15 @@ public class ObserverReadProxyProvider<T>
       Future<HAServiceState> task) {
     HAServiceState state = null;
     try {
-      if (namenodeHAStateProbeTimeoutMs > 0) {
+      RpcCallDeadline deadline = RpcCallDeadline.current();
+      if (deadline != null) {
+        long budget = deadline.remainingNanos();
+        if (namenodeHAStateProbeTimeoutMs > 0) {
+          budget = Math.min(budget,
+              TimeUnit.MILLISECONDS.toNanos(namenodeHAStateProbeTimeoutMs));
+        }
+        state = task.get(budget, TimeUnit.NANOSECONDS);
+      } else if (namenodeHAStateProbeTimeoutMs > 0) {
         state = task.get(namenodeHAStateProbeTimeoutMs, TimeUnit.MILLISECONDS);
       } else {
         // Disable timeout by waiting indefinitely when namenodeHAStateProbeTimeoutSec is set to 0
@@ -373,7 +446,7 @@ public class ObserverReadProxyProvider<T>
       String msg = String.format("Cancel NN probe task due to timeout for %s", proxyInfo.proxyInfo);
       LOG.warn(msg, e);
       if (task != null) {
-        task.cancel(true);
+        task.cancel(RpcCallDeadline.current() == null);
       }
     } catch (InterruptedException|ExecutionException e) {
       String msg = String.format("Exception in NN probe task for %s", proxyInfo.proxyInfo);
@@ -507,7 +580,12 @@ public class ObserverReadProxyProvider<T>
       lastProxy = null;
       Object retVal;
 
-      if (observerReadEnabled && shouldFindObserver() && isRead(method)) {
+      boolean findReadReplica = observerReadEnabled && isRead(method) && shouldFindObserver();
+      boolean strictStandbyRead = standbyReadEnabled
+          && combinedProxy.proxy instanceof ClientProtocol && StandbyReadPolicy.isEligible(method);
+      // Even the fallback proxy may point to a demoted, readable Standby.
+      // Refresh the strict boundary independently of replica scan/backoff settings.
+      if (strictStandbyRead || findReadReplica) {
         if (!msynced) {
           // An msync() must first be performed to ensure that this client is
           // up-to-date with the active's state. This will only be done once.
@@ -515,15 +593,22 @@ public class ObserverReadProxyProvider<T>
         } else {
           autoMsyncIfNecessary();
         }
+      }
 
+      if (findReadReplica) {
+        maybeFailbackToLocal();
         int failedObserverCount = 0;
         int activeCount = 0;
         int standbyCount = 0;
         int unreachableCount = 0;
         for (int i = 0; i < nameNodeProxies.size(); i++) {
+          RpcCallDeadline.checkCurrent();
           NNProxyInfo<T> current = getCurrentProxy();
           HAServiceState currState = current.getCachedState();
-          if (currState != HAServiceState.OBSERVER) {
+          if (currState != HAServiceState.OBSERVER &&
+              !(standbyReadEnabled && StandbyReadPolicy.isEligible(method) &&
+                  currState == HAServiceState.STANDBY &&
+                  getProxyAsClientProtocol(current.proxy).isStandbyReadEnabled())) {
             if (currState == HAServiceState.ACTIVE) {
               activeCount++;
             } else if (currState == HAServiceState.STANDBY) {
@@ -541,6 +626,7 @@ public class ObserverReadProxyProvider<T>
               method.getName(), current.proxyInfo);
           try {
             retVal = method.invoke(current.proxy, args);
+            RpcCallDeadline.checkCurrent();
             lastProxy = current;
             LOG.debug("Invocation of {} using {} was successful",
                 method.getName(), current.proxyInfo);
@@ -605,6 +691,7 @@ public class ObserverReadProxyProvider<T>
       // or this is a write request. In any case, forward the request to
       // the active NameNode.
       LOG.debug("Using failoverProxy to service {}", method.getName());
+      RpcCallDeadline.checkCurrent();
       ProxyInfo<T> activeProxy = failoverProxy.getProxy();
       try {
         retVal = method.invoke(activeProxy.proxy, args);

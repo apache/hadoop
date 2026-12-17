@@ -41,6 +41,9 @@ import org.apache.hadoop.fs.permission.AclEntry;
 import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.fs.permission.PermissionStatus;
 import org.apache.hadoop.fs.StorageType;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadBoundary;
+import org.apache.hadoop.hdfs.qjournal.client.QuorumJournalManager;
+import org.apache.hadoop.ipc.RetriableException;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
 import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocol.CacheDirectiveInfo;
@@ -173,6 +176,7 @@ public class FSEditLog implements LogsPurgeable {
   // the first txid of the log that's currently open for writing.
   // If this value is N, we are currently writing to edits_inprogress_N
   private volatile long curSegmentTxId = HdfsServerConstants.INVALID_TXID;
+  private int currentSegmentLayoutVersion;
 
   // the time of printing the statistics to the log file.
   private long lastPrintTime;
@@ -609,6 +613,101 @@ public class FSEditLog implements LogsPurgeable {
     txid = nextTxId - 1;
   }
     
+  /** Writer identity without network IO; called under native role/namespace protection. */
+  synchronized long getActiveQJMWriterEpoch() throws IOException {
+    if (!isOpenForWrite()) {
+      throw new IOException("Native journal is not writable");
+    }
+    QuorumJournalManager selected = null;
+    for (JournalSet.JournalAndStream journal : journalSet.getAllJournalStreams()) {
+      if (journal.isShared()) {
+        if (selected != null || !(journal.getManager() instanceof QuorumJournalManager)
+            || journal.isDisabled() || !journal.isActive()) {
+          throw new IOException("Async metadata requires one active shared QJM");
+        }
+        selected = (QuorumJournalManager) journal.getManager();
+      }
+    }
+    if (selected == null) {
+      throw new IOException("Async metadata requires a shared QJM");
+    }
+    return selected.getActiveWriterEpoch();
+  }
+
+  /**
+   * Capture an already synced prefix,then confirm its writer epoch with QJM.
+   * Callers either exclude HA transitions with the namespace read lock, or
+   * revalidate their operation and writer epoch under that lock after this call.
+   * This does not force pending edits to sync or certify a newer namespace view.
+   * Network confirmation runs outside the edit-log monitor.
+   */
+  AutonomousReadBoundary confirmAutonomousReadBoundary(String blockPoolId,
+      String receiverId, long minimumTxId) throws IOException {
+    final JournalSet.JournalAndStream shared;
+    final long synced;
+    synchronized (this) {
+      if (!isOpenForWrite()) {
+        throw new IOException("Journal is not open for writing");
+      }
+      List<JournalSet.JournalAndStream> sharedJournals = new ArrayList<>();
+      for (JournalSet.JournalAndStream journal : journalSet.getAllJournalStreams()) {
+        if (journal.isShared()) {
+          sharedJournals.add(journal);
+        }
+      }
+      if (sharedJournals.size() != 1) {
+        throw new IOException("Autonomous boundary requires exactly one shared QJM");
+      }
+      shared = sharedJournals.get(0);
+      if (!(shared.getManager() instanceof QuorumJournalManager)
+          || shared.isDisabled() || !shared.isActive()) {
+        throw new IOException("Shared QJM is not active");
+      }
+      synced = getSyncTxId();
+      if (synced < minimumTxId) {
+        throw new RetriableException("Synced TXID " + synced + " is below " + minimumTxId);
+      }
+    }
+    long epoch = ((QuorumJournalManager) shared.getManager()).confirmWriterEpoch();
+    synchronized (this) {
+      if (!isOpenForWrite() || shared.isDisabled() || !shared.isActive()
+          || !journalSet.getAllJournalStreams().contains(shared)) {
+        throw new IOException("Journal changed during autonomous boundary confirmation");
+      }
+    }
+    return new AutonomousReadBoundary(blockPoolId, receiverId, epoch, synced);
+  }
+
+  /** Read-only health RPCs outside both namespace and edit-log monitors. */
+  org.apache.hadoop.hdfs.util.RpcReachability probeSharedJournalReachability(int timeoutMs)
+      throws IOException {
+    final JournalSet.JournalAndStream shared;
+    synchronized (this) {
+      if (!isOpenForRead()) {
+        throw new IOException("Journal probe requires read mode");
+      }
+      List<JournalSet.JournalAndStream> candidates = new ArrayList<>();
+      for (JournalSet.JournalAndStream journal : journalSet.getAllJournalStreams()) {
+        if (journal.isShared()) {
+          candidates.add(journal);
+        }
+      }
+      if (candidates.size() != 1
+          || !(candidates.get(0).getManager() instanceof QuorumJournalManager)) {
+        throw new IOException("Journal probe requires exactly one shared QJM");
+      }
+      shared = candidates.get(0);
+    }
+    org.apache.hadoop.hdfs.util.RpcReachability result =
+        ((QuorumJournalManager) shared.getManager()).probeReadReachability(timeoutMs);
+    synchronized (this) {
+      if (!isOpenForRead() || !journalSet.getAllJournalStreams().contains(shared)) {
+        throw new IOException("Journal changed during reachability probe");
+      }
+    }
+    return result;
+  }
+
   /**
    * Blocks until all ongoing edits have been synced to disk.
    * This differs from logSync in that it waits for edits that have been
@@ -1024,12 +1123,13 @@ public class FSEditLog implements LogsPurgeable {
   /** 
    * Add delete file record to edit log
    */
-  void logDelete(String src, long timestamp, boolean toLogRpcIds) {
+  long logDelete(String src, long timestamp, boolean toLogRpcIds) {
     DeleteOp op = DeleteOp.getInstance(cache.get())
       .setPath(src)
       .setTimestamp(timestamp);
     logRpcIds(op, toLogRpcIds);
     logEdit(op);
+    return myTransactionId.get().txid;
   }
   
   /**
@@ -1165,13 +1265,14 @@ public class FSEditLog implements LogsPurgeable {
    * @param toLogRpcIds If it is logging RPC ids.
    * @param mtime The snapshot deletion time set by Time.now().
    */
-  void logDeleteSnapshot(String snapRoot, String snapName, boolean toLogRpcIds,
+  long logDeleteSnapshot(String snapRoot, String snapName, boolean toLogRpcIds,
       long mtime) {
     DeleteSnapshotOp op = DeleteSnapshotOp.getInstance(cache.get())
         .setSnapshotRoot(snapRoot).setSnapshotName(snapName)
         .setSnapshotMTime(mtime);
     logRpcIds(op, toLogRpcIds);
     logEdit(op);
+    return myTransactionId.get().txid;
   }
   
   /**
@@ -1281,6 +1382,16 @@ public class FSEditLog implements LogsPurgeable {
     logEdit(op);
   }
   
+  long logDatacenterAsync(DatacenterAsyncEditLogOp event) throws IOException {
+    DatacenterAsyncEditLogOp.requireLayout(getCurrentSegmentLayoutVersion());
+    // Dedicated immutable instance: FSEditLogAsync may retain it after this call.
+    DatacenterAsyncEditLogOp logged = event.copy();
+    logEdit(logged);
+    // Synchronous serialization resets the op; async serialization may race us.
+    // The caller transaction is assigned by beginTransaction in both paths.
+    return myTransactionId.get().txid;
+  }
+
   void logRemoveXAttrs(String src, List<XAttr> xAttrs, boolean toLogRpcIds) {
     final RemoveXAttrOp op = RemoveXAttrOp.getInstance(cache.get());
     op.src = src;
@@ -1357,6 +1468,22 @@ public class FSEditLog implements LogsPurgeable {
   public synchronized RemoteEditLogManifest getEditLogManifest(long fromTxId)
       throws IOException {
     return journalSet.getEditLogManifest(fromTxId);
+  }
+
+  synchronized void ensureDatacenterProfileSegment(int effectiveLayoutVersion) throws IOException {
+    Preconditions.checkState(state == State.IN_SEGMENT, "No writable edit segment");
+    if (!NameNodeLayoutVersion.supports(NameNodeLayoutVersion.Feature.DATACENTER_MOVEMENT_GUARD,
+        effectiveLayoutVersion)) {
+      throw new IOException("Datacenter profile segment requires a supported effective layout");
+    }
+    if (!NameNodeLayoutVersion.supports(NameNodeLayoutVersion.Feature.DATACENTER_MOVEMENT_GUARD,
+        currentSegmentLayoutVersion)) {
+      rollEditLog(effectiveLayoutVersion);
+    }
+  }
+
+  synchronized int getCurrentSegmentLayoutVersion() {
+    return currentSegmentLayoutVersion;
   }
 
   /**
@@ -1447,6 +1574,7 @@ public class FSEditLog implements LogsPurgeable {
     }
 
     curSegmentTxId = segmentTxId;
+    currentSegmentLayoutVersion = layoutVersion;
     state = State.IN_SEGMENT;
   }
 

@@ -77,6 +77,10 @@ public class TestOfflineEditsViewer {
         .add(FSEditLogOpCodes.OP_RENEW_DELEGATION_TOKEN)
         .add(FSEditLogOpCodes.OP_CANCEL_DELEGATION_TOKEN);
 
+    // These fixtures use standard HDFS and do not activate async storage.
+    // TestDatacenterAsyncNativePersistence exercises the async journal format.
+    b.add(FSEditLogOpCodes.OP_DATACENTER_ASYNC_STATE);
+
     // Skip invalid opcode
     b.add(FSEditLogOpCodes.OP_INVALID);
     return b.build();

@@ -693,6 +693,10 @@ public class PBHelperClient {
       ((LocatedStripedBlock) lb).setBlockTokens(blockTokens);
     }
     lb.setBlockToken(convert(proto.getBlockToken()));
+    lb.setProfileMovementRequired(proto.getProfileMovementRequired());
+    if (proto.hasConfirmedAsyncReadLength()) {
+      lb.setConfirmedAsyncReadLength(proto.getConfirmedAsyncReadLength());
+    }
 
     return lb;
   }
@@ -715,6 +719,8 @@ public class PBHelperClient {
     case WRITE: return AccessModeProto.WRITE;
     case COPY: return AccessModeProto.COPY;
     case REPLACE: return AccessModeProto.REPLACE;
+    case READ_AT_CUT: return AccessModeProto.READ_AT_CUT;
+    case ASYNC_TRANSPORT: return AccessModeProto.ASYNC_TRANSPORT;
     default:
       throw new IllegalArgumentException("Unexpected AccessMode: " + aMode);
     }
@@ -727,6 +733,8 @@ public class PBHelperClient {
     case WRITE: return BlockTokenIdentifier.AccessMode.WRITE;
     case COPY: return BlockTokenIdentifier.AccessMode.COPY;
     case REPLACE: return BlockTokenIdentifier.AccessMode.REPLACE;
+    case READ_AT_CUT: return BlockTokenIdentifier.AccessMode.READ_AT_CUT;
+    case ASYNC_TRANSPORT: return BlockTokenIdentifier.AccessMode.ASYNC_TRANSPORT;
     default:
       throw new IllegalArgumentException("Unexpected AccessModeProto: " +
           accessModeProto);
@@ -750,6 +758,10 @@ public class PBHelperClient {
     }
 
     builder.setBlockId(blockTokenSecret.getBlockId());
+    if (blockTokenSecret.isAutonomousRead()) {
+      builder.setReadAtCutGenerationStamp(blockTokenSecret.getReadAtCutGenerationStamp());
+      builder.setReadAtCutLength(blockTokenSecret.getReadAtCutLength());
+    }
 
     for (BlockTokenIdentifier.AccessMode aMode :
         blockTokenSecret.getAccessModes()) {
@@ -1017,6 +1029,12 @@ public class PBHelperClient {
   public static LocatedBlockProto convertLocatedBlock(LocatedBlock b) {
     if (b == null) return null;
     Builder builder = LocatedBlockProto.newBuilder();
+    if (b.isProfileMovementRequired()) {
+      builder.setProfileMovementRequired(true);
+    }
+    if (b.getConfirmedAsyncReadLength() > 0) {
+      builder.setConfirmedAsyncReadLength(b.getConfirmedAsyncReadLength());
+    }
     DatanodeInfo[] locs = b.getLocations();
     List<DatanodeInfo> cachedLocs =
         Lists.newLinkedList(Arrays.asList(b.getCachedLocations()));

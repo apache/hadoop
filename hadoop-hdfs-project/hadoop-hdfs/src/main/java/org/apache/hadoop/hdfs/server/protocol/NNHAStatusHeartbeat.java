@@ -27,11 +27,22 @@ import org.apache.hadoop.hdfs.server.common.HdfsServerConstants;
 public class NNHAStatusHeartbeat {
 
   private final HAServiceState state;
+  private final long asyncAuthorityEpochHint;
   private long txid = HdfsServerConstants.INVALID_TXID;
   
   public NNHAStatusHeartbeat(HAServiceState state, long txid) {
+    this(state, txid, 0);
+  }
+
+  public NNHAStatusHeartbeat(HAServiceState state, long txid, long asyncAuthorityEpochHint) {
     this.state = state;
     this.txid = txid;
+    this.asyncAuthorityEpochHint = Math.max(0, asyncAuthorityEpochHint);
+  }
+
+  /** Discovery only; an authenticated fresh quorum proof is still required. */
+  public long getAsyncAuthorityEpochHint() {
+    return asyncAuthorityEpochHint;
   }
 
   public HAServiceState getState() {

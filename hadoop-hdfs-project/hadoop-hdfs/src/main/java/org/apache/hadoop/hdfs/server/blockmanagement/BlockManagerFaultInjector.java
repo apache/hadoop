@@ -27,6 +27,10 @@ import org.apache.hadoop.hdfs.server.protocol.BlockReportContext;
  * Used to inject certain faults for testing.
  */
 public class BlockManagerFaultInjector {
+  /** Pause a computed admission reply after the namespace lock has been released. */
+  public void afterDatacenterMovementAdmission(
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block, boolean allowed) throws IOException { }
+
   @VisibleForTesting
   public static BlockManagerFaultInjector instance =
       new BlockManagerFaultInjector();
@@ -48,6 +52,11 @@ public class BlockManagerFaultInjector {
 
   @VisibleForTesting
   public void removeBlockReportLease(DatanodeDescriptor node, long leaseId) {
+  }
+
+  /** Test-only delay before movement authorization, outside namespace locks. */
+  @VisibleForTesting
+  public void beforeDatacenterMovementAdmission() throws IOException {
   }
 
   @VisibleForTesting
