@@ -988,6 +988,17 @@ public interface ClientProtocol {
   void refreshNodes() throws IOException;
 
   /**
+   * Tells the namenode to refresh the network location of a datanode: drop
+   * its cached mapping, resolve it again and, if it changed, move the
+   * datanode in the network topology.
+   * @param ipAddr the IP address or the host name of the datanode to refresh
+   * @return true if refresh is successful, false otherwise.
+   * @throws IOException If an I/O error occurred
+   */
+  @Idempotent
+  boolean refreshTopology(String ipAddr) throws IOException;
+
+  /**
    * Finalize previous upgrade.
    * Remove file system state saved during the upgrade.
    * The upgrade will become irreversible.

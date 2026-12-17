@@ -175,6 +175,7 @@ import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.MsyncR
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.OpenFilesBatchResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RecoverLeaseRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RefreshNodesRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RefreshTopologyRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RemoveCacheDirectiveRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RemoveCachePoolRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.Rename2RequestProto;
@@ -767,6 +768,15 @@ public class ClientNamenodeProtocolTranslatorPB implements
   @Override
   public void refreshNodes() throws IOException {
     ipc(() -> rpcProxy.refreshNodes(null, VOID_REFRESH_NODES_REQUEST));
+  }
+
+  @Override
+  public boolean refreshTopology(String ipAddr) throws IOException {
+    RefreshTopologyRequestProto req = RefreshTopologyRequestProto
+        .newBuilder()
+        .setIpAddr(ipAddr)
+        .build();
+    return ipc(() -> rpcProxy.refreshTopology(null, req).getResult());
   }
 
   @Override
