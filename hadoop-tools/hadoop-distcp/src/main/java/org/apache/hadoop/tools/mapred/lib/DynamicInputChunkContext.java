@@ -80,6 +80,12 @@ final class DynamicInputChunkContext<K, V> {
   public DynamicInputChunk acquire(TaskAttemptContext taskAttemptContext)
       throws IOException, InterruptedException {
 
+    // The chunk dir is created with the copy listing and is only removed by
+    // job cleanup; it must exist while the job runs, even when empty.
+    if (!fs.exists(chunkRootPath)) {
+      throw new IOException("Chunk directory " + chunkRootPath + " is missing");
+    }
+
     String taskId
         = taskAttemptContext.getTaskAttemptID().getTaskID().toString();
     Path acquiredFilePath = new Path(getChunkRootPath(), taskId);
