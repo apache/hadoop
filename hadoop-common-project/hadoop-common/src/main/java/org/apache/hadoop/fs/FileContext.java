@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.Stack;
 import java.util.TreeSet;
@@ -327,12 +328,18 @@ public class FileContext implements PathCapabilities {
     absOrFqPath.checkNotSchemeWithRelative();
     absOrFqPath.checkNotRelative();
 
-    try { 
-      // Is it the default FS for this FileContext?
-      defaultFS.checkPath(absOrFqPath);
+    if (isPathOnDefaultFS(absOrFqPath)) {
       return defaultFS;
-    } catch (Exception e) { // it is different FileSystem
-      return getAbstractFileSystem(ugi, absOrFqPath.toUri(), conf);
+    }
+    return getAbstractFileSystem(ugi, absOrFqPath.toUri(), conf);
+  }
+
+  private boolean isPathOnDefaultFS(Path path) {
+    try {
+      defaultFS.checkPath(path);
+      return true;
+    } catch (Exception e) {
+      return false;
     }
   }
   
@@ -2212,12 +2219,25 @@ public class FileContext implements PathCapabilities {
         IOException {
       src.checkNotSchemeWithRelative();
       dst.checkNotSchemeWithRelative();
-      Path qSrc = makeQualified(src);
-      Path qDst = makeQualified(dst);
-      checkDest(qSrc.getName(), qDst, overwrite);
+      Path qSrc = stripTrailingSeparator(makeQualified(src));
+      Path qDst = stripTrailingSeparator(makeQualified(dst));
+      String srcPath = qSrc.toUri().getPath();
+      String dstPath = qDst.toUri().getPath();
+      if (srcPath.equals(dstPath) && isSameFS(qSrc, qDst)) {
+        throw new IOException("Cannot copy " + qSrc + " to itself.");
+      }
+      String srcName = qSrc.getName();
+      boolean sourceIsRoot = srcName.isEmpty();
+      if (sourceIsRoot) {
+        // Check a root's descendants before checking whether the target exists.
+        checkCopyToSubdirectory(qSrc, qDst);
+      }
+      checkDest(sourceIsRoot ? null : srcName, qDst, overwrite);
       FileStatus fs = FileContext.this.getFileStatus(qSrc);
       if (fs.isDirectory()) {
-        checkDependencies(qSrc, qDst);
+        if (!sourceIsRoot) {
+          checkCopyToSubdirectory(qSrc, qDst);
+        }
         mkdir(qDst, FsPermission.getDirDefault(), true);
         FileStatus[] contents = listStatus(qSrc);
         for (FileStatus content : contents) {
@@ -2251,7 +2271,8 @@ public class FileContext implements PathCapabilities {
   /**
    * Check if copying srcName to dst would overwrite an existing 
    * file or directory.
-   * @param srcName File or directory to be copied.
+   * @param srcName File or directory to be copied, or null when the source
+   *                is a filesystem root.
    * @param dst Destination to copy srcName to.
    * @param overwrite Whether it's ok to overwrite an existing file. 
    * @throws AccessControlException If access is denied.
@@ -2269,46 +2290,82 @@ public class FileContext implements PathCapabilities {
         // Recurse to check if dst/srcName exists.
         checkDest(null, new Path(dst, srcName), overwrite);
       } else if (!overwrite) {
-        throw new IOException("Target " + new Path(dst, srcName)
-            + " already exists");
+        throw new IOException("Target " + (null == srcName ? dst
+            : new Path(dst, srcName)) + " already exists");
       }
     } catch (FileNotFoundException e) {
       // dst does not exist - OK to copy.
     }
   }
    
-  //
-  // If the destination is a subdirectory of the source, then
-  // generate exception
-  //
-  private static void checkDependencies(Path qualSrc, Path qualDst)
-    throws IOException {
-    if (isSameFS(qualSrc, qualDst)) {
-      String srcq = qualSrc.toString() + Path.SEPARATOR;
-      String dstq = qualDst.toString() + Path.SEPARATOR;
-      if (dstq.startsWith(srcq)) {
-        if (srcq.length() == dstq.length()) {
-          throw new IOException("Cannot copy " + qualSrc + " to itself.");
-        } else {
-          throw new IOException("Cannot copy " + qualSrc +
-                             " to its subdirectory " + qualDst);
-        }
-      }
+  private void checkCopyToSubdirectory(Path qualSrc, Path qualDst)
+      throws IOException {
+    String srcPath = qualSrc.toUri().getPath();
+    String dstPath = qualDst.toUri().getPath();
+    String srcPrefix = srcPath.endsWith(Path.SEPARATOR)
+        ? srcPath : srcPath + Path.SEPARATOR;
+    if (dstPath.length() > srcPath.length() && dstPath.startsWith(srcPrefix)
+        && isSameFS(qualSrc, qualDst)) {
+      throw new IOException("Cannot copy " + qualSrc
+          + " to its subdirectory " + qualDst);
     }
+  }
+
+  /**
+   * Strip trailing separators from a qualified path, except for the root.
+   * {@link Path#Path(URI)} preserves a trailing separator while the string
+   * constructor removes it, so normalize before comparing.
+   */
+  private static Path stripTrailingSeparator(Path path) {
+    URI uri = path.toUri();
+    String uriPath = uri.getPath();
+    if (!uriPath.endsWith(Path.SEPARATOR) || path.isRoot()) {
+      return path;
+    }
+    return new Path(uri.getScheme(), uri.getAuthority(), uriPath);
   }
   
   /**
-   * Are qualSrc and qualDst of the same file system?
-   * @param qualPath1 - fully qualified path
-   * @param qualPath2 - fully qualified path
-   * @return is same fs true,not false.
+   * Check whether the qualified paths are on the same file system. For
+   * equivalent host-based authorities use {@link AbstractFileSystem#checkPath}
+   * to account for host case and the file system's default port.
+   * <p>
+   * Host aliases are not normalized: paths that name the same host differently
+   * (for example {@code localhost} and {@code 127.0.0.1}) are treated as
+   * different file systems, so the copy dependency check is skipped for them.
+   * Mount-table indirection is not resolved either: a copy that reaches the
+   * same target through two different mounts is not detected as a self copy.
+   * @param qualSrc fully qualified source path
+   * @param qualDst fully qualified destination path
+   * @return true if the two paths are on the same file system, else false.
+   * @throws IOException if the source file system cannot be created.
    */
-  private static boolean isSameFS(Path qualPath1, Path qualPath2) {
-    URI srcUri = qualPath1.toUri();
-    URI dstUri = qualPath2.toUri();
-    return (srcUri.getScheme().equals(dstUri.getScheme()) && 
-        !(srcUri.getAuthority() != null && dstUri.getAuthority() != null && srcUri
-        .getAuthority().equals(dstUri.getAuthority())));
+  private boolean isSameFS(Path qualSrc, Path qualDst) throws IOException {
+    URI srcUri = qualSrc.toUri();
+    URI dstUri = qualDst.toUri();
+    String scheme = srcUri.getScheme();
+    if (!scheme.equalsIgnoreCase(dstUri.getScheme())) {
+      return false;
+    }
+
+    // User info can identify a namespace (for example, an ABFS container).
+    // ViewFS mount tables are keyed by the entire authority.
+    String srcHost = srcUri.getHost();
+    if (!Objects.equals(srcUri.getAuthority(), dstUri.getAuthority())
+        && (FsConstants.VIEWFS_SCHEME.equalsIgnoreCase(scheme)
+            || srcHost == null || !srcHost.equalsIgnoreCase(dstUri.getHost())
+            || !Objects.equals(srcUri.getUserInfo(), dstUri.getUserInfo()))) {
+      // FileContext can route both paths to the same default FS even when
+      // their authorities name different namespaces.
+      return isPathOnDefaultFS(qualSrc) && isPathOnDefaultFS(qualDst);
+    }
+
+    try {
+      getFSofPath(qualSrc).checkPath(qualDst);
+      return true;
+    } catch (InvalidPathException e) {
+      return false;
+    }
   }
 
   /**
