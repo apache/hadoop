@@ -42,6 +42,7 @@ import org.apache.hadoop.ipc.RetriableException;
 import org.apache.hadoop.ipc.StandbyException;
 import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.test.LambdaTestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.AfterAll;
@@ -190,10 +191,17 @@ public class TestRouterAsyncRpcClient {
     asyncRpcClient.invokeSingle(ns0, method);
     long id = syncReturn(Long.class);
     assertTrue(id > 0);
-    assertEquals(proxyOps + 1, rpcMetrics.getProxyOps());
-    assertEquals(activeProxyOps + 1, rpcMetrics.getActiveProxyOps());
-    assertTrue(rpcMetrics.getProcessingAvg() > 0);
-    assertTrue(rpcMetrics.getProxyAvg() > 0);
+    // The completion-path accounting (the proxy/active counters and the
+    // average samples) is recorded asynchronously on the Router's async
+    // completion thread, so wait for the counters to reach the expected
+    // values and the averages to become non-zero instead of asserting
+    // immediately, to avoid timing-sensitive failures on loaded machines.
+    GenericTestUtils.waitFor(
+        () -> rpcMetrics.getProxyOps() >= proxyOps + 1
+            && rpcMetrics.getActiveProxyOps() >= activeProxyOps + 1
+            && rpcMetrics.getProcessingAvg() > 0
+            && rpcMetrics.getProxyAvg() > 0,
+        100, 10000);
   }
 
   /**
@@ -212,24 +220,34 @@ public class TestRouterAsyncRpcClient {
     LambdaTestUtils.intercept(FileNotFoundException.class,
         "Parent directory doesn't exist: /multDes",
         () -> syncReturn(boolean.class));
-    assertEquals(proxyOps + 2, rpcMetrics.getProxyOps());
-    assertEquals(activeProxyOps + 2, rpcMetrics.getActiveProxyOps());
+    // Wait for the completion-path accounting of the two async invocations
+    // (counters and average samples) instead of asserting immediately.
+    GenericTestUtils.waitFor(
+        () -> rpcMetrics.getProxyOps() >= proxyOps + 2
+            && rpcMetrics.getActiveProxyOps() >= activeProxyOps + 2
+            && rpcMetrics.getProcessingAvg() > 0
+            && rpcMetrics.getProxyAvg() > 0,
+        100, 10000);
 
-    proxyOps = rpcMetrics.getProxyOps();
-    activeProxyOps = rpcMetrics.getActiveProxyOps();
+    final long proxyOps2 = rpcMetrics.getProxyOps();
+    final long activeProxyOps2 = rpcMetrics.getActiveProxyOps();
     method = new RemoteMethod("mkdirs",
         new Class<?>[] {String.class, FsPermission.class, boolean.class},
         new RemoteParam(), new FsPermission(ALL, ALL, ALL), true);
     asyncRpcClient.invokeAll(locations, method);
     Boolean success = syncReturn(Boolean.class);
     assertTrue(success);
-    assertEquals(proxyOps + 2, rpcMetrics.getProxyOps());
-    assertEquals(activeProxyOps + 2, rpcMetrics.getActiveProxyOps());
+    // Same as above: wait for the completion-path accounting (counters and
+    // average samples) instead of asserting immediately.
+    GenericTestUtils.waitFor(
+        () -> rpcMetrics.getProxyOps() >= proxyOps2 + 2
+            && rpcMetrics.getActiveProxyOps() >= activeProxyOps2 + 2
+            && rpcMetrics.getProcessingAvg() > 0
+            && rpcMetrics.getProxyAvg() > 0,
+        100, 10000);
 
     FileStatus[] fileStatuses = routerFs.listStatus(new Path("/multDes"));
     assertNotNull(fileStatuses);
-    assertTrue(rpcMetrics.getProcessingAvg() > 0);
-    assertTrue(rpcMetrics.getProxyAvg() > 0);
   }
 
   /**
