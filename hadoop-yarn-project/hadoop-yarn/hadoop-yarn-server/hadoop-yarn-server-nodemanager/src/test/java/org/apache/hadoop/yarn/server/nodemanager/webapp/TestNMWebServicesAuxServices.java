@@ -20,7 +20,10 @@ package org.apache.hadoop.yarn.server.nodemanager.webapp;
 
 import static org.apache.hadoop.yarn.webapp.WebServicesTestUtils.assertResponseStatusCode;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
@@ -31,6 +34,7 @@ import java.util.Arrays;
 import java.util.Date;
 
 import javax.ws.rs.BadRequestException;
+import javax.ws.rs.client.Entity;
 import javax.ws.rs.core.MediaType;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -52,6 +56,7 @@ import org.apache.hadoop.yarn.server.nodemanager.NodeManager;
 import org.apache.hadoop.yarn.server.nodemanager.ResourceView;
 import org.apache.hadoop.yarn.server.nodemanager.containermanager.AuxServices;
 import org.apache.hadoop.yarn.server.nodemanager.containermanager.records.AuxServiceRecord;
+import org.apache.hadoop.yarn.server.nodemanager.containermanager.records.AuxServiceRecords;
 import org.apache.hadoop.yarn.server.nodemanager.health.NodeHealthCheckerService;
 import org.apache.hadoop.yarn.server.nodemanager.webapp.WebServer.NMWebApp;
 import org.apache.hadoop.yarn.server.nodemanager.webapp.jsonprovider.NMJsonProvider;
@@ -66,6 +71,7 @@ import org.codehaus.jettison.json.JSONObject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
@@ -158,6 +164,8 @@ public class TestNMWebServicesAuxServices extends JerseyTestBase {
       WebApp nmWebApp = new NMWebApp(resourceView, aclsManager, dirsHandler);
       final HttpServletRequest request = mock(HttpServletRequest.class);
       when(request.getQueryString()).thenReturn("?user.name=user&nm.id=localhost:1111");
+      when(request.getRemoteUser()).thenReturn("user");
+      when(request.getUserPrincipal()).thenReturn(() -> "user");
       final HttpServletResponse response = mock(HttpServletResponse.class);
       bind(nmContext).to(Context.class).named("nm");
       bind(nmWebApp).to(WebApp.class).named("webapp");
@@ -300,6 +308,108 @@ public class TestNMWebServicesAuxServices extends JerseyTestBase {
       WebServicesTestUtils.checkStringMatch("exception classname",
           "org.apache.hadoop.yarn.webapp.BadRequestException", classname);
     }
+  }
+
+  @Test
+  public void testNodeAuxServicesPutJacksonShape() throws Exception {
+    AuxServices auxServices = mock(AuxServices.class);
+    when(auxServices.isManifestEnabled()).thenReturn(true);
+    nmContext.setAuxServices(auxServices);
+
+    // The Jackson-shaped request body 3.4-era clients post, identical to the
+    // auxiliary-service manifest file format.
+    String body = "{\"services\":[{\"name\":\"name1\",\"version\":\"1\","
+        + "\"description\":\"desc1\",\"launch_time\":123,"
+        + "\"configuration\":{\"properties\":{\"key1\":\"val1\"}}}]}";
+
+    Response response = targetWithJsonObject().path("ws").path("v1")
+        .path("node").path(AUX_SERVICES_PATH)
+        .request(MediaType.APPLICATION_JSON)
+        .put(Entity.entity(body, MediaType.APPLICATION_JSON_TYPE));
+    assertResponseStatusCode(Response.Status.OK, response.getStatusInfo());
+
+    // The parsed services must reach AuxServices.reload non-empty; an empty
+    // list would stop every loaded auxiliary service, including shuffle.
+    ArgumentCaptor<AuxServiceRecords> servicesCaptor =
+        ArgumentCaptor.forClass(AuxServiceRecords.class);
+    verify(auxServices).reload(servicesCaptor.capture());
+    AuxServiceRecords parsed = servicesCaptor.getValue();
+    assertEquals(1, parsed.getServices().size(),
+        "PUT body parsed to an empty services list");
+    AuxServiceRecord service = parsed.getServices().get(0);
+    assertEquals("name1", service.getName());
+    assertEquals("1", service.getVersion());
+    assertEquals("desc1", service.getDescription());
+    assertEquals(new Date(123L), service.getLaunchTime());
+    assertEquals("val1", service.getConfiguration().getProperty("key1"));
+  }
+
+  @Test
+  public void testNodeAuxServicesPutUnknownFieldTolerated() throws Exception {
+    AuxServices auxServices = mock(AuxServices.class);
+    when(auxServices.isManifestEnabled()).thenReturn(true);
+    nmContext.setAuxServices(auxServices);
+
+    // The REST path must tolerate fields outside the AuxServiceRecord schema
+    // exactly like the manifest-file path in AuxServices does
+    // (FAIL_ON_UNKNOWN_PROPERTIES disabled), so both paths accept the same
+    // wire format.
+    String body = "{\"services\":[{\"name\":\"name1\",\"version\":\"1\","
+        + "\"unknown_field\":\"ignored\"}]}";
+
+    Response response = targetWithJsonObject().path("ws").path("v1")
+        .path("node").path(AUX_SERVICES_PATH)
+        .request(MediaType.APPLICATION_JSON)
+        .put(Entity.entity(body, MediaType.APPLICATION_JSON_TYPE));
+    assertResponseStatusCode(Response.Status.OK, response.getStatusInfo());
+
+    ArgumentCaptor<AuxServiceRecords> servicesCaptor =
+        ArgumentCaptor.forClass(AuxServiceRecords.class);
+    verify(auxServices).reload(servicesCaptor.capture());
+    AuxServiceRecords parsed = servicesCaptor.getValue();
+    assertEquals(1, parsed.getServices().size(),
+        "PUT body parsed to an empty services list");
+    assertEquals("name1", parsed.getServices().get(0).getName());
+  }
+
+  @Test
+  public void testNodeAuxServicesPutMalformedBody() throws Exception {
+    AuxServices auxServices = mock(AuxServices.class);
+    when(auxServices.isManifestEnabled()).thenReturn(true);
+    nmContext.setAuxServices(auxServices);
+
+    // A syntactically invalid body must not reach AuxServices.reload and must
+    // produce the GenericExceptionHandler JSON error contract, the same
+    // behavior clients see when posting a corrupt auxiliary-service manifest
+    // over REST.
+    String body = "{\"services\":";
+
+    Response response = targetWithJsonObject().path("ws").path("v1")
+        .path("node").path(AUX_SERVICES_PATH)
+        .request(MediaType.APPLICATION_JSON)
+        .put(Entity.entity(body, MediaType.APPLICATION_JSON_TYPE));
+
+    // Jackson's JsonEOFException (an IOException) propagates out of
+    // NMJsonProvider.readFrom and is mapped by GenericExceptionHandler to a
+    // NOT_FOUND JSON RemoteException.
+    assertResponseStatusCode(Response.Status.NOT_FOUND, response.getStatusInfo());
+    assertEquals(MediaType.APPLICATION_JSON_TYPE + ";" + JettyUtils.UTF_8,
+        response.getMediaType().toString());
+    JSONObject msg = response.readEntity(JSONObject.class);
+    JSONObject exception = msg.getJSONObject("RemoteException");
+    assertEquals(3, exception.length(), "incorrect number of elements");
+    String message = exception.getString("message");
+    String type = exception.getString("exception");
+    String classname = exception.getString("javaClassName");
+    WebServicesTestUtils.checkStringContains("exception message",
+        "Unexpected end-of-input within/between Object entries", message);
+    WebServicesTestUtils.checkStringMatch("exception type",
+        "JsonEOFException", type);
+    WebServicesTestUtils.checkStringMatch("exception classname",
+        "com.fasterxml.jackson.core.io.JsonEOFException", classname);
+
+    // The malformed body must never reach the auxiliary service reload.
+    verify(auxServices, never()).reload(any());
   }
 
   public void verifyAuxServicesInfoXML(NodeList nodes, AuxServiceRecord...

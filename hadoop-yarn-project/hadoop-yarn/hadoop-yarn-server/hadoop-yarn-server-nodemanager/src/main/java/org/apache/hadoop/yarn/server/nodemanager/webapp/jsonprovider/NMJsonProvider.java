@@ -18,6 +18,12 @@
 
 package org.apache.hadoop.yarn.server.nodemanager.webapp.jsonprovider;
 
+import java.io.IOException;
+import java.io.InputStream;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.hadoop.yarn.server.nodemanager.containermanager.records.AuxServiceRecords;
 import org.apache.hadoop.yarn.server.nodemanager.webapp.dao.NMDeviceResourceInfo;
 import org.apache.hadoop.yarn.server.nodemanager.webapp.dao.gpu.NMGpuResourceInfo;
 import org.apache.hadoop.yarn.server.webapp.dao.ContainerLogsInfoes;
@@ -60,10 +66,58 @@ import java.lang.reflect.Type;
 @Consumes(MediaType.APPLICATION_JSON)
 public class NMJsonProvider extends MOXyJsonProvider {
 
+  /**
+   * Parses request bodies of Jackson-annotated POJOs (currently
+   * {@link AuxServiceRecords}). Unknown properties are tolerated,
+   * mirroring the configuration used to parse auxiliary-service manifest
+   * files in {@code AuxServices}, so both paths accept the same wire
+   * format. This duplicates the manifest mapper configuration set in
+   * {@code AuxServices}' constructor
+   * (AuxServices.java: {@code mapper.configure(
+   * DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)}); if either
+   * mapper's deserialization configuration changes, update both so the
+   * REST PUT path and the manifest-file path keep accepting the same
+   * wire format.
+   */
+  private static final ObjectMapper JACKSON_MAPPER = new ObjectMapper()
+      .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
   private boolean isRootElementNeeded(Class<?> type) {
     return !type.equals(ContainerLogsInfoes.class)
         && !type.equals(NMGpuResourceInfo.class)
         && !type.equals(NMDeviceResourceInfo.class);
+  }
+
+  /**
+   * {@code AuxServiceRecords} is a plain Jackson-annotated POJO with no JAXB
+   * metadata; its JSON shape is the plain {@code {"services":[...]}} map that
+   * auxiliary-service manifest files use. Reading it through MOXy's
+   * root-wrapped JAXB notation does not map the incoming JSON to the declared
+   * type, so it is parsed with Jackson instead.
+   */
+  private boolean isJacksonParsed(Class<?> type) {
+    return type.equals(AuxServiceRecords.class);
+  }
+
+  @Override
+  public boolean isReadable(Class<?> type, Type genericType,
+      Annotation[] annotations, MediaType mediaType) {
+    if (isJacksonParsed(type)) {
+      return true;
+    }
+    return super.isReadable(type, genericType, annotations, mediaType);
+  }
+
+  @Override
+  public Object readFrom(Class<Object> type, Type genericType,
+      Annotation[] annotations, MediaType mediaType,
+      MultivaluedMap<String, String> httpHeaders, InputStream entityStream)
+      throws IOException {
+    if (isJacksonParsed(type)) {
+      return JACKSON_MAPPER.readValue(entityStream, type);
+    }
+    return super.readFrom(type, genericType, annotations, mediaType,
+        httpHeaders, entityStream);
   }
 
   @Override
