@@ -181,6 +181,11 @@ public class DFSConfigKeys extends CommonConfigurationKeys {
   public static final long DFS_DATANODE_REPLICA_CACHE_EXPIRY_TIME_DEFAULT =
       300000;
 
+  public static final String DFS_DATANODE_REPLICA_METADATA_LENGTH_PRELOAD_ENABLED_KEY =
+      "dfs.datanode.replica.metadata-length.preload.enabled";
+  public static final boolean
+      DFS_DATANODE_REPLICA_METADATA_LENGTH_PRELOAD_ENABLED_DEFAULT = false;
+
   // This setting is for testing/internal use only.
   public static final String  DFS_DATANODE_DUPLICATE_REPLICA_DELETION = "dfs.datanode.duplicate.replica.deletion";
   public static final boolean DFS_DATANODE_DUPLICATE_REPLICA_DELETION_DEFAULT = true;

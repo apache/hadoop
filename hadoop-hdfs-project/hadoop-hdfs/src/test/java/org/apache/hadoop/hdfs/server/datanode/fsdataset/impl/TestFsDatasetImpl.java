@@ -31,6 +31,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 import org.apache.hadoop.fs.DF;
+import org.apache.hadoop.fs.GetSpaceUsed;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockManager;
 import org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector;
 import org.apache.hadoop.hdfs.server.datanode.DataSetLockManager;
@@ -54,6 +55,7 @@ import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.hdfs.MiniDFSCluster;
 import org.apache.hadoop.hdfs.client.impl.BlockReaderTestUtil;
 import org.apache.hadoop.hdfs.protocol.Block;
+import org.apache.hadoop.hdfs.protocol.BlockListAsLongs;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
 import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.hdfs.protocol.LocatedBlock;
@@ -65,6 +67,7 @@ import org.apache.hadoop.hdfs.server.datanode.DNConf;
 import org.apache.hadoop.hdfs.server.datanode.DataNode;
 import org.apache.hadoop.hdfs.server.datanode.DataNodeTestUtils;
 import org.apache.hadoop.hdfs.server.datanode.DataStorage;
+import org.apache.hadoop.hdfs.server.datanode.DatanodeUtil;
 import org.apache.hadoop.hdfs.server.datanode.FinalizedReplica;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaHandler;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaInfo;
@@ -90,6 +93,9 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import java.io.File;
@@ -99,12 +105,15 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.FS_DU_INTERVAL_KEY;
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.FS_GETSPACEUSED_CLASSNAME;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_BLOCK_SIZE_KEY;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_DN_CACHED_DFSUSED_CHECK_INTERVAL_MS;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_DATANODE_SCAN_PERIOD_HOURS_KEY;
@@ -1699,6 +1708,88 @@ public class TestFsDatasetImpl {
     for (File f : cacheFiles) {
       assertTrue(f.exists());
     }
+  }
+
+  @ParameterizedTest(name = "setting={0}, fromCache={1}, "
+      + "replicaSpaceUsage={2}, expectPreload={3}")
+  @CsvSource(value = {
+      "unset, false, true, false",
+      "false, false, true, false",
+      "true, false, true, true",
+      "true, true, true, true",
+      "true, false, false, false"
+  }, nullValues = "unset")
+  public void testPreloadFinalizedReplicaMetadataLength(String setting,
+      boolean fromReplicaCache, boolean useReplicaSpaceUsage,
+      boolean expectPreload, @TempDir File bpDir) throws IOException {
+    Configuration sliceConf = new HdfsConfiguration(conf);
+    sliceConf.unset(DFSConfigKeys.DFS_DATANODE_REPLICA_CACHE_ROOT_DIR_KEY);
+    sliceConf.setLong(FS_DU_INTERVAL_KEY, 0);
+    if (useReplicaSpaceUsage) {
+      sliceConf.setClass(FS_GETSPACEUSED_CLASSNAME,
+          ReplicaCachingGetSpaceUsed.class, GetSpaceUsed.class);
+    } else {
+      sliceConf.unset(FS_GETSPACEUSED_CLASSNAME);
+    }
+    if (setting != null) {
+      sliceConf.set(
+          DFSConfigKeys.DFS_DATANODE_REPLICA_METADATA_LENGTH_PRELOAD_ENABLED_KEY,
+          setting);
+    }
+
+    String bpid = BLOCK_POOL_IDS[0];
+    Block block = new Block(123L, 1L, 2L);
+    try (FsVolumeReferences volumes = dataset.getFsVolumeReferences()) {
+      FsVolumeImpl volume = (FsVolumeImpl) volumes.get(0);
+      BlockPoolSlice slice =
+          new BlockPoolSlice(bpid, volume, bpDir, sliceConf, new FakeTimer());
+      try {
+        File blockDir = DatanodeUtil.idToBlockDir(
+            slice.getFinalizedDir(), block.getBlockId());
+        Files.createDirectories(blockDir.toPath());
+        java.nio.file.Path metaFile = new File(blockDir,
+            DatanodeUtil.getMetaName(block.getBlockName(),
+                block.getGenerationStamp())).toPath();
+        Files.write(metaFile, new byte[32]);
+        if (fromReplicaCache) {
+          FinalizedReplica replica =
+              new FinalizedReplica(block, volume, blockDir);
+          File currentDir = new File(bpDir, DataStorage.STORAGE_DIR_CURRENT);
+          File cacheFile = new File(currentDir, "replicas");
+          try (OutputStream out = Files.newOutputStream(cacheFile.toPath())) {
+            BlockListAsLongs.encode(Collections.singletonList(replica))
+                .writeTo(out);
+          }
+        } else {
+          Files.write(new File(blockDir, block.getBlockName()).toPath(),
+              new byte[1]);
+        }
+
+        ReplicaMap replicas = new ReplicaMap();
+        slice.getVolumeMap(replicas, new RamDiskReplicaLruTracker());
+        ReplicaInfo replica = replicas.get(bpid, block);
+        assertNotNull(replica);
+        // A replica loaded with preloading enabled sees the original length.
+        Files.write(metaFile, new byte[64]);
+        assertEquals(expectPreload ? 32L : 64L, replica.getMetadataLength());
+      } finally {
+        slice.shutdown(null);
+      }
+    }
+  }
+
+  @Test
+  public void testPreloadMissingReplicaMetadata(@TempDir File blockDir)
+      throws IOException {
+    Block block = new Block(123L, 1L, 2L);
+    FinalizedReplica replica =
+        new FinalizedReplica(block, mock(FsVolumeImpl.class), blockDir);
+
+    assertEquals(0L, replica.getMetadataLength());
+    Files.write(new File(blockDir, DatanodeUtil.getMetaName(block.getBlockName(),
+        block.getGenerationStamp())).toPath(), new byte[32]);
+
+    assertEquals(32L, replica.getMetadataLength());
   }
 
   @Test

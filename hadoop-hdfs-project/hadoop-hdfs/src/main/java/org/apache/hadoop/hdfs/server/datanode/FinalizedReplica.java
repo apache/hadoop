@@ -147,7 +147,9 @@ public class FinalizedReplica extends LocalReplica {
 
   @Override
   public long getMetadataLength() {
-    if (metaLength < 0) {
+    // Retry a zero length: the metadata file may be temporarily unavailable
+    // or the replica's generation stamp may still point to the wrong file.
+    if (metaLength <= 0) {
       metaLength = (int)super.getMetadataLength();
     }
     return metaLength;

@@ -5140,6 +5140,17 @@
 </property>
 
 <property>
+  <name>dfs.datanode.replica.metadata-length.preload.enabled</name>
+  <value>false</value>
+  <description>
+    When using ReplicaCachingGetSpaceUsed, read finalized replicas' metadata
+    file lengths while loading the replica map. This moves the file length
+    lookups from the first space usage refresh into replica loading, which can
+    increase DataNode startup time.
+  </description>
+</property>
+
+<property>
   <name>dfs.ha.fencing.methods</name>
   <value></value>
   <description>
