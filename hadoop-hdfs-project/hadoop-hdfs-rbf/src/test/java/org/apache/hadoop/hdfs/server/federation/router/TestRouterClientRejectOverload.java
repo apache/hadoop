@@ -51,14 +51,15 @@ import org.apache.hadoop.hdfs.server.federation.MiniRouterDFSCluster.RouterConte
 import org.apache.hadoop.hdfs.server.federation.RouterConfigBuilder;
 import org.apache.hadoop.hdfs.server.federation.StateStoreDFSCluster;
 import org.apache.hadoop.hdfs.server.federation.metrics.FederationRPCMetrics;
+import org.apache.hadoop.hdfs.server.federation.resolver.ActiveNamenodeResolver;
 import org.apache.hadoop.hdfs.server.federation.resolver.FederationNamenodeContext;
+import org.apache.hadoop.hdfs.server.federation.resolver.FederationNamenodeServiceState;
 import org.apache.hadoop.hdfs.server.namenode.NameNode;
 import org.apache.hadoop.ipc.RemoteException;
 import org.apache.hadoop.ipc.StandbyException;
 import org.apache.hadoop.test.GenericTestUtils;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -367,6 +368,11 @@ public class TestRouterClientRejectOverload {
   @Test
   public void testNoNamenodesAvailableLongTimeWhenNsFailover() throws Exception {
     setupCluster(false, true);
+    // Stop the periodic cache refresh, so the routers only see the namenode
+    // states that this test loads explicitly
+    for (RouterContext routerContext : cluster.getRouters()) {
+      routerContext.getRouter().getStateStore().stopCacheUpdateService();
+    }
     transitionClusterNSToStandby(cluster);
     for (RouterContext routerContext : cluster.getRouters()) {
       // Manually trigger the heartbeat
@@ -378,8 +384,6 @@ public class TestRouterClientRejectOverload {
       // Update service cache
       routerContext.getRouter().getStateStore().refreshCaches(true);
     }
-    // Record the time after the router first updated the cache
-    long firstLoadTime = Time.now();
     List<MiniRouterDFSCluster.NamenodeContext> namenodes = cluster.getNamenodes();
 
     // Make sure all namenodes are in standby state
@@ -393,22 +397,31 @@ public class TestRouterClientRejectOverload {
 
     DFSClient routerClient = new DFSClient(new URI("hdfs://fed"), conf);
 
-    for (RouterContext routerContext : cluster.getRouters()) {
-      // Get the second namenode in the router cache and make it active
-      List<? extends FederationNamenodeContext> ns0 = routerContext.getRouter()
-              .getNamenodeResolver()
-              .getNamenodesForNameserviceId("ns0", false);
+    // Get the second namenode in the cache of router0 and make it active.
+    // Pick it only once: the routers may order the two standby namenodes
+    // differently, and picking per router can make both namenodes active.
+    ActiveNamenodeResolver router0Resolver = cluster.getRouters().get(0)
+        .getRouter().getNamenodeResolver();
+    List<? extends FederationNamenodeContext> ns0 =
+        router0Resolver.getNamenodesForNameserviceId("ns0", false);
+    String nsId = ns0.get(1).getNamenodeId();
+    cluster.switchToActive("ns0", nsId);
+    assertEquals(ACTIVE.ordinal(),
+        cluster.getNamenode("ns0", nsId).getNamenode().getNameNodeState());
 
-      String nsId = ns0.get(1).getNamenodeId();
-      cluster.switchToActive("ns0", nsId);
+    for (RouterContext routerContext : cluster.getRouters()) {
       // Manually trigger the heartbeat, but the router does not manually load the cache
       Collection<NamenodeHeartbeatService> heartbeatServices = routerContext
               .getRouter().getNamenodeHeartbeatServices();
       for (NamenodeHeartbeatService service : heartbeatServices) {
         service.periodicInvoke();
       }
-      assertEquals(ACTIVE.ordinal(),
-              cluster.getNamenode("ns0", nsId).getNamenode().getNameNodeState());
+    }
+
+    // The cache of router0 still records 2 standby namenodes
+    for (FederationNamenodeContext namenode :
+        router0Resolver.getNamenodesForNameserviceId("ns0", false)) {
+      assertEquals(FederationNamenodeServiceState.STANDBY, namenode.getState());
     }
 
     // Get router0 metrics
@@ -424,14 +437,7 @@ public class TestRouterClientRejectOverload {
      * and the next access will be successful.
      */
     routerClient.getFileInfo("/");
-    long successReadTime = Time.now();
     assertEquals(originalRouter0Failures + 1, rpcMetrics0.getProxyOpNoNamenodes());
-
-    /*
-     * access the active namenode without waiting for the router to update the cache,
-     * even if there are 2 standby states recorded in the router memory.
-     */
-    assertTrue(successReadTime - firstLoadTime < cluster.getCacheFlushInterval());
   }
 
 
