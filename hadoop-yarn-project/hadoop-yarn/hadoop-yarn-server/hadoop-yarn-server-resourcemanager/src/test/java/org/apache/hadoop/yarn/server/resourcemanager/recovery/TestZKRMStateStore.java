@@ -653,7 +653,7 @@ public class TestZKRMStateStore extends RMStateStoreTestBase {
     ApplicationAttemptId attemptIdRemoved = ApplicationAttemptId.fromString(
         "appattempt_1352994193343_0002_000001");
     ApplicationId appIdRemoved = attemptIdRemoved.getApplicationId();
-    storeApp(store, appIdRemoved, submitTime, startTime);
+    storeApp(store, dispatcher, appIdRemoved, submitTime, startTime);
     storeAttempt(store, attemptIdRemoved,
         "container_1352994193343_0002_01_000001", null, null, dispatcher);
 
