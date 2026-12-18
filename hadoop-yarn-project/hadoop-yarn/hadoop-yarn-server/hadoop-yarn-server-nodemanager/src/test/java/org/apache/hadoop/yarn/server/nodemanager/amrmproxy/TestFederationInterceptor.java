@@ -33,11 +33,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 import org.apache.hadoop.registry.client.api.RegistryOperations;
 import org.apache.hadoop.registry.client.impl.FSRegistryOperationsService;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.test.LambdaTestUtils;
 import org.apache.hadoop.util.Time;
 import org.apache.hadoop.yarn.api.protocolrecords.AllocateRequest;
@@ -207,6 +209,35 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
         .newInstance(subClusterId, SubClusterState.SC_UNREGISTERED));
   }
 
+  /**
+   * Wait for the async UAM registrations and heartbeats, whose callbacks write
+   * the UAM token to the registry or NMSS, so that none of these writes lands
+   * after the application is finished and its entries are cleaned up.
+   */
+  private void waitForAsyncTokenWrites() throws Exception {
+    waitForUAMRegistrations();
+    interceptor.drainAllAsyncQueue(true);
+  }
+
+  /**
+   * Wait for the async UAM registrations started by the previous allocate.
+   */
+  private void waitForUAMRegistrations() throws Exception {
+    for (Future<?> future : interceptor.getUamRegisterFutures().values()) {
+      future.get();
+    }
+  }
+
+  /**
+   * Recovery initializes the last response time of a recovered sub-cluster to
+   * (now - subClusterTimeOut), and getTimedOutSCs only counts it once more
+   * than subClusterTimeOut has passed, i.e. from the next millisecond.
+   */
+  private void waitForRecoveredSCTimedOut() throws Exception {
+    GenericTestUtils.waitFor(
+        () -> interceptor.getTimedOutSCs(false).size() == 1, 1, 10000);
+  }
+
   private List<Container> getContainersAndAssert(int numberOfResourceRequests,
       int numberOfAllocationExcepted) throws Exception {
     AllocateRequest allocateRequest = Records.newRecord(AllocateRequest.class);
@@ -224,6 +255,10 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
     assertNotNull(allocateResponse, "allocate() returned null response");
     checkAMRMToken(allocateResponse.getAMRMToken());
     lastResponseId = allocateResponse.getResponseId();
+
+    // The first allocate launches UAMs in new sub-clusters asynchronously.
+    // Wait for them, so that the heartbeats below do not race with the launch
+    waitForUAMRegistrations();
 
     containers.addAll(allocateResponse.getAllocatedContainers());
     LOG.info("Number of allocated containers in the original request: "
@@ -596,7 +631,7 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
 
       assertEquals(1, interceptor.getUnmanagedAMPoolSize());
       // SC1 should be initialized to be timed out
-      assertEquals(1, interceptor.getTimedOutSCs(true).size());
+      waitForRecoveredSCTimedOut();
 
       // The first allocate call expects a fail-over exception and re-register
       try {
@@ -615,6 +650,9 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
 
       // Release all containers
       releaseContainersAndAssert(containers);
+
+      // Wait for async token writes to finish before the cleanup is checked
+      waitForAsyncTokenWrites();
 
       // Finish the application
       FinishApplicationMasterRequest finishReq =
@@ -877,7 +915,7 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
       // Should re-attach secondaries and get the three running containers
       assertEquals(1, interceptor.getUnmanagedAMPoolSize());
       // SC1 should be initialized to be timed out
-      assertEquals(1, interceptor.getTimedOutSCs(true).size());
+      waitForRecoveredSCTimedOut();
       assertEquals(numberOfContainers,
           registerResponse.getContainersFromPreviousAttempts().size());
 
@@ -1151,6 +1189,9 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
       assertEquals(1, interceptor.getUnmanagedAMPoolSize());
       assertEquals(numberOfContainers, containers.size());
 
+      // Wait for async token writes to finish before the cleanup is checked
+      waitForAsyncTokenWrites();
+
       // Finish the application
       FinishApplicationMasterRequest finishReq =
           Records.newRecord(FinishApplicationMasterRequest.class);
@@ -1215,6 +1256,9 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
       finishReq.setDiagnostics("");
       finishReq.setTrackingUrl("");
       finishReq.setFinalApplicationStatus(FinalApplicationStatus.FAILED);
+
+      // Wait for async token writes to finish before the cleanup is checked
+      waitForAsyncTokenWrites();
 
       // Check Registry Applications
       // At this time, the Application should not be cleaned up because the state is not SUCCESS.
