@@ -50,6 +50,7 @@ import org.apache.hadoop.yarn.util.Records;
 import org.apache.zookeeper.data.Stat;
 import org.apache.zookeeper.server.DataNode;
 import org.apache.zookeeper.server.DataTree;
+import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -425,10 +426,28 @@ public class TestZookeeperFederationStateStore extends FederationStateStoreBaseT
         .getDeclaredMethod("getMain");
     getMain.setAccessible(true);
     Object main = getMain.invoke(testingZooKeeperServer);
-    Method getZkServer = main.getClass().getDeclaredMethod("getZkServer");
-    getZkServer.setAccessible(true);
-    ZooKeeperServer zkServer = (ZooKeeperServer) getZkServer.invoke(main);
-    return zkServer.getZKDatabase().getDataTree();
+    return getZooKeeperServer(main).getZKDatabase().getDataTree();
+  }
+
+  /**
+   * Curator's test server runs ZooKeeper through a different main depending
+   * on the Curator and ZooKeeper versions: when ZooKeeper offers its embedded
+   * server, newer Curator releases use an adapter exposing the server's
+   * connection factory; otherwise the standalone main exposes the server.
+   */
+  private static ZooKeeperServer getZooKeeperServer(Object main)
+      throws Exception {
+    try {
+      Method getServerCnxnFactory =
+          main.getClass().getMethod("getServerCnxnFactory");
+      ServerCnxnFactory factory =
+          (ServerCnxnFactory) getServerCnxnFactory.invoke(main);
+      return factory.getZooKeeperServer();
+    } catch (NoSuchMethodException e) {
+      Method getZkServer = main.getClass().getDeclaredMethod("getZkServer");
+      getZkServer.setAccessible(true);
+      return (ZooKeeperServer) getZkServer.invoke(main);
+    }
   }
 
   private RouterStoreToken getStoreTokenFromZK(String nodePath)
