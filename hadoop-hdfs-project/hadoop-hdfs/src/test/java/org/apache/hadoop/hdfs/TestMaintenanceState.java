@@ -629,6 +629,8 @@ public class TestMaintenanceState extends AdminStatesBaseTest {
     final FSNamesystem ns = getCluster().getNamesystem(0);
 
     writeFile(fileSys, file, repl, 1);
+    DFSTestUtil.waitForReplication((DistributedFileSystem) fileSys, file,
+        (short) repl, 10000);
     final DatanodeInfo[] nodes = getFirstBlockReplicasDatanodeInfos(fileSys,
         file);
     String maintenanceDNUuid = nodes[0].getDatanodeUuid();
