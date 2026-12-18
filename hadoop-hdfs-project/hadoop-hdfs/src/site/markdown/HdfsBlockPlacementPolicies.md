@@ -188,7 +188,7 @@ For more details check [HDFS-15288](https://issues.apache.org/jira/browse/HDFS-1
 
 ## BlockPlacementPolicyErasureCoding
 
-Erasure-coded block groups can be governed by a different policy that replicated blocks.
+Erasure-coded block groups can be governed by a different policy than replicated blocks.
 
 `BlockPlacementPolicyErasureCoding` is an opt-in policy for erasure-coded block
 groups, which use `BlockPlacementPolicyRackFaultTolerant` by default. To enable it:
