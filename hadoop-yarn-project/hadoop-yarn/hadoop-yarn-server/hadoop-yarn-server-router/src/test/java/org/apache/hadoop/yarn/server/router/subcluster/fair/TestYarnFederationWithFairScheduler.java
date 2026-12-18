@@ -299,26 +299,39 @@ public class TestYarnFederationWithFairScheduler {
     Response routerResponse = TestFederationSubCluster.performCall(ROUTER_WEB_ADDRESS,
         RM_WEB_SERVICE_PATH + format(NODE_RESOURCE, rm1NodeId),
         null, null, resourceOption, POST);
-    ResourceInfo totalResource = routerResponse.readEntity(ResourceInfo.class);
-    assertEquals(resource.getMemorySize(), totalResource.getMemorySize());
-    assertEquals(resource.getVirtualCores(), totalResource.getvCores());
+    assertEquals(SC_OK, routerResponse.getStatus());
+    assertNotNull(routerResponse.readEntity(ResourceInfo.class));
 
-    // assert updated memory and cores
-    NodeInfo nodeInfo1 = TestFederationSubCluster.performGetCalls(ROUTER_WEB_ADDRESS,
-        RM_WEB_SERVICE_PATH + format(NODES_NODEID, rm1NodeId),
-        NodeInfo.class, null, null);
-    assertEquals(4096, nodeInfo1.getTotalResource().getMemorySize());
-    assertEquals(5, nodeInfo1.getTotalResource().getvCores());
+    // The RM applies the update asynchronously: AdminService#updateNodeResource only
+    // dispatches an RMNodeResourceUpdateEvent, and the POST response carries the node's
+    // total resource at that moment. Wait until the node reports the new resource.
+    waitForNodeTotalResource(rm1NodeId, resource);
 
+    // Restore the original resource; testMetricsInfo expects it.
     Resource resource2 = Resource.newInstance(4096, 8);
     ResourceOptionInfo resourceOption2 = new ResourceOptionInfo(
         ResourceOption.newInstance(resource2, 1000));
     Response routerResponse2 = TestFederationSubCluster.performCall(ROUTER_WEB_ADDRESS,
         RM_WEB_SERVICE_PATH + format(NODE_RESOURCE, rm1NodeId),
         null, null, resourceOption2, POST);
-    ResourceInfo totalResource2 = routerResponse2.readEntity(ResourceInfo.class);
-    assertEquals(resource2.getMemorySize(), totalResource2.getMemorySize());
-    assertEquals(resource2.getVirtualCores(), totalResource2.getvCores());
+    assertEquals(SC_OK, routerResponse2.getStatus());
+    assertNotNull(routerResponse2.readEntity(ResourceInfo.class));
+    waitForNodeTotalResource(rm1NodeId, resource2);
+  }
+
+  private static void waitForNodeTotalResource(String nodeId, Resource expected)
+      throws TimeoutException, InterruptedException {
+    GenericTestUtils.waitFor(() -> {
+      try {
+        NodeInfo nodeInfo = TestFederationSubCluster.performGetCalls(ROUTER_WEB_ADDRESS,
+            RM_WEB_SERVICE_PATH + format(NODES_NODEID, nodeId), NodeInfo.class, null, null);
+        ResourceInfo totalResource = nodeInfo.getTotalResource();
+        return totalResource.getMemorySize() == expected.getMemorySize()
+            && totalResource.getvCores() == expected.getVirtualCores();
+      } catch (IOException | InterruptedException e) {
+        throw new RuntimeException(e);
+      }
+    }, 100, 10 * 1000);
   }
 
   @Test
