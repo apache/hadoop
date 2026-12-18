@@ -32,6 +32,7 @@ import org.apache.hadoop.hdfs.AddBlockFlag;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdfs.protocol.BlockStoragePolicy;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
+import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
 import org.apache.hadoop.net.NetworkTopology;
 import org.apache.hadoop.net.Node;
 
@@ -123,6 +124,36 @@ public abstract class BlockPlacementPolicy {
    */
   public abstract BlockPlacementStatus verifyBlockPlacement(
       DatanodeInfo[] locs, int numOfReplicas);
+
+  /**
+   * Verify an EC group using the internal-block index at each location.
+   * Policies that do not need index information use their location-only check.
+   */
+  public BlockPlacementStatus verifyBlockPlacement(DatanodeInfo[] locs,
+      byte[] indices, int totalInternalBlocks, ErasureCodingPolicy ecPolicy) {
+    return verifyBlockPlacement(locs, totalInternalBlocks);
+  }
+
+  /**
+   * Whether this policy enables index-aware rack-loss repair for this topology
+   * and EC policy. The default preserves location-only repair and deletion.
+   * Policies enabling this must implement index-aware verification and the
+   * observed-placement safety comparison used to protect repair copies.
+   */
+  public boolean isEcRackFaultToleranceEnabled(
+      ErasureCodingPolicy ecPolicy) {
+    return false;
+  }
+
+  /**
+   * Whether an observed EC placement is less safe than another. Only reported
+   * copies may be passed here; planned targets cannot justify deletion.
+   */
+  public boolean isPlacementLessSafe(DatanodeInfo[] locs, byte[] indices,
+      DatanodeInfo[] otherLocs, byte[] otherIndices, int totalInternalBlocks,
+      int parityBlocks) {
+    return false;
+  }
 
   /**
    * Select the excess replica storages for deletion based on either
