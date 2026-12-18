@@ -968,26 +968,27 @@ public class TestDirectoryScanner {
       assertTrue(ratio <= 10f, "Throttle is too restrictive");
       assertTrue(tailFreeRatio >= 7f, "Throttle is too permissive");
 
-      // Test with a different limit
+      // Test with a different limit. On fast disks a volume scans in a couple
+      // of hundred ms, so use a limit every volume exceeds several times.
       conf.setInt(
           DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THROTTLE_LIMIT_MS_PER_SEC_KEY,
-          200);
+          50);
       ratio = 0.0f;
       tailFreeRatio = 0.0f;
       retries = maxRetries;
 
-      while ((retries > 0) && ((tailFreeRatio < 2.75f) || (ratio > 4.5f))) {
+      while ((retries > 0) && ((tailFreeRatio < 15f) || (ratio > 21f))) {
         scanner = new DirectoryScanner(fds, conf);
         ratio = runThrottleTest(blocks);
-        tailFreeRatio = getTailFreeRatio(200);
+        tailFreeRatio = getTailFreeRatio(50);
         retries -= 1;
       }
 
-      // Waiting should be about 4x running.
+      // Waiting should be about 19x running.
       LOG.info("RATIO: " + ratio + ", without the unthrottled tail: "
           + tailFreeRatio);
-      assertTrue(ratio <= 4.5f, "Throttle is too restrictive");
-      assertTrue(tailFreeRatio >= 2.75f, "Throttle is too permissive");
+      assertTrue(ratio <= 21f, "Throttle is too restrictive");
+      assertTrue(tailFreeRatio >= 15f, "Throttle is too permissive");
 
       // Test with more than 1 thread
       conf.setInt(DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THREADS_KEY, 3);
@@ -1145,7 +1146,9 @@ public class TestDirectoryScanner {
    * it runs after its last sleep (less than the limit) is never followed by a
    * sleep. When a scan lasts only a few throttle periods, as it does on fast
    * disks, that tail alone makes the waiting/running ratio look too
-   * permissive. Return the ratio with one limit per volume left out.
+   * permissive. Return the ratio with one limit per volume left out, or 0 if
+   * the scan did not run longer than that, so the caller's lower bound fails
+   * when the workload is too small to exercise the throttle.
    */
   private float getTailFreeRatio(long limitMsPerSec) throws IOException {
     final int numVolumes;
@@ -1154,9 +1157,7 @@ public class TestDirectoryScanner {
     }
     final long running =
         scanner.timeRunningMs.get() - numVolumes * limitMsPerSec;
-    // A scan that ran no longer than the limit never had to sleep.
-    return running > 0 ? (float) scanner.timeWaitingMs.get() / running
-        : Float.POSITIVE_INFINITY;
+    return running > 0 ? (float) scanner.timeWaitingMs.get() / running : 0f;
   }
 
   private void verifyAddition(long blockId, long genStamp, long size) {

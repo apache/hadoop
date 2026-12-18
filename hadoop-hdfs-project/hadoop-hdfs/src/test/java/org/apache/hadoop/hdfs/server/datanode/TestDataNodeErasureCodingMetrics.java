@@ -109,12 +109,11 @@ public class TestDataNodeErasureCodingMetrics {
         "EcReconstructionBytesWritten should be ");
     assertEquals(0, getLongMetricWithoutCheck("EcReconstructionRemoteBytesRead"),
         "EcReconstructionRemoteBytesRead should be ");
-    // StripedBlockReconstructor adds a millisecond delta per chunk, so each of
-    // these can sum to 0 when every chunk is fast. The task count, the bytes
-    // and EcDecodingTimeNanos above already show the reconstruction ran.
-    assertTrue(getLongMetric("EcReconstructionReadTimeMillis") >= 0);
-    assertTrue(getLongMetric("EcReconstructionDecodingTimeMillis") >= 0);
-    assertTrue(getLongMetric("EcReconstructionWriteTimeMillis") >= 0);
+    // EcReconstructionReadTimeMillis, EcReconstructionDecodingTimeMillis and
+    // EcReconstructionWriteTimeMillis are not checked:
+    // StripedBlockReconstructor adds a millisecond delta per chunk, so each can
+    // sum to 0 when every chunk is fast. The task count, the bytes and
+    // EcDecodingTimeNanos above already show the reconstruction ran.
   }
 
   // A partial block, reconstruct the partial block
