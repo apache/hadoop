@@ -348,6 +348,36 @@ public class TestZookeeperFederationStateStore extends FederationStateStoreBaseT
     }
   }
 
+  @Test
+  public void testRecoveryRefusesWrappedNegativeVersion() throws Exception {
+    ZookeeperFederationStateStore store =
+        new ZookeeperFederationStateStore();
+    store.init(storeConf());
+    try {
+      // The znode version has wrapped to a negative value other than the
+      // reserved one. Recovery can neither skip (the loop would spin on a
+      // cached version that never changes) nor rewrite the counter, so it
+      // must fail loudly and leave the znode untouched.
+      int valueBefore = counterValue(COUNTER_PATH);
+      seedCounterVersion(curatorTestingServer, COUNTER_PATH, -5);
+
+      InvocationTargetException e = assertThrows(
+          InvocationTargetException.class,
+          () -> recoveryMethod().invoke(store, counter(store), COUNTER_PATH));
+      assertTrue(e.getCause() instanceof IOException,
+          "recovery at a wrapped negative version must fail with an "
+              + "IOException, got " + e.getCause());
+
+      assertEquals(-5,
+          curatorFramework.checkExists().forPath(COUNTER_PATH).getVersion(),
+          "counter znode must not have been rewritten");
+      assertEquals(valueBefore, counterValue(COUNTER_PATH),
+          "counter value must not have changed");
+    } finally {
+      store.close();
+    }
+  }
+
   private static Configuration storeConf() {
     Configuration conf = new YarnConfiguration();
     conf.set(YarnConfiguration.FEDERATION_STATESTORE_ZK_ADDRESS,

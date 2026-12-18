@@ -1917,6 +1917,22 @@ public class ZookeeperFederationStateStore implements FederationStateStore {
             + " disappeared while recovering it from ZooKeeper's "
             + "reserved data version.");
       }
+      if (stat.getVersion() < 0 && stat.getVersion() != ZK_RESERVED_VERSION) {
+        // Another writer moving the znode off the reserved version takes
+        // it to version 0 or above, never to another negative version. A
+        // negative version here means the counter's cached version (-1)
+        // does not track the znode: Curator releases that order cached
+        // values by data version (before 5.7.0, see CURATOR-688) leave the
+        // cache at its uninitialized -1 once the znode version has wrapped
+        // negative.
+        // Skipping the write would retry forever, and writing would not
+        // move the cache either, so fail loudly instead.
+        throw new IOException("Shared counter znode " + path
+            + " is at data version " + stat.getVersion() + " while the "
+            + "counter's cached version is ZooKeeper's reserved value; "
+            + "the cache cannot follow a wrapped negative znode version, "
+            + "so the counter cannot be advanced or recovered.");
+      }
       if (stat.getVersion() != ZK_RESERVED_VERSION) {
         LOG.warn("Shared counter znode {} left ZooKeeper's reserved data "
             + "version while it was being recovered (now version {}); "
