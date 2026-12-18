@@ -252,6 +252,35 @@ public class TestZKDelegationTokenCounter extends ClientBaseWithFixes {
     }
   }
 
+  @Test
+  public void testRecoveryRefusesWrappedNegativeVersion() throws Exception {
+    Manager manager = new Manager(hostPort);
+    manager.startThreads();
+    try {
+      // The znode version has wrapped to a negative value other than the
+      // reserved one. Recovery can neither skip (the loop would spin on a
+      // cached version that never changes) nor rewrite the counter, so it
+      // must fail loudly and leave the znode untouched.
+      int valueBefore = counterValue(curator, COUNTER_PATH);
+      seedCounterVersion(COUNTER_PATH, -5);
+
+      InvocationTargetException e = assertThrows(
+          InvocationTargetException.class,
+          () -> recoveryMethod().invoke(manager, counter(manager),
+              MANAGER_COUNTER_PATH));
+      assertTrue(e.getCause() instanceof IOException,
+          "recovery at a wrapped negative version must fail with an "
+              + "IOException, got " + e.getCause());
+
+      assertEquals(-5, curator.checkExists().forPath(COUNTER_PATH).getVersion(),
+          "counter znode must not have been rewritten");
+      assertEquals(valueBefore, counterValue(curator, COUNTER_PATH),
+          "counter value must not have changed");
+    } finally {
+      manager.stopThreads();
+    }
+  }
+
   // The manager's recovery sees the namespace-relative counter path: its
   // curator client is chrooted at the manager root.
   private static final String MANAGER_COUNTER_PATH = "/ZKDTSMSeqNumRoot";
