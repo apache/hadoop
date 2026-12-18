@@ -374,6 +374,7 @@ public class RMStateStoreTestBase {
             "appDiagnostics", 123, 1234, appState.getCallerContext());
     appState2.attempts.putAll(appState.attempts);
     store.updateApplicationState(appState2);
+    waitNotify(dispatcher);
 
     ApplicationAttemptStateData oldAttemptState = attemptState;
     ApplicationAttemptStateData newAttemptState =
@@ -386,7 +387,7 @@ public class RMStateStoreTestBase {
             FinalApplicationStatus.SUCCEEDED, 100,
             oldAttemptState.getFinishTime(), new HashMap<>(), new HashMap<>(),
             0);
-    store.updateApplicationAttemptState(newAttemptState);
+    updateAttempt(store, dispatcher, newAttemptState);
 
     // test updating the state of an app/attempt whose initial state was not
     // saved.
@@ -400,6 +401,7 @@ public class RMStateStoreTestBase {
             appState.getStartTime(), appState.getUser(), dummyContext,
             RMAppState.FINISHED, "appDiagnostics", 123, 1234, null);
     store.updateApplicationState(dummyApp);
+    waitNotify(dispatcher);
 
     ApplicationAttemptId dummyAttemptId =
         ApplicationAttemptId.newInstance(dummyAppId, 6);
@@ -412,7 +414,7 @@ public class RMStateStoreTestBase {
             FinalApplicationStatus.SUCCEEDED, 111,
             oldAttemptState.getFinishTime(), new HashMap<>(), new HashMap<>(),
             0);
-    store.updateApplicationAttemptState(dummyAttempt);
+    updateAttempt(store, dispatcher, dummyAttempt);
 
     // let things settle down
     Thread.sleep(1000);
@@ -648,6 +650,7 @@ public class RMStateStoreTestBase {
   public void testDeleteStore(RMStateStoreHelper stateStoreHelper)
       throws Exception {
     RMStateStore store = stateStoreHelper.getRMStateStore();
+    store.setRMDispatcher(new TestDispatcher());
     ArrayList<RMApp> appList = createAndStoreApps(stateStoreHelper, store, 5);
     store.deleteStore();
     // verify apps deleted
@@ -659,6 +662,7 @@ public class RMStateStoreTestBase {
   public void testRemoveApplication(RMStateStoreHelper stateStoreHelper)
       throws Exception {
     RMStateStore store = stateStoreHelper.getRMStateStore();
+    store.setRMDispatcher(new TestDispatcher());
     int noOfApps = 2;
     ArrayList<RMApp> appList =
         createAndStoreApps(stateStoreHelper, store, noOfApps);
