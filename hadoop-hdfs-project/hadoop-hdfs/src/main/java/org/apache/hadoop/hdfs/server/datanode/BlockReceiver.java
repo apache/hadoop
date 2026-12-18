@@ -41,6 +41,7 @@ import org.apache.hadoop.fs.FSOutputSummer;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdfs.DFSPacket;
 import org.apache.hadoop.hdfs.DFSUtilClient;
+import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
 import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 import org.apache.hadoop.hdfs.protocol.datatransfer.BlockConstructionStage;
@@ -1567,9 +1568,28 @@ class BlockReceiver implements Closeable {
       if (pinning) {
         datanode.data.setPinning(block);
       }
-      
-      datanode.closeBlock(block, null, replicaInfo.getStorageUuid(),
-          replicaInfo.isOnTransientStorage());
+
+      // For test only, no-op in production system.
+      DataNodeFaultInjector.get().delayBeforeReportingFinalizedBlock(
+          datanode, block);
+
+      // After the replica is finalized and the dataset lock is released, a
+      // concurrent pipeline close recovery (recoverClose) may have bumped the
+      // replica to a newer generation stamp and already reported it to the
+      // NameNode. Reporting the stale generation stamp now would make the
+      // NameNode mark this good replica as corrupt (GENSTAMP_MISMATCH).
+      // The recovery owns the report in that case, so skip ours.
+      final Block storedBlock = datanode.data.getStoredBlock(
+          block.getBlockPoolId(), block.getBlockId());
+      if (storedBlock != null
+          && storedBlock.getGenerationStamp() > block.getGenerationStamp()) {
+        LOG.info("Skip reporting {} to the NameNode since the replica has"
+            + " been recovered to a newer generation stamp {}", block,
+            storedBlock.getGenerationStamp());
+      } else {
+        datanode.closeBlock(block, null, replicaInfo.getStorageUuid(),
+            replicaInfo.isOnTransientStorage());
+      }
       if (CLIENT_TRACE_LOG.isInfoEnabled() && isClient) {
         long offset = 0;
         DatanodeRegistration dnR = datanode.getDNRegistrationForBP(block
