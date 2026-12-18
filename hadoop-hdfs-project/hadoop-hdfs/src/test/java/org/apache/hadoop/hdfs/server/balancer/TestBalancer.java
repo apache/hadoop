@@ -109,6 +109,7 @@ import org.apache.hadoop.hdfs.protocol.LocatedBlock;
 import org.apache.hadoop.hdfs.protocol.LocatedBlocks;
 import org.apache.hadoop.hdfs.server.balancer.Balancer.Cli;
 import org.apache.hadoop.hdfs.server.balancer.Balancer.Result;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.StartupOption;
 import org.apache.hadoop.hdfs.server.datanode.DataNode;
 import org.apache.hadoop.hdfs.server.datanode.SimulatedFSDataset;
@@ -543,7 +544,11 @@ public class TestBalancer {
           break;
         }
       }
-      assertEquals(expectedExcludedNodes, actualExcludedNodeCount);
+      // The loop above stops at the first unbalanced node, so the count is
+      // complete only when every node was checked.
+      if (balanced) {
+        assertEquals(expectedExcludedNodes, actualExcludedNodeCount);
+      }
     } while (!balanced);
   }
 
@@ -900,9 +905,10 @@ public class TestBalancer {
           == 0) {
         assertEquals(ExitStatus.NO_MOVE_PROGRESS.getExitCode(), run);
         return;
-      } else if(run == ExitStatus.NO_MOVE_BLOCK.getExitCode()) {
+      } else if (run == ExitStatus.NO_MOVE_BLOCK.getExitCode()
+          || run == ExitStatus.NO_MOVE_PROGRESS.getExitCode()) {
         LOG.error("Exit status returned: " + run);
-        throw new Exception(String.valueOf(ExitStatus.NO_MOVE_BLOCK.getExitCode()));
+        throw new Exception(String.valueOf(run));
       } else {
         assertEquals(ExitStatus.SUCCESS.getExitCode(), run);
       }
@@ -1836,8 +1842,11 @@ public class TestBalancer {
     Configuration conf = new Configuration();
     initConfWithStripe(conf);
     NameNodeConnector.setWrite2IdFile(true);
-    doTestBalancerWithStripedFile(conf);
-    NameNodeConnector.setWrite2IdFile(false);
+    try {
+      doTestBalancerWithStripedFile(conf);
+    } finally {
+      NameNodeConnector.setWrite2IdFile(false);
+    }
   }
 
   private void doTestBalancerWithStripedFile(Configuration conf) throws Exception {
@@ -1872,17 +1881,21 @@ public class TestBalancer {
       // fill up the cluster with 30% data. It'll be 45% full plus parity.
       long fileLen = totalCapacity * 3 / 10;
       long totalUsedSpace = fileLen * (dataBlocks + parityBlocks) / dataBlocks;
-      FileSystem fs = cluster.getFileSystem(0);
+      DistributedFileSystem fs = cluster.getFileSystem(0);
       DFSTestUtil.createFile(fs, filePath, fileLen, (short) 3, r.nextLong());
+      // close() returns once minReplication is met; wait for all internal
+      // blocks to be reported.
+      StripedFileTestUtil.waitBlockGroupsReported(fs, fileName);
 
       // verify locations of striped blocks
       LocatedBlocks locatedBlocks = client.getBlockLocations(fileName, 0, fileLen);
       StripedFileTestUtil.verifyLocatedStripedBlocks(locatedBlocks, groupSize);
 
-      // add datanodes in new rack
-      String newRack = "/rack" + (++numOfRacks);
+      // Add datanodes in existing racks. A new rack would make every block
+      // group mis-placed, and the NameNode would then reconstruct internal
+      // blocks on the new rack while the balancer moves them.
       cluster.startDataNodes(conf, 2, true, null,
-          new String[]{newRack, newRack}, null,
+          new String[]{"/rack0", "/rack1"}, null,
           new long[]{capacity, capacity});
       totalCapacity += capacity*2;
       cluster.triggerHeartbeats();
@@ -1913,8 +1926,11 @@ public class TestBalancer {
     Configuration conf = new Configuration();
     initConfWithStripe(conf);
     NameNodeConnector.setWrite2IdFile(true);
-    doTestBalancerWithExcludeListWithStripedFile(conf);
-    NameNodeConnector.setWrite2IdFile(false);
+    try {
+      doTestBalancerWithExcludeListWithStripedFile(conf);
+    } finally {
+      NameNodeConnector.setWrite2IdFile(false);
+    }
   }
 
   private void doTestBalancerWithExcludeListWithStripedFile(Configuration conf) throws Exception {
@@ -1947,8 +1963,11 @@ public class TestBalancer {
       // fill up the cluster with 30% data. It'll be 45% full plus parity.
       long fileLen = totalCapacity * 3 / 10;
       long totalUsedSpace = fileLen * (dataBlocks + parityBlocks) / dataBlocks;
-      FileSystem fs = cluster.getFileSystem(0);
+      DistributedFileSystem fs = cluster.getFileSystem(0);
       DFSTestUtil.createFile(fs, filePath, fileLen, (short) 3, r.nextLong());
+      // close() returns once minReplication is met; wait for all internal
+      // blocks to be reported.
+      StripedFileTestUtil.waitBlockGroupsReported(fs, fileName);
 
       // verify locations of striped blocks
       LocatedBlocks locatedBlocks = client.getBlockLocations(fileName, 0, fileLen);
@@ -1961,19 +1980,37 @@ public class TestBalancer {
         totalBlocks += dn.getNumBlocks();
       }
 
-      // add datanode in new rack
-      String newRack = "/rack" + (++numOfRacks);
+      // Add datanodes in existing racks. A new rack would make every block
+      // group mis-placed, and the NameNode would then reconstruct internal
+      // blocks on the new rack while the balancer moves them.
       cluster.startDataNodes(conf, 2, true, null,
-          new String[]{newRack, newRack}, null,
+          new String[]{"/rack2", "/rack3"}, null,
           new long[]{capacity, capacity});
       totalCapacity += capacity*2;
       cluster.triggerHeartbeats();
 
-      // add datanode to exclude list
+      // Exclude a datanode on a rack with 3 datanodes. Excluding one on a rack
+      // with 2 datanodes leaves a single datanode on that rack that the
+      // balancer can see; none of its internal blocks can be moved without
+      // reducing the number of racks of the block group.
       Set<String> excludedList = new HashSet<>();
-      excludedList.add(datanodeReport[0].getXferAddr());
+      for (DatanodeInfo dn : datanodeReport) {
+        if (dn.getNetworkLocation().equals("/rack0")) {
+          excludedList.add(dn.getXferAddr());
+          break;
+        }
+      }
+      assertEquals(1, excludedList.size());
       BalancerParameters.Builder pBuilder = new BalancerParameters.Builder();
       pBuilder.setExcludedNodes(excludedList);
+
+      // The balancer does not see the internal blocks on the excluded
+      // datanode, so a move can leave a block group on fewer racks. The
+      // NameNode would then reconstruct internal blocks to fix the placement,
+      // changing the block counts and locations checked below. Stop NameNode
+      // reconstruction for the rest of the test.
+      BlockManagerTestUtil.setNodeReplicationLimit(
+          cluster.getNamesystem().getBlockManager(), 0);
 
       // start balancer and check the failed num of moving task
       runBalancer(conf, totalUsedSpace, 0, totalCapacity, pBuilder.build(),
@@ -2116,6 +2153,21 @@ public class TestBalancer {
   }
 
   /**
+   * Each block of these tests has one replica on /rack0 and one on /rack1, and
+   * all new nodes are on /rack2, so at most one replica of a block can be
+   * moved to the new nodes. Depending on which replicas were moved first, the
+   * last iteration either finds no source and target pair (NO_MOVE_BLOCK) or
+   * finds a pair without a block that can be moved (NO_MOVE_PROGRESS).
+   */
+  private static void assertNoMoveBlockOrNoMoveProgress(Exception e) {
+    String msg = e.getMessage();
+    assertTrue(
+        msg.equals(String.valueOf(ExitStatus.NO_MOVE_BLOCK.getExitCode()))
+            || msg.equals(String.valueOf(ExitStatus.NO_MOVE_PROGRESS.getExitCode())),
+        "Unexpected exit status: " + msg);
+  }
+
+  /**
    * Test balancer with excluded target nodes.
    * One of three added nodes is excluded in the target nodes list.
    * Balancer should only move blocks to the two included nodes.
@@ -2138,8 +2190,7 @@ public class TestBalancer {
           false, false, p);
     });
 
-    assertTrue(exception.getMessage()
-        .contains(String.valueOf(ExitStatus.NO_MOVE_BLOCK.getExitCode())));
+    assertNoMoveBlockOrNoMoveProgress(exception);
   }
 
   /**
@@ -2166,8 +2217,7 @@ public class TestBalancer {
           false, false, p);
     });
 
-    assertTrue(exception.getMessage()
-        .contains(String.valueOf(ExitStatus.NO_MOVE_BLOCK.getExitCode())));
+    assertNoMoveBlockOrNoMoveProgress(exception);
   }
 
   /**
