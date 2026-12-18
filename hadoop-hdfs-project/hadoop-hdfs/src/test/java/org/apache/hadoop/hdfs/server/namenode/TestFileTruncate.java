@@ -29,8 +29,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeoutException;
 
 import org.apache.hadoop.fs.CommonPathCapabilities;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockManager;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil;
 import org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector;
 import org.apache.hadoop.ipc.RemoteException;
@@ -394,7 +396,7 @@ public class TestFileTruncate {
     assertFileLength(snapshotFiles[2], length[2]);
     assertFileLength(snapshotFiles[1], length[1]);
     assertFileLength(snapshotFiles[0], length[0]);
-    assertBlockNotPresent(appendedBlk);
+    waitForBlockNotPresent(appendedBlk);
     // Diskspace consumed should be 16 bytes * 3. [blk 1,2,3 SS:4]
     contentSummary = fs.getContentSummary(parent);
     assertThat(contentSummary.getSpaceConsumed()).isEqualTo(48L);
@@ -438,7 +440,7 @@ public class TestFileTruncate {
         cluster.getNamesystem(0).getBlockManager());
     assertBlockExists(firstBlk);
     assertBlockExists(lastBlk);
-    assertBlockNotPresent(replacedBlk);
+    waitForBlockNotPresent(replacedBlk);
     // Diskspace consumed should be 16 bytes * 3. [SS:1,2,3,4]
     contentSummary = fs.getContentSummary(parent);
     assertThat(contentSummary.getSpaceConsumed()).isEqualTo(48L);
@@ -460,7 +462,7 @@ public class TestFileTruncate {
     contentSummary = fs.getContentSummary(parent);
     if(fs.exists(snapshotFiles[0])) {
       // Diskspace consumed should be 0 bytes * 3. [SS:1,2,3]
-      assertBlockNotPresent(lastBlk);
+      waitForBlockNotPresent(lastBlk);
       assertThat(contentSummary.getSpaceConsumed()).isEqualTo(36L);
     } else {
       // Diskspace consumed should be 48 bytes * 3. [SS:1,2,3,4]
@@ -470,8 +472,8 @@ public class TestFileTruncate {
     fs.deleteSnapshot(parent, ss[deleteOrder[2]]);
     BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(
         cluster.getNamesystem(0).getBlockManager());
-    assertBlockNotPresent(firstBlk);
-    assertBlockNotPresent(lastBlk);
+    waitForBlockNotPresent(firstBlk);
+    waitForBlockNotPresent(lastBlk);
     // Diskspace consumed should be 0 bytes * 3. []
     contentSummary = fs.getContentSummary(parent);
     assertThat(contentSummary.getSpaceConsumed()).isEqualTo(0L);
@@ -557,7 +559,7 @@ public class TestFileTruncate {
     } else {
       // Diskspace consumed should be 10 bytes * 3. [blk 1,4 SS:2]
       assertThat(contentSummary.getSpaceConsumed()).isEqualTo(30L);
-      assertBlockNotPresent(lastBlk);
+      waitForBlockNotPresent(lastBlk);
     }
 
     fs.deleteSnapshot(parent, ss[deleteOrder[1]]);
@@ -575,11 +577,11 @@ public class TestFileTruncate {
     } else if(fs.exists(snapshotFiles[1])) {
       // Diskspace consumed should be 10 bytes * 3. [blk 1,4 SS:2]
       assertThat(contentSummary.getSpaceConsumed()).isEqualTo(30L);
-      assertBlockNotPresent(lastBlk);
+      waitForBlockNotPresent(lastBlk);
     } else {
       // Diskspace consumed should be 6 bytes * 3. [blk 1,4 SS:]
       assertThat(contentSummary.getSpaceConsumed()).isEqualTo(18L);
-      assertBlockNotPresent(lastBlk);
+      waitForBlockNotPresent(lastBlk);
     }
 
     fs.deleteSnapshot(parent, ss[deleteOrder[2]]);
@@ -596,7 +598,7 @@ public class TestFileTruncate {
     fs.delete(src, false);
     BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(
         cluster.getNamesystem().getBlockManager());
-    assertBlockNotPresent(firstBlk);
+    waitForBlockNotPresent(firstBlk);
 
     // Diskspace consumed should be 0 bytes * 3. []
     contentSummary = fs.getContentSummary(parent);
@@ -1265,8 +1267,15 @@ public class TestFileTruncate {
     fs.delete(p, true);
     BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(
         cluster.getNamesystem().getBlockManager());
-    assertEquals(0, cluster.getNamesystem().getFSDirectory().getBlockManager().getTotalBlocks(),
-        "block num should 0");
+    // The scrubber may not have removed the polled blocks yet.
+    final BlockManager bm =
+        cluster.getNamesystem().getFSDirectory().getBlockManager();
+    try {
+      GenericTestUtils.waitFor(() -> bm.getTotalBlocks() == 0, 100, 10000);
+    } catch (TimeoutException e) {
+      // Fall through: the assertion below reports the block count.
+    }
+    assertEquals(0, bm.getTotalBlocks(), "block num should 0");
     status = dfsadmin.run(new String[]{"-rollingUpgrade", "finalize"});
     assertEquals(0, status, "could not finalize rolling upgrade");
   }
@@ -1323,6 +1332,23 @@ public class TestFileTruncate {
   static void assertBlockNotPresent(Block blk) {
     assertNull(cluster.getNamesystem().getStoredBlock(blk),
         "BlocksMap should not contain block: " + blk);
+  }
+
+  /**
+   * BlockManagerTestUtil#waitForMarkedDeleteQueueIsEmpty returns once the
+   * MarkedDeleteBlockScrubber has polled the deleted blocks off its queue,
+   * but the scrubber removes them from the BlocksMap later. Wait for the
+   * block itself to be removed before asserting it is not present.
+   */
+  static void waitForBlockNotPresent(Block blk) throws InterruptedException {
+    try {
+      GenericTestUtils.waitFor(
+          () -> cluster.getNamesystem().getStoredBlock(blk) == null,
+          100, 10000);
+    } catch (TimeoutException e) {
+      // Fall through: the assertion below reports the block.
+    }
+    assertBlockNotPresent(blk);
   }
 
   static void assertFileLength(Path file, long length) throws IOException {
