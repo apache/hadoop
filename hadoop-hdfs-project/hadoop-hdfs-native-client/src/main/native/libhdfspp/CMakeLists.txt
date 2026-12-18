@@ -28,6 +28,10 @@ project (libhdfspp)
 
 cmake_minimum_required(VERSION 3.5)
 
+message(WARNING
+  "libhdfspp is deprecated as of Apache Hadoop 3.5.1 and will be removed in "
+  "Apache Hadoop 3.6.0. Users should migrate to libhdfs (JNI-based).")
+
 find_package (Boost 1.86.0 REQUIRED COMPONENTS date_time)
 
 enable_testing()
