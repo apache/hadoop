@@ -39,5 +39,7 @@
       <maxResources>16384 mb, 8 vcores</maxResources>
     </queue>
   </queue>
-  <userMaxAppsDefault>5</userMaxAppsDefault>
+  <!-- The tests submit applications as the same user and leave them running.
+       Keep this well above their number so that no test hits the user limit. -->
+  <userMaxAppsDefault>100</userMaxAppsDefault>
 </allocations>
