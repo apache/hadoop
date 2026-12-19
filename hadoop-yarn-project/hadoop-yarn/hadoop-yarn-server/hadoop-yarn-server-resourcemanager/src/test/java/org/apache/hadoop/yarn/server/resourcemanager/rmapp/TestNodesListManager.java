@@ -18,14 +18,22 @@
 
 package org.apache.hadoop.yarn.server.resourcemanager.rmapp;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.apache.hadoop.service.Service.STATE;
+import org.apache.hadoop.service.ServiceOperations;
 import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.yarn.api.records.ContainerState;
 import org.apache.hadoop.yarn.api.records.Resource;
@@ -43,6 +51,7 @@ import org.apache.hadoop.yarn.server.resourcemanager.MockRMAppSubmitter;
 import org.apache.hadoop.yarn.server.resourcemanager.NodesListManager;
 import org.apache.hadoop.yarn.server.resourcemanager.NodesListManagerEvent;
 import org.apache.hadoop.yarn.server.resourcemanager.NodesListManagerEventType;
+import org.apache.hadoop.yarn.server.resourcemanager.RMContext;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.attempt.RMAppAttempt;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.attempt.RMAppAttemptState;
 import org.apache.hadoop.yarn.server.resourcemanager.rmnode.RMNode;
@@ -51,6 +60,8 @@ import org.slf4j.event.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentMatcher;
 
 public class TestNodesListManager {
@@ -167,6 +178,57 @@ public class TestNodesListManager {
     NodesListManager.Resolver defaultResolver = nodesListManager.getResolver();
     assertTrue(defaultResolver instanceof NodesListManager.DirectResolver,
         "default resolver should be DirectResolver");
+  }
+
+  @Test
+  public void testStopBeforeInit() {
+    NodesListManager manager = new NodesListManager(mock(RMContext.class));
+    assertDoesNotThrow(manager::stop);
+    assertEquals(STATE.STOPPED, manager.getServiceState());
+  }
+
+  @Test
+  public void testStopAfterInitFailure() {
+    YarnConfiguration conf = new YarnConfiguration();
+    conf.setInt(YarnConfiguration.RM_NODE_IP_CACHE_EXPIRY_INTERVAL_SECS, 0);
+    conf.set(YarnConfiguration.RM_NODEMANAGER_UNTRACKED_REMOVAL_TIMEOUT_MSEC,
+        "invalid");
+    NodesListManager manager = new NodesListManager(mock(RMContext.class));
+    try {
+      assertThrows(NumberFormatException.class, () -> manager.init(conf));
+      // init() already stops the service and catches cleanup exceptions.
+      // Call the hook directly so a cleanup failure cannot be hidden.
+      assertDoesNotThrow(manager::serviceStop);
+    } finally {
+      ServiceOperations.stopQuietly(manager);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = STATE.class, names = {"INITED", "STARTED"})
+  public void testStopCachedResolver(STATE initialState) throws Exception {
+    YarnConfiguration conf = new YarnConfiguration();
+    conf.setInt(YarnConfiguration.RM_NODE_IP_CACHE_EXPIRY_INTERVAL_SECS, 30);
+    RMContext context = mock(RMContext.class);
+    when(context.getInactiveRMNodes()).thenReturn(new ConcurrentHashMap<>());
+    NodesListManager manager = new NodesListManager(context);
+    NodesListManager.CachedResolver cachedResolver = null;
+    try {
+      manager.init(conf);
+      cachedResolver = (NodesListManager.CachedResolver) manager.getResolver();
+      if (initialState == STATE.STARTED) {
+        manager.start();
+      }
+      assertEquals(initialState, cachedResolver.getServiceState());
+
+      manager.stop();
+
+      assertEquals(STATE.STOPPED, manager.getServiceState());
+      assertEquals(STATE.STOPPED, cachedResolver.getServiceState());
+    } finally {
+      ServiceOperations.stopQuietly(manager);
+      ServiceOperations.stopQuietly(cachedResolver);
+    }
   }
 
   @Test
