@@ -204,7 +204,9 @@ public class NodesListManager extends CompositeService implements
 
   @Override
   public void serviceStop() throws Exception {
-    removalTimer.cancel();
+    if (removalTimer != null) {
+      removalTimer.cancel();
+    }
     super.serviceStop();
   }
 

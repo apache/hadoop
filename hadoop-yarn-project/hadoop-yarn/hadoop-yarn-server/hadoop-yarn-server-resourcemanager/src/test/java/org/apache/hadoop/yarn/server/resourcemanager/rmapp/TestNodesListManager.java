@@ -18,9 +18,11 @@
 
 package org.apache.hadoop.yarn.server.resourcemanager.rmapp;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doNothing;
@@ -154,6 +156,30 @@ public class TestNodesListManager {
     NodesListManager.Resolver resolver = nodesListManager.getResolver();
     assertTrue(resolver instanceof NodesListManager.DirectResolver,
         "default resolver should be DirectResolver");
+  }
+
+  @Test
+  public void testStopBeforeInit() {
+    NodesListManager manager = new NodesListManager(mock(RMContext.class));
+    assertDoesNotThrow(manager::stop);
+    assertEquals(STATE.STOPPED, manager.getServiceState());
+  }
+
+  @Test
+  public void testStopAfterInitFailure() {
+    YarnConfiguration conf = new YarnConfiguration();
+    conf.setInt(YarnConfiguration.RM_NODE_IP_CACHE_EXPIRY_INTERVAL_SECS, 0);
+    conf.set(YarnConfiguration.RM_NODEMANAGER_UNTRACKED_REMOVAL_TIMEOUT_MSEC,
+        "invalid");
+    NodesListManager manager = new NodesListManager(mock(RMContext.class));
+    try {
+      assertThrows(NumberFormatException.class, () -> manager.init(conf));
+      // init() already stops the service and catches cleanup exceptions.
+      // Call the hook directly so a cleanup failure cannot be hidden.
+      assertDoesNotThrow(manager::serviceStop);
+    } finally {
+      ServiceOperations.stopQuietly(manager);
+    }
   }
 
   @ParameterizedTest
