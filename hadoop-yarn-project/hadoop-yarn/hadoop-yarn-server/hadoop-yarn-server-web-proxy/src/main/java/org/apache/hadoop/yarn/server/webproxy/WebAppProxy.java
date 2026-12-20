@@ -94,7 +94,7 @@ public class WebAppProxy extends AbstractService {
       bindAddress = bindHost;
     }
 
-    LOG.info("Instantiating Proxy at {}:{}", bindAddress, port);
+    LOG.info("Instantiating Proxy at {}", getBindAddress());
 
     acl = new AccessControlList(conf.get(YarnConfiguration.YARN_ADMIN_ACL, 
         YarnConfiguration.DEFAULT_YARN_ADMIN_ACL));
