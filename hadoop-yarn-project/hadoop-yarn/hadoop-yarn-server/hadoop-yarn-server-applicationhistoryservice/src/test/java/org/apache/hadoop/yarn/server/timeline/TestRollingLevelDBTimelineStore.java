@@ -458,6 +458,170 @@ public class TestRollingLevelDBTimelineStore extends TimelineStoreTestUtils {
     }
   }
 
+  /**
+   * Test that evictOldDomains() correctly removes old domain entries.
+   */
+  @Test
+  void testEvictOldDomains() throws Exception {
+    // Create test domain data
+    TimelineDomain oldDomain = new TimelineDomain();
+    oldDomain.setId("old_domain_id");
+    oldDomain.setDescription("Old domain description");
+    oldDomain.setOwner("old_owner");
+    store.put(oldDomain);
+
+    TimelineDomain newDomain = new TimelineDomain();
+    newDomain.setId("new_domain_id");
+    newDomain.setDescription("New domain description");
+    newDomain.setOwner("new_owner");
+    store.put(newDomain);
+
+    // Verify both domains exist
+    TimelineDomain retrievedOld = store.getDomain("old_domain_id");
+    assertNotNull(retrievedOld, "Old domain should exist before eviction");
+
+    TimelineDomain retrievedNew = store.getDomain("new_domain_id");
+    assertNotNull(retrievedNew, "New domain should exist before eviction");
+
+    // Evict domains older than 1 second ago
+    long oldTimestamp = System.currentTimeMillis() - 2000;
+    long evictedCount = store.evictOldDomains(oldTimestamp);
+
+    // Verify old domain was evicted
+    TimelineDomain evictedOld = store.getDomain("old_domain_id");
+    assertNull(evictedOld, "Old domain should be evicted");
+
+    // Verify new domain still exists
+    TimelineDomain stillExists = store.getDomain("new_domain_id");
+    assertNotNull(stillExists, "New domain should still exist");
+
+    LOG.info("Evicted {} old domains", evictedCount);
+    assertTrue(evictedCount >= 0, "Eviction count should be non-negative");
+  }
+
+  /**
+   * Test that evictOldOwners() correctly removes old owner lookup entries.
+   */
+  @Test
+  void testEvictOldOwners() throws Exception {
+    // Create test domain data
+    TimelineDomain oldDomain = new TimelineDomain();
+    oldDomain.setId("old_domain_for_owner_test");
+    oldDomain.setDescription("Old domain for owner test");
+    oldDomain.setOwner("old_owner_test");
+    store.put(oldDomain);
+
+    TimelineDomain newDomain = new TimelineDomain();
+    newDomain.setId("new_domain_for_owner_test");
+    newDomain.setDescription("New domain for owner test");
+    newDomain.setOwner("new_owner_test");
+    store.put(newDomain);
+
+    // Verify both owners exist
+    TimelineDomains oldOwnerDomains = store.getDomains("old_owner_test");
+    assertNotNull(oldOwnerDomains, "Old owner should have domains");
+    assertEquals(1, oldOwnerDomains.getDomains().size(),
+        "Old owner should have exactly 1 domain");
+
+    TimelineDomains newOwnerDomains = store.getDomains("new_owner_test");
+    assertNotNull(newOwnerDomains, "New owner should have domains");
+    assertEquals(1, newOwnerDomains.getDomains().size(),
+        "New owner should have exactly 1 domain");
+
+    // Evict domains older than 1 second ago
+    long oldTimestamp = System.currentTimeMillis() - 2000;
+    long evictedCount = store.evictOldOwners(oldTimestamp);
+
+    // Verify old owner's domains were evicted
+    TimelineDomains evictedOld = store.getDomains("old_owner_test");
+    assertNotNull(evictedOld, "Old owner entry should still exist");
+    assertEquals(0, evictedOld.getDomains().size(),
+        "Old owner should have 0 domains after eviction");
+
+    // Verify new owner's domains still exist
+    TimelineDomains stillExists = store.getDomains("new_owner_test");
+    assertNotNull(stillExists, "New owner should still have domains");
+    assertEquals(1, stillExists.getDomains().size(),
+        "New owner should still have 1 domain");
+
+    LOG.info("Evicted {} old owner entries", evictedCount);
+    assertTrue(evictedCount >= 0, "Eviction count should be non-negative");
+  }
+
+  /**
+   * Test that discardOldEntities() correctly evicts domain and owner data.
+   */
+  @Test
+  void testDiscardOldEntitiesWithDomainAndOwner() throws Exception {
+    // Create test domain data
+    TimelineDomain oldDomain = new TimelineDomain();
+    oldDomain.setId("domain_to_be_evicted");
+    oldDomain.setDescription("Domain to be evicted");
+    oldDomain.setOwner("owner_to_be_evicted");
+    store.put(oldDomain);
+
+    // Create test entity in that domain
+    TimelineEntity entity = new TimelineEntity();
+    entity.setEntityType("TEST_ENTITY");
+    entity.setEntityId("entity_to_be_evicted");
+    entity.setStartTime(0L);
+    entity.setDomainId("domain_to_be_evicted");
+
+    TimelineEntities entities = new TimelineEntities();
+    entities.addEntity(entity);
+    store.put(entities);
+
+    // Verify entity and domain exist
+    TimelineDomain retrievedDomain = store.getDomain("domain_to_be_evicted");
+    assertNotNull(retrievedDomain, "Domain should exist before eviction");
+
+    TimelineEntity retrievedEntity = store.getEntity(
+        "entity_to_be_evicted", "TEST_ENTITY",
+        EnumSet.allOf(Field.class));
+    assertNotNull(retrievedEntity, "Entity should exist before eviction");
+
+    // Evict entities older than 1 second ago
+    long oldTimestamp = System.currentTimeMillis() - 2000;
+    long evictedCount = store.evictOldEntities(oldTimestamp);
+
+    // Verify entity was evicted
+    TimelineEntity evictedEntity = store.getEntity(
+        "entity_to_be_evicted", "TEST_ENTITY",
+        EnumSet.allOf(Field.class));
+    assertNull(evictedEntity, "Entity should be evicted");
+
+    // Verify domain was also evicted
+    TimelineDomain evictedDomain = store.getDomain("domain_to_be_evicted");
+    assertNull(evictedDomain, "Domain should be evicted");
+
+    // Verify owner was also evicted
+    TimelineDomains evictedOwnerDomains = store.getDomains("owner_to_be_evicted");
+    assertNotNull(evictedOwnerDomains, "Owner entry should still exist");
+    assertEquals(0, evictedOwnerDomains.getDomains().size(),
+        "Owner should have 0 domains after eviction");
+
+    LOG.info("Evicted {} entities, domains, and owners", evictedCount);
+    assertTrue(evictedCount >= 0, "Eviction count should be non-negative");
+  }
+
+  /**
+   * Test that evictOldDomains() handles empty database gracefully.
+   */
+  @Test
+  void testEvictOldDomainsEmptyDatabase() throws Exception {
+    long evictedCount = store.evictOldDomains(System.currentTimeMillis() - 10000);
+    assertEquals(0, evictedCount, "Should evict 0 domains from empty database");
+  }
+
+  /**
+   * Test that evictOldOwners() handles empty database gracefully.
+   */
+  @Test
+  void testEvictOldOwnersEmptyDatabase() throws Exception {
+    long evictedCount = store.evictOldOwners(System.currentTimeMillis() - 10000);
+    assertEquals(0, evictedCount, "Should evict 0 owners from empty database");
+  }
+
   public static void main(String[] args) throws Exception {
     TestRollingLevelDBTimelineStore store =
         new TestRollingLevelDBTimelineStore();
