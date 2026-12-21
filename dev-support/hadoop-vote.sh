@@ -43,7 +43,7 @@ Usage: ${SCRIPT} -s | --source <url> [-k | --key <signature>] [-f | --keys-file-
   -f | --keys-file-url '<url>'   the URL of the key file, default is
                                 https://downloads.apache.org/hadoop/common/KEYS
   -o | --output-dir '</path>'   directory which has the stdout and stderr of each verification target
-  -D |                          list of maven properties to set for the mvn invocations, e.g. <-D hbase.profile=2.0 -D skipTests> Defaults to unset
+  -D |                          list of maven properties to set for the mvn invocations, e.g. <-D skipTests -D tar> Defaults to unset
   -P |                          list of maven profiles to set for the build from source, e.g. <-P native -P yarn-ui>
 __EOF
 }
