@@ -32,7 +32,6 @@ https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <properties>
     <require.fuse>false</require.fuse>
     <require.libwebhdfs>false</require.libwebhdfs>
-    <require.valgrind>false</require.valgrind>
     <native_ctest_args></native_ctest_args>
     <native_cmake_args></native_cmake_args>
     <native_make_args></native_make_args>
@@ -105,7 +104,6 @@ https://maven.apache.org/xsd/maven-4.0.0.xsd">
             <exclude>src/main/native/config/*</exclude>
             <exclude>src/main/native/m4/*</exclude>
             <exclude>src/main/native/fuse-dfs/util/tree.h</exclude>
-            <exclude>src/main/native/libhdfspp/third_party/**</exclude>
             <exclude>src/contrib/**</exclude>
           </excludes>
         </configuration>
@@ -165,18 +163,10 @@ https://maven.apache.org/xsd/maven-4.0.0.xsd">
                       <arg line="${basedir}/src/"/>
                       <arg line="-DGENERATED_JAVAH=${project.build.directory}/native/javah"/>
                       <arg line="-DJVM_ARCH_DATA_MODEL=${sun.arch.data.model}"/>
-                      <arg line="-DREQUIRE_VALGRIND=${require.valgrind}"/>
-                      <arg line="-DHADOOP_BUILD=1"/>
                       <arg line="-DREQUIRE_LIBWEBHDFS=${require.libwebhdfs}"/>
-                      <arg line="-DREQUIRE_OPENSSL=${require.openssl}"/>
-                      <arg line="-DCUSTOM_OPENSSL_PREFIX=${openssl.prefix}"/>
-                      <arg line="-DCUSTOM_OPENSSL_LIB=${openssl.lib}"/>
-                      <arg line="-DCUSTOM_OPENSSL_INCLUDE=${openssl.include}"/>
                       <arg line="-DCMAKE_PREFIX_PATH=${windows.cmake.prefix.path}"/>
                       <arg line="-DCMAKE_TOOLCHAIN_FILE=${windows.cmake.toolchain.file}"/>
                       <arg line="-DCMAKE_BUILD_TYPE=${windows.cmake.build.type}"/>
-                      <arg line="-DBUILD_SHARED_HDFSPP=${windows.build.hdfspp.dll}"/>
-                      <arg line="-DNO_SASL=${windows.no.sasl}"/>
                       <arg line="-DREQUIRE_FUSE=${require.fuse}"/>
                       <arg line="-A '${env.PLATFORM}'"/>
                       <arg line="${native_cmake_args}"/>
@@ -245,13 +235,7 @@ https://maven.apache.org/xsd/maven-4.0.0.xsd">
                     <GENERATED_JAVAH>${project.build.directory}/native/javah</GENERATED_JAVAH>
                     <JVM_ARCH_DATA_MODEL>${sun.arch.data.model}</JVM_ARCH_DATA_MODEL>
                     <REQUIRE_FUSE>${require.fuse}</REQUIRE_FUSE>
-                    <REQUIRE_VALGRIND>${require.valgrind}</REQUIRE_VALGRIND>
-                    <HADOOP_BUILD>1</HADOOP_BUILD>
                     <REQUIRE_LIBWEBHDFS>${require.libwebhdfs}</REQUIRE_LIBWEBHDFS>
-                    <REQUIRE_OPENSSL>${require.openssl}</REQUIRE_OPENSSL>
-                    <CUSTOM_OPENSSL_PREFIX>${openssl.prefix}</CUSTOM_OPENSSL_PREFIX>
-                    <CUSTOM_OPENSSL_LIB>${openssl.lib}</CUSTOM_OPENSSL_LIB>
-                    <CUSTOM_OPENSSL_INCLUDE>${openssl.include}</CUSTOM_OPENSSL_INCLUDE>
                   </vars>
                   <output>${project.build.directory}</output>
                 </configuration>
@@ -314,13 +298,7 @@ https://maven.apache.org/xsd/maven-4.0.0.xsd">
                     <GENERATED_JAVAH>${project.build.directory}/native/javah</GENERATED_JAVAH>
                     <JVM_ARCH_DATA_MODEL>${sun.arch.data.model}</JVM_ARCH_DATA_MODEL>
                     <REQUIRE_FUSE>${require.fuse}</REQUIRE_FUSE>
-                    <REQUIRE_VALGRIND>${require.valgrind}</REQUIRE_VALGRIND>
-                    <HADOOP_BUILD>1</HADOOP_BUILD>
                     <REQUIRE_LIBWEBHDFS>${require.libwebhdfs}</REQUIRE_LIBWEBHDFS>
-                    <REQUIRE_OPENSSL>${require.openssl}</REQUIRE_OPENSSL>
-                    <CUSTOM_OPENSSL_PREFIX>${openssl.prefix}</CUSTOM_OPENSSL_PREFIX>
-                    <CUSTOM_OPENSSL_LIB>${openssl.lib}</CUSTOM_OPENSSL_LIB>
-                    <CUSTOM_OPENSSL_INCLUDE>${openssl.include}</CUSTOM_OPENSSL_INCLUDE>
                   </vars>
                   <output>${project.build.directory}/clang</output>
                 </configuration>

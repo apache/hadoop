@@ -23,9 +23,8 @@
 #include "platform.h"
 #include "os/mutexes.h"
 #include "os/thread_local_storage.h"
-#include "x-platform/c-api/dirent.h"
-#include "x-platform/types.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h> 
 #include <string.h> 
@@ -469,7 +468,7 @@ static ssize_t wildcard_expandPath(const char* path, char* expanded)
         length = pathLength + 1;
         if (expanded != NULL) {
             // pathLength includes an extra '.'
-            strncpy(dest, path, pathLength-1);
+            memcpy(dest, path, pathLength - 1);
             dest += pathLength-1;
             *dest = '*'; // restore wildcard
             dest++;
