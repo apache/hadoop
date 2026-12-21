@@ -2899,9 +2899,6 @@
          IPv4-only default above, so IPv6 code paths can be exercised. -->
     <profile>
       <id>ipv6-test</id>
-      <activation>
-        <activeByDefault>false</activeByDefault>
-      </activation>
       <build>
         <plugins>
           <plugin>
