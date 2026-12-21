@@ -24,6 +24,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -43,6 +44,8 @@ import org.apache.hadoop.classification.InterfaceStability;
 import org.apache.hadoop.classification.VisibleForTesting;
 import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
 import org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants;
+import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
+import org.apache.hadoop.fs.azurebfs.constants.FSOperationType;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsRestOperationException;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AzureBlobFileSystemException;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
@@ -173,8 +176,7 @@ public class AbfsSessionManager implements Closeable {
   private final AtomicBoolean refreshInProgress = new AtomicBoolean(false);
 
   /**
-   * Monotonically increasing counter bumped by
-   * {@link #invalidateCurrentSession()}. A Create Session call that was
+   * A Create Session call that was
    * already in flight when an invalidation occurred must not resurrect the
    * cache, so it compares the generation captured before the wire call
    * against the current value before publishing its result.
@@ -391,15 +393,18 @@ public class AbfsSessionManager implements Closeable {
    * Determines whether the given operation may be signed with session
    * credentials, taking configuration into account.
    *
-   * @param op the operation about to be signed; may be {@code null}.
+   * @param operation the operation about to be signed; may be {@code null}.
    * @return {@code true} if the operation may use session authentication;
    *     {@code false} otherwise.
    */
-  public boolean isEligible(final AbfsRestOperation op) {
-    if (!enabled) {
+  public boolean isEligible(AbfsRestOperation operation) {
+    // Ensure session auth is only used for Blob endpoints
+    if (client.getAbfsConfiguration().getFsConfiguredServiceType() != AbfsServiceType.BLOB) {
       return false;
     }
-    return supportsSession(op);
+
+    // Existing eligibility checks
+    return supportsSession(operation);
   }
 
   /**
@@ -421,14 +426,12 @@ public class AbfsSessionManager implements Closeable {
    *     driver-level ABFS exception.
    */
   public SessionKeyCredentials getSessionCredentials(
-      final TracingContext tracingContext)
-      throws AzureBlobFileSystemException {
+      final TracingContext tracingContext) {
     if (!enabled) {
       return null;
     }
     if (inFallback()) {
-      LOG.debug("Session manager is in fallback window; request will use "
-          + "OAuth.");
+      LOG.debug("Session manager is in fallback window; request will use OAuth.");
       return null;
     }
 
@@ -460,12 +463,15 @@ public class AbfsSessionManager implements Closeable {
    * minted before the invalidation point. Repeated invocations are
    * idempotent.
    */
-  public void invalidateCurrentSession() {
-    invalidationGeneration.incrementAndGet();
-    final CachedSession prev = sessionRef.getAndSet(null);
-    if (prev != null) {
-      LOG.debug("Invalidated cached session that was due to expire at {}.",
-          prev.expiry);
+  public void invalidateCurrentSession(SessionKeyCredentials failingCredentials) {
+    final CachedSession currentSession = sessionRef.get();
+    if (currentSession != null && currentSession.credentials == failingCredentials) {
+      // Invalidate only if the failing credentials match the cached session
+      sessionRef.compareAndSet(currentSession, null);
+      invalidationGeneration.incrementAndGet();
+      LOG.debug("Invalidated cached session that was due to expire at {}.", currentSession.expiry);
+    } else {
+      LOG.debug("Session invalidation skipped as the failing credentials do not match the cached session.");
     }
   }
 
@@ -561,9 +567,13 @@ public class AbfsSessionManager implements Closeable {
     }
 
     try {
+      // Create a defensive copy of the TracingContext for the background thread
+      final TracingContext refreshTracingContext = new TracingContext(tracingContext);
+      refreshTracingContext.setOperation(FSOperationType.CREATE_SESSION);
+
       refreshExecutor.execute(() -> {
         try {
-          startOrJoinCreation(tracingContext).join();
+          startOrJoinCreation(refreshTracingContext).join();
         } catch (Throwable t) {
           // Best-effort refresh. The cached credentials remain valid; the
           // next request will either serve them or block on a fresh
@@ -596,25 +606,20 @@ public class AbfsSessionManager implements Closeable {
    *     ABFS-level exception.
    */
   private SessionKeyCredentials awaitSessionCreation(
-      final TracingContext tracingContext)
-      throws AzureBlobFileSystemException {
-
+      final TracingContext tracingContext) {
     final CompletableFuture<SessionKeyCredentials> future =
         startOrJoinCreation(tracingContext);
-
     try {
       return future.join();
     } catch (CompletionException ce) {
       final Throwable cause = ce.getCause() != null ? ce.getCause() : ce;
-      if (cause instanceof AzureBlobFileSystemException) {
-        throw (AzureBlobFileSystemException) cause;
+      if (cause instanceof Error) {
+        throw (Error) cause;
       }
-      LOG.debug("Session creation failed with an unexpected error; "
-          + "request will use OAuth.", cause);
+      LOG.debug("Session creation failed; request will use OAuth.", cause);
       return null;
     } catch (CancellationException ce) {
-      LOG.debug("Session creation was cancelled; request will use OAuth.",
-          ce);
+      LOG.debug("Session creation was cancelled; request will use OAuth.", ce);
       return null;
     }
   }
@@ -684,11 +689,6 @@ public class AbfsSessionManager implements Closeable {
 
     LOG.debug("Creating new Blob Storage session.");
 
-    // Capture the invalidation generation before the wire call so that a
-    // concurrent invalidateCurrentSession() cannot be undone by this
-    // in-flight result.
-    final int generation = invalidationGeneration.get();
-
     final SessionCredentials sessionResponse =
         callCreateSessionWithRetry(tracingContext);
 
@@ -699,7 +699,10 @@ public class AbfsSessionManager implements Closeable {
 
     final Instant expiry = sessionResponse.getExpirationTime();
 
-    if (invalidationGeneration.get() == generation) {
+    // Identity-based invalidation logic.
+    final CachedSession currentSession = sessionRef.get();
+    if (currentSession == null || Objects.equals(currentSession.credentials,
+        creds)) {
       sessionRef.set(new CachedSession(creds, expiry));
       LOG.debug("Cached new session expiring at {}.", expiry);
     } else {

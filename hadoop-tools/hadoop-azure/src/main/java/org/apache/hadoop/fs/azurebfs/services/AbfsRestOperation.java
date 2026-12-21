@@ -150,11 +150,11 @@ public class AbfsRestOperation {
   private boolean retriedAfterSessionInvalidation = false;
 
   /**
-   * Set inside the auth switch when this attempt was signed with session
-   * credentials. Used by the 401 retry hook to distinguish session-auth
-   * failures from OAuth failures, so we only invalidate the session on a
-   * failure that could actually be caused by a bad session.
+   * Session credentials used to sign the current HTTP attempt.
+   * Null when the attempt uses the underlying authentication.
    */
+  private SessionKeyCredentials signedSessionCredentials;
+
   private boolean signedWithSessionCreds = false;
 
   /**
@@ -523,7 +523,7 @@ public class AbfsRestOperation {
       }
 
       failureReason = RetryReason.getAbbreviation(null, status, httpOperation.getStorageErrorMessage());
-      retryPolicy = client.getRetryPolicy(failureReason);
+      retryPolicy = getRetryPolicyForOperation(failureReason);
 
       if (retryPolicy.shouldRetry(retryCount, httpOperation.getStatusCode())) {
         return false;
@@ -537,7 +537,7 @@ public class AbfsRestOperation {
       String hostname = null;
       hostname = httpOperation.getHost();
       failureReason = RetryReason.getAbbreviation(ex, null, null);
-      retryPolicy = client.getRetryPolicy(failureReason);
+      retryPolicy = getRetryPolicyForOperation(failureReason);
       LOG.warn("Unknown host name: {}. Retrying to resolve the host name...",
           hostname);
       if (httpOperation instanceof AbfsAHCHttpOperation) {
@@ -564,7 +564,7 @@ public class AbfsRestOperation {
         }
       }
       failureReason = RetryReason.getAbbreviation(ex, -1, "");
-      retryPolicy = client.getRetryPolicy(failureReason);
+      retryPolicy = getRetryPolicyForOperation(failureReason);
       if (httpOperation instanceof AbfsAHCHttpOperation) {
         registerApacheHttpClientIoException();
         if (ex instanceof RequestAbortedException
@@ -645,6 +645,8 @@ public class AbfsRestOperation {
    */
   @VisibleForTesting
   public void signRequest(final AbfsHttpOperation httpOperation, int bytesToSign, TracingContext tracingContext) throws IOException {
+   // Reset the flag at start of every attempt
+    signedWithSessionCreds = false;
     if (tracingContext.isMetricCall() && client.getAbfsMetricsManager() != null
         && client.getAbfsMetricsManager().hasSeparateMetricAccount()) {
       client.getAbfsMetricsManager().getMetricSharedkeyCredentials()
@@ -660,6 +662,7 @@ public class AbfsRestOperation {
             LOG.debug("Signing request with session credentials");
             sessionCredentials.signRequest(httpOperation, bytesToSign);
             signedWithSessionCreds = true;
+            signedSessionCredentials = sessionCredentials;
             break;
           }
           // Session unavailable (fallback window, transient failure, or
@@ -709,6 +712,17 @@ public class AbfsRestOperation {
 
   private boolean isApacheClientUsable() {
     return AbfsApacheHttpClient.usable();
+  }
+
+  /**
+   * Returns the retry policy applicable to this operation.
+   */
+  private AbfsRetryPolicy getRetryPolicyForOperation(
+      final String failureReason) {
+    if (operationType == AbfsRestOperationType.CreateSession) {
+      return client.getCreateSessionRetryPolicy();
+    }
+    return client.getRetryPolicy(failureReason);
   }
 
   @VisibleForTesting
@@ -848,13 +862,19 @@ public class AbfsRestOperation {
         || retriedAfterSessionInvalidation) {
       return false;
     }
-    LOG.debug("Received 401 on a session-signed request; invalidating "
-        + "cached session and retrying once.");
-    client.getSessionManager().invalidateCurrentSession();
-    retriedAfterSessionInvalidation = true;
-    // Reset so the retry attempt's outcome is judged on its own merits.
-    signedWithSessionCreds = false;
-    return true;
+    // Retrieve the current session credentials
+    final SessionKeyCredentials currentSessionCredentials = signedSessionCredentials;
+
+    if (currentSessionCredentials != null) {
+      LOG.debug("Received 401 on a session-signed request; invalidating "
+          + "cached session and retrying once.");
+      client.getSessionManager().invalidateCurrentSession(currentSessionCredentials);
+      retriedAfterSessionInvalidation = true;
+      // Reset so the retry attempt's outcome is judged on its own merits.
+      signedWithSessionCreds = false;
+      return true;
+    }
+    return false;
   }
 
   /**

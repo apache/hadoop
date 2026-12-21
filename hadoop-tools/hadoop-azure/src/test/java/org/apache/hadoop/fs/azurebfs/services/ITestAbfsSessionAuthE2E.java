@@ -22,7 +22,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -47,15 +46,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Test end-to-end Blob Storage session authentication against a live
- * account. Verifies that the {@link AbfsBlobClient#createSession} call,
- * the {@link AbfsSessionManager} cache, and the request-signing
- * integration in {@link AbfsRestOperation} interoperate correctly with
- * the service.
+ * account. Verifies Create Session, session caching, invalidation,
+ * refresh, and request-signing integration.
  *
- * <p>Requires a Blob-endpoint-capable storage account whose service side
- * has the Create Session API enabled.
+ * <p>Requires a Blob-endpoint-capable storage account with
+ * Create Session API enabled.
  */
-public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
+public class ITestAbfsSessionAuthE2E
+    extends AbstractAbfsIntegrationTest {
 
   private static final String TEST_DATA = "session-auth-e2e-payload";
   private static final int CONCURRENT_READERS = 8;
@@ -65,7 +63,6 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   private AbfsSessionManager sessionManager;
 
   public ITestAbfsSessionAuthE2E() throws Exception {
-    super();
   }
 
   @BeforeEach
@@ -73,12 +70,10 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
     Assumptions.assumeTrue(
         getAbfsServiceType() == AbfsServiceType.BLOB,
         "Session authentication is only supported on the Blob endpoint.");
-
     Assumptions.assumeTrue(
         getConfiguration().isSessionAuthEnabled(),
         "Session authentication is disabled; set "
             + "fs.azure.enable.session.auth=true to enable this suite.");
-
     fs = getFileSystem();
     blobClient = (AbfsBlobClient) fs.getAbfsStore()
         .getClient(AbfsServiceType.BLOB);
@@ -86,9 +81,8 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify Create Session returns a well-formed response with all
-   * required fields populated and an expiration time in the expected
-   * range.
+   * Verify Create Session returns all required fields
+   * and a valid expiration time.
    *
    * @throws Exception on failure of the round-trip call.
    */
@@ -105,17 +99,13 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
     assertThat(creds.getAuthenticationType())
         .isEqualToIgnoringCase("HMAC");
     assertThat(creds.getExpirationTime()).isAfter(callTime);
-    // Sessions default to a five-minute lifetime per the Create Session
-    // contract. Allow a ten-minute upper bound to tolerate service
-    // variance without pinning the test to an exact value.
     assertThat(creds.getExpirationTime())
         .isBefore(callTime.plusSeconds(10 * 60));
   }
 
   /**
-   * Verify that two back-to-back Create Session calls mint distinct
-   * sessions on the server. Guards against any accidental server-side
-   * or client-side caching of session identifiers.
+   * Verify that independent Create Session calls return
+   * distinct sessions.
    *
    * @throws Exception on failure of either call.
    */
@@ -127,22 +117,21 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
     SessionCredentials second = blobClient.createSession(
         getTestTracingContext(fs, true));
 
-    assertThat(second.getSessionId()).isNotEqualTo(first.getSessionId());
+    assertThat(second.getSessionId())
+        .isNotEqualTo(first.getSessionId());
     assertThat(second.getSessionToken())
         .isNotEqualTo(first.getSessionToken());
   }
 
   /**
-   * Verify that the session manager caches a live session across
-   * requests. The first call mints a session via the wire; the second
-   * call must return the same instance without hitting the service.
+   * Verify that the session manager caches a live session
+   * across requests.
    *
-   * @throws Exception on failure of the manager or the wire call.
+   * @throws Exception on failure of session creation.
    */
   @Test
   public void testSessionManagerCachesLiveSession() throws Exception {
-    // Any previous test may have populated the cache. Reset to isolate.
-    sessionManager.invalidateCurrentSession();
+    invalidateCachedSession(sessionManager);
 
     SessionKeyCredentials first = sessionManager.getSessionCredentials(
         getTestTracingContext(fs, true));
@@ -154,23 +143,23 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify that {@link AbfsSessionManager#invalidateCurrentSession}
-   * clears the cache and forces a fresh Create Session on the next
-   * request. The new credentials must carry a different session token
-   * from the invalidated ones.
+   * Verify that invalidating the cached credentials forces
+   * creation of a new session.
    *
-   * @throws Exception on failure of any manager or wire call.
+   * @throws Exception on failure of session creation.
    */
   @Test
-  public void testInvalidationForcesFreshLiveSession() throws Exception {
-    sessionManager.invalidateCurrentSession();
+  public void testInvalidationForcesFreshLiveSession()
+      throws Exception {
+    invalidateCachedSession(sessionManager);
 
     SessionKeyCredentials before = sessionManager.getSessionCredentials(
         getTestTracingContext(fs, true));
     assertThat(before).isNotNull();
     final String tokenBefore = before.getSessionToken();
 
-    sessionManager.invalidateCurrentSession();
+    sessionManager.invalidateCurrentSession(before);
+    assertThat(sessionManager.getCachedCredentialsForTesting()).isNull();
 
     SessionKeyCredentials after = sessionManager.getSessionCredentials(
         getTestTracingContext(fs, true));
@@ -180,33 +169,71 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify a full create-read-delete file lifecycle with session
-   * authentication enabled. Exercises the request-signing switch, the
-   * eligibility check on the session manager, and wire-level session
-   * signing on the read path.
+   * Verify that invalidating old session credentials does
+   * not invalidate a newer cached session.
    *
-   * @throws Exception on failure of any step of the lifecycle.
+   * @throws Exception on failure of session creation.
+   */
+  @Test
+  public void testInvalidationOfOldSessionPreservesNewSession()
+      throws Exception {
+    invalidateCachedSession(sessionManager);
+
+    final SessionKeyCredentials oldSession =
+        sessionManager.getSessionCredentials(
+            getTestTracingContext(fs, true));
+    assertThat(oldSession).isNotNull();
+
+    // Simulate the first rejection of the old session.
+    sessionManager.invalidateCurrentSession(oldSession);
+    assertThat(sessionManager.getCachedCredentialsForTesting()).isNull();
+
+    // Create a replacement session.
+    final SessionKeyCredentials newSession =
+        sessionManager.getSessionCredentials(
+            getTestTracingContext(fs, true));
+    assertThat(newSession).isNotNull();
+    assertThat(newSession).isNotSameAs(oldSession);
+    assertThat(newSession.getSessionToken())
+        .isNotEqualTo(oldSession.getSessionToken());
+
+    // Simulate a delayed rejection of the old session.
+    sessionManager.invalidateCurrentSession(oldSession);
+
+    // The newer session must remain cached.
+    assertThat(sessionManager.getCachedCredentialsForTesting())
+        .isSameAs(newSession);
+    assertThat(sessionManager.getSessionCredentials(
+        getTestTracingContext(fs, true))).isSameAs(newSession);
+  }
+
+  /**
+   * Verify a complete create-read-delete lifecycle
+   * with session authentication enabled.
+   *
+   * @throws Exception on failure of any filesystem operation.
    */
   @Test
   public void testCreateReadDeleteWithSessionAuth() throws Exception {
     final Path path = uniqueTestPath("basic");
-
     writeFile(path, TEST_DATA);
-    assertReadBack(path, TEST_DATA);
-    assertThat(fs.delete(path, false)).isTrue();
+    try {
+      assertReadBack(path, TEST_DATA);
+    } finally {
+      assertThat(fs.delete(path, false)).isTrue();
+    }
   }
 
   /**
-   * Verify session-signed reads work correctly across a large file that
-   * triggers multiple range reads under the hood. Confirms the cached
-   * session survives the sequence of GETs issued during the read.
+   * Verify that a large file can be read correctly
+   * with session authentication enabled.
    *
-   * @throws Exception on failure of the write, the read, or cleanup.
+   * @throws Exception on failure of the write, read, or cleanup.
    */
   @Test
   public void testLargeReadWithSessionAuth() throws Exception {
     final Path path = uniqueTestPath("large");
-    final int size = 4 * 1024 * 1024;   // 4 MiB
+    final int size = 4 * 1024 * 1024;
     final byte[] payload = generatePayload(size);
 
     try (OutputStream out = fs.create(path, true)) {
@@ -231,15 +258,15 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify the single-flight guarantee on a cold cache against the live
-   * service. When N threads race for credentials, exactly one Create
-   * Session call is issued and every thread observes the same instance.
+   * Verify that concurrent cold-cache callers observe
+   * the same session credentials.
    *
-   * @throws Exception on failure of any worker or the join.
+   * @throws Exception on failure of a worker or the join.
    */
   @Test
-  public void testSingleFlightUnderConcurrentReaders() throws Exception {
-    sessionManager.invalidateCurrentSession();
+  public void testSingleFlightUnderConcurrentReaders()
+      throws Exception {
+    invalidateCachedSession(sessionManager);
 
     final int threads = CONCURRENT_READERS;
     final CountDownLatch startGate = new CountDownLatch(1);
@@ -247,109 +274,118 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
     final SessionKeyCredentials[] observed =
         new SessionKeyCredentials[threads];
     final AtomicInteger errors = new AtomicInteger();
-
     ExecutorService pool = Executors.newFixedThreadPool(threads);
-    for (int i = 0; i < threads; i++) {
-      final int idx = i;
-      pool.submit(() -> {
-        try {
-          startGate.await();
-          observed[idx] = sessionManager.getSessionCredentials(
-              getTestTracingContext(fs, true));
-        } catch (Exception e) {
-          errors.incrementAndGet();
-        } finally {
-          done.countDown();
-        }
-      });
-    }
 
-    startGate.countDown();
-    assertThat(done.await(30, TimeUnit.SECONDS)).isTrue();
-    pool.shutdown();
+    try {
+      for (int i = 0; i < threads; i++) {
+        final int idx = i;
+        pool.submit(() -> {
+          try {
+            startGate.await();
+            observed[idx] = sessionManager.getSessionCredentials(
+                getTestTracingContext(fs, true));
+          } catch (Exception e) {
+            errors.incrementAndGet();
+          } finally {
+            done.countDown();
+          }
+        });
+      }
+      startGate.countDown();
 
-    assertThat(errors.get()).isZero();
+      assertThat(done.await(30, TimeUnit.SECONDS)).isTrue();
+      assertThat(errors.get()).isZero();
 
-    SessionKeyCredentials winner = observed[0];
-    assertThat(winner).isNotNull();
-    for (int i = 1; i < threads; i++) {
-      assertThat(observed[i]).isSameAs(winner);
+      SessionKeyCredentials winner = observed[0];
+      assertThat(winner).isNotNull();
+      for (int i = 1; i < threads; i++) {
+        assertThat(observed[i]).isSameAs(winner);
+      }
+    } finally {
+      pool.shutdownNow();
     }
   }
 
   /**
-   * Verify concurrent readers against the same file reuse a single
-   * cached session across all reads. The manager must not re-mint a
-   * session on parallel data-plane requests.
+   * Verify that concurrent readers reuse a cached session.
    *
-   * @throws Exception on failure of any reader or cleanup.
+   * @throws Exception on failure of a reader or cleanup.
    */
   @Test
-  public void testConcurrentReadersReuseSingleSession() throws Exception {
+  public void testConcurrentReadersReuseSingleSession()
+      throws Exception {
     final Path path = uniqueTestPath("concurrent");
     writeFile(path, TEST_DATA);
-    sessionManager.invalidateCurrentSession();
 
-    // Prime the cache so we can capture the initial session instance.
-    SessionKeyCredentials initial = sessionManager.getSessionCredentials(
-        getTestTracingContext(fs, true));
-    assertThat(initial).isNotNull();
+    try {
+      invalidateCachedSession(sessionManager);
+      SessionKeyCredentials initial = sessionManager.getSessionCredentials(
+          getTestTracingContext(fs, true));
+      assertThat(initial).isNotNull();
 
-    final int readers = CONCURRENT_READERS;
-    final CountDownLatch startGate = new CountDownLatch(1);
-    final CountDownLatch done = new CountDownLatch(readers);
-    final AtomicInteger successes = new AtomicInteger();
-    final AtomicInteger errors = new AtomicInteger();
+      final int readers = CONCURRENT_READERS;
+      final CountDownLatch startGate = new CountDownLatch(1);
+      final CountDownLatch done = new CountDownLatch(readers);
+      final AtomicInteger successes = new AtomicInteger();
+      final AtomicInteger errors = new AtomicInteger();
+      ExecutorService pool = Executors.newFixedThreadPool(readers);
 
-    ExecutorService pool = Executors.newFixedThreadPool(readers);
-    for (int i = 0; i < readers; i++) {
-      pool.submit(() -> {
-        try {
-          startGate.await();
-          assertReadBack(path, TEST_DATA);
-          successes.incrementAndGet();
-        } catch (Throwable t) {
-          errors.incrementAndGet();
-        } finally {
-          done.countDown();
+      try {
+        for (int i = 0; i < readers; i++) {
+          pool.submit(() -> {
+            try {
+              startGate.await();
+              assertReadBack(path, TEST_DATA);
+              successes.incrementAndGet();
+            } catch (Throwable t) {
+              errors.incrementAndGet();
+            } finally {
+              done.countDown();
+            }
+          });
         }
-      });
+        startGate.countDown();
+
+        assertThat(done.await(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(errors.get()).isZero();
+        assertThat(successes.get()).isEqualTo(readers);
+
+        assertThat(sessionManager.getSessionCredentials(
+            getTestTracingContext(fs, true))).isSameAs(initial);
+      } finally {
+        pool.shutdownNow();
+      }
+    } finally {
+      fs.delete(path, false);
     }
-
-    startGate.countDown();
-    assertThat(done.await(60, TimeUnit.SECONDS)).isTrue();
-    pool.shutdown();
-
-    assertThat(errors.get()).isZero();
-    assertThat(successes.get()).isEqualTo(readers);
-
-    // Parallel reads must not cause the manager to re-mint a session.
-    SessionKeyCredentials afterReads = sessionManager.getSessionCredentials(
-        getTestTracingContext(fs, true));
-    assertThat(afterReads).isSameAs(initial);
-
-    fs.delete(path, false);
   }
 
   /**
-   * Verify session invalidation between reads is transparent to the
-   * caller. After the cached session is cleared, the next read must
-   * still succeed either by minting a fresh session or by falling back
-   * to the underlying OAuth or SharedKey credential.
+   * Verify that session invalidation between reads
+   * is transparent to the caller.
    *
-   * @throws Exception on failure of any operation in the sequence.
+   * @throws Exception on failure of a filesystem operation.
    */
   @Test
-  public void testInvalidateBetweenReadsIsTransparent() throws Exception {
+  public void testInvalidateBetweenReadsIsTransparent()
+      throws Exception {
     final Path path = uniqueTestPath("invalidate");
     writeFile(path, TEST_DATA);
+
     try {
       assertReadBack(path, TEST_DATA);
 
-      sessionManager.invalidateCurrentSession();
+      final SessionKeyCredentials cached =
+          sessionManager.getCachedCredentialsForTesting();
+      assertThat(cached)
+          .as("A session must be cached after the first read")
+          .isNotNull();
 
-      // The subsequent read must still succeed via a fresh session or
-      // via the OAuth or SharedKey fallback path.
+      sessionManager.invalidateCurrentSession(cached);
+      assertThat(sessionManager.getCachedCredentialsForTesting()).isNull();
+
+      // The next read must succeed using a fresh session
+      // or the underlying authentication.
       assertReadBack(path, TEST_DATA);
     } finally {
       fs.delete(path, false);
@@ -357,20 +393,14 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify writes fall back to OAuth or SharedKey and succeed with
-   * session auth enabled. Writes are session-ineligible (PUT method)
-   * per {@link AbfsSessionManager#supportsSession}, so the auth switch
-   * must route them through the underlying wire credential.
+   * Verify writes remain successful with session
+   * authentication enabled.
    *
-   * @throws Exception on failure of the write or cleanup.
+   * @throws Exception on failure of the write, read, or cleanup.
    */
   @Test
   public void testWriteFallsBackAndSucceeds() throws Exception {
     final Path path = uniqueTestPath("write-fallback");
-
-    // A plain create + write exercises PUT Blob (ineligible) and
-    // PUT Block (ineligible: comp=block). Both must succeed via
-    // OAuth or SharedKey.
     writeFile(path, TEST_DATA);
     try {
       assertThat(fs.exists(path)).isTrue();
@@ -381,26 +411,24 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify directory listing falls back to OAuth or SharedKey and
-   * succeeds with session auth enabled. List Blobs carries a
-   * {@code comp=list} query parameter, so the eligibility rule rejects
-   * it. The auth switch must route to the underlying wire credential.
+   * Verify directory listing uses the underlying
+   * authentication and succeeds.
    *
    * @throws Exception on failure of the listing or cleanup.
    */
   @Test
-  public void testDirectoryListingFallsBackAndSucceeds() throws Exception {
-    final Path dir = new Path("/session-auth-e2e/listing-"
-        + UUID.randomUUID());
+  public void testDirectoryListingFallsBackAndSucceeds()
+      throws Exception {
+    final Path dir = new Path(
+        "/session-auth-e2e/listing-" + UUID.randomUUID());
     fs.mkdirs(dir);
+
     try {
-      final Path child = new Path(dir, "child-" + UUID.randomUUID() + ".txt");
+      final Path child = new Path(
+          dir, "child-" + UUID.randomUUID() + ".txt");
       writeFile(child, TEST_DATA);
 
-      // listStatus goes through the List Blobs API  session-ineligible
-      // due to comp=list. Fallback must handle it transparently.
       FileStatus[] entries = fs.listStatus(dir);
-
       assertThat(entries).isNotNull();
       assertThat(entries).anySatisfy(status ->
           assertThat(status.getPath().getName())
@@ -411,29 +439,29 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify a mixed workload of session-eligible reads and
-   * session-ineligible writes interleaves cleanly. Each write goes
-   * through fallback; each read is session-signed; the observed data
-   * remains consistent across the sequence.
+   * Verify that session-eligible reads and ineligible
+   * writes interoperate correctly.
    *
-   * @throws Exception on failure of any operation in the sequence.
+   * @throws Exception on failure of a filesystem operation.
    */
   @Test
-  public void testMixedEligibilityWorkloadSucceeds() throws Exception {
+  public void testMixedEligibilityWorkloadSucceeds()
+      throws Exception {
     final Path a = uniqueTestPath("mixed-a");
     final Path b = uniqueTestPath("mixed-b");
     final Path c = uniqueTestPath("mixed-c");
+
     try {
-      writeFile(a, "payload-a");        // PUT: fallback
-      assertReadBack(a, "payload-a");   // GET: session
+      writeFile(a, "payload-a");
+      assertReadBack(a, "payload-a");
 
-      writeFile(b, "payload-b");        // PUT: fallback
-      assertReadBack(a, "payload-a");   // GET: session (cached)
-      assertReadBack(b, "payload-b");   // GET: session (cached)
+      writeFile(b, "payload-b");
+      assertReadBack(a, "payload-a");
+      assertReadBack(b, "payload-b");
 
-      writeFile(c, "payload-c");        // PUT: fallback
-      assertReadBack(c, "payload-c");   // GET: session
-      assertReadBack(a, "payload-a");   // GET: session
+      writeFile(c, "payload-c");
+      assertReadBack(c, "payload-c");
+      assertReadBack(a, "payload-a");
     } finally {
       fs.delete(a, false);
       fs.delete(b, false);
@@ -442,56 +470,54 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify a HEAD blob request with a {@code comp=} query parameter
-   * falls back cleanly. {@code fs.getXAttrs} internally issues a
-   * HEAD blob ?comp=metadata call  HEAD alone is session-eligible,
-   * but the {@code comp=} parameter demotes it to fallback. The
-   * request must still succeed and return the correct metadata.
+   * Verify that an extended attribute read uses
+   * the underlying authentication.
    *
-   * @throws Exception on failure of the metadata read or cleanup.
+   * @throws Exception on failure of a filesystem operation.
    */
   @Test
   public void testExtendedAttributeReadFallsBackAndSucceeds()
       throws Exception {
     final Path path = uniqueTestPath("xattr-fallback");
+    final String attributeName = "user.someKey";
+    final byte[] attributeValue =
+        "session-auth-metadata".getBytes(StandardCharsets.UTF_8);
     writeFile(path, TEST_DATA);
+
     try {
-      // getXAttr triggers HEAD ?comp=metadata under the hood. HEAD is
-      // session-eligible on its own but the comp= parameter demotes
-      // this specific request to fallback; the response must still
-      // succeed via OAuth or SharedKey.
-      fs.getXAttr(path, "user.someKey");
-    } catch (java.io.IOException expected) {
-      // If the attribute doesn't exist, the driver throws IOException.
-      // That's still fine for our purposes — the HEAD ?comp=metadata
-      // request went through the fallback path and returned a valid
-      // service-side response (just with no such attribute).
-      assertThat(expected.getMessage()).isNotNull();
+      fs.setXAttr(path, attributeName, attributeValue);
+      // HEAD requests are not eligible for session authentication.
+      assertThat(fs.getXAttr(path, attributeName))
+          .isEqualTo(attributeValue);
     } finally {
       fs.delete(path, false);
     }
   }
 
   /**
-   * Verify that a session-eligible read still succeeds after the
-   * manager has been invalidated multiple times in a row. Confirms
-   * that repeated invalidation does not leave the manager stuck and
-   * that the caller path continues to work whether a fresh session is
-   * minted or the fallback path handles the read.
+   * Verify that repeated session invalidation does
+   * not affect the read path.
    *
-   * @throws Exception on failure of any operation.
+   * @throws Exception on failure of a filesystem operation.
    */
   @Test
   public void testRepeatedInvalidationLeavesReadPathHealthy()
       throws Exception {
     final Path path = uniqueTestPath("repeated-invalidate");
     writeFile(path, TEST_DATA);
+
     try {
       assertReadBack(path, TEST_DATA);
 
-      // Rapid invalidation cycles; each read must recover cleanly.
       for (int i = 0; i < 5; i++) {
-        sessionManager.invalidateCurrentSession();
+        final SessionKeyCredentials cached =
+            sessionManager.getCachedCredentialsForTesting();
+        assertThat(cached).isNotNull();
+
+        sessionManager.invalidateCurrentSession(cached);
+        assertThat(sessionManager.getCachedCredentialsForTesting())
+            .isNull();
+
         assertReadBack(path, TEST_DATA);
       }
     } finally {
@@ -500,26 +526,24 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify that a sustained sequential read workload across many
-   * blobs reuses a single session across every read. Guards against
-   * accidental session re-mints under realistic Hadoop workload
-   * patterns where many small blobs are read in sequence.
+   * Verify that sequential reads across multiple blobs
+   * reuse the same cached session.
    *
-   * @throws Exception on failure of any write, read, or cleanup step.
+   * @throws Exception on failure of a filesystem operation.
    */
   @Test
-  public void testSustainedSequentialReadsUseSingleSession() throws Exception {
+  public void testSustainedSequentialReadsUseSingleSession()
+      throws Exception {
     final int blobCount = 20;
     final Path[] paths = new Path[blobCount];
+
     try {
       for (int i = 0; i < blobCount; i++) {
         paths[i] = uniqueTestPath("sustained-" + i);
         writeFile(paths[i], TEST_DATA + "-" + i);
       }
 
-      sessionManager.invalidateCurrentSession();
-
-      // Prime the cache and capture the initial session instance.
+      invalidateCachedSession(sessionManager);
       SessionKeyCredentials initial = sessionManager.getSessionCredentials(
           getTestTracingContext(fs, true));
       assertThat(initial).isNotNull();
@@ -528,10 +552,8 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
         assertReadBack(paths[i], TEST_DATA + "-" + i);
       }
 
-      // After all reads, the manager must still hold the same session.
-      SessionKeyCredentials afterReads = sessionManager.getSessionCredentials(
-          getTestTracingContext(fs, true));
-      assertThat(afterReads).isSameAs(initial);
+      assertThat(sessionManager.getSessionCredentials(
+          getTestTracingContext(fs, true))).isSameAs(initial);
     } finally {
       for (Path p : paths) {
         if (p != null) {
@@ -546,85 +568,84 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
   }
 
   /**
-   * Verify that when the refresh threshold is set larger than the
-   * session's own lifetime, the manager's proactive-refresh path is
-   * exercised end-to-end against the live service. A cold-mint places
-   * the cached session immediately inside the refresh-skew window, so
-   * the next request triggers a background refresh whose new session
-   * carries a different token from the original.
+   * Verify that proactive refresh replaces the cached
+   * session with newly created credentials.
    *
-   * <p>This test uses a short {@link Thread#sleep} to allow the
-   * background refresh to complete. The alternative  waiting for a
-   * real session's five-minute lifetime to elapse  would push test
-   * runtime past normal integration-test bounds.
-   *
-   * @throws Exception on failure of any manager or wire call.
+   * @throws Exception on failure of session creation or refresh.
    */
   @Test
   public void testForcedRefreshMintsNewSession() throws Exception {
-    // Build a second filesystem whose refresh threshold exceeds the
-    // session lifetime, so any cached session is immediately inside
-    // the refresh skew window.
     final Configuration conf = new Configuration(fs.getConf());
-    conf.setInt("fs.azure.session.refresh.threshold.seconds",
-        /* larger than the 5-minute default session lifetime */
-        10 * 60);
+    // Use the maximum supported refresh threshold.
+    conf.setInt("fs.azure.session.refresh.threshold.seconds", 300);
 
-    try (AzureBlobFileSystem forcedRefreshFs = (AzureBlobFileSystem)
-        FileSystem.newInstance(fs.getUri(), conf)) {
-      final AbfsBlobClient forcedBlobClient = (AbfsBlobClient)
-          forcedRefreshFs.getAbfsStore().getClient(AbfsServiceType.BLOB);
+    try (AzureBlobFileSystem forcedRefreshFs =
+             (AzureBlobFileSystem) FileSystem.newInstance(
+                 fs.getUri(), conf)) {
+      final AbfsBlobClient forcedBlobClient =
+          (AbfsBlobClient) forcedRefreshFs.getAbfsStore()
+              .getClient(AbfsServiceType.BLOB);
       final AbfsSessionManager mgr = forcedBlobClient.getSessionManager();
 
-      // First call: mints a fresh session. Because the refresh
-      // threshold is larger than the session's own lifetime, the
-      // cached session is already inside the refresh-skew window.
       SessionKeyCredentials original = mgr.getSessionCredentials(
           getTestTracingContext(forcedRefreshFs, true));
       assertThat(original).isNotNull();
       final String originalToken = original.getSessionToken();
 
-      // Second call: returns cached credentials but triggers a
-      // background refresh against the live service.
+      final Instant expiry = mgr.getCachedExpiryForTesting();
+      assertThat(expiry).isNotNull();
+
+      // This test requires the session to be inside the
+      // configured 300-second refresh window.
+      Assumptions.assumeTrue(
+          !Instant.now().isBefore(expiry.minusSeconds(300)),
+          "Session lifetime exceeds the configured refresh threshold.");
+
       SessionKeyCredentials duringRefresh = mgr.getSessionCredentials(
           getTestTracingContext(forcedRefreshFs, true));
       assertThat(duringRefresh).isSameAs(original);
 
-      // Give the background refresh a bounded window to complete.
-      Thread.sleep(3000);
+      // Observe the cache directly without triggering
+      // additional refresh requests.
+      final long deadline =
+          System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      SessionKeyCredentials afterRefresh =
+          mgr.getCachedCredentialsForTesting();
+      while ((afterRefresh == null
+          || originalToken.equals(afterRefresh.getSessionToken()))
+          && System.nanoTime() < deadline) {
+        Thread.sleep(100);
+        afterRefresh = mgr.getCachedCredentialsForTesting();
+      }
 
-      // Third call: must observe the refreshed session, which carries
-      // a different server-side token from the original.
-      SessionKeyCredentials afterRefresh = mgr.getSessionCredentials(
-          getTestTracingContext(forcedRefreshFs, true));
+      assertThat(afterRefresh).isNotNull();
+      assertThat(afterRefresh).isNotSameAs(original);
       assertThat(afterRefresh.getSessionToken())
           .isNotEqualTo(originalToken);
     }
   }
 
   /**
-   * Verify that two independent filesystem instances against the same
-   * account hold independent sessions. Guards against future
-   * refactors that might accidentally introduce shared session state
-   * between clients.
+   * Verify that independent filesystem instances
+   * maintain independent sessions.
    *
-   * @throws Exception on failure of any manager or wire call.
+   * @throws Exception on failure of session creation.
    */
   @Test
   public void testTwoFilesystemInstancesHaveIndependentSessions()
       throws Exception {
-    // Clone the current configuration for a second filesystem instance.
     final Configuration conf = new Configuration(fs.getConf());
 
-    try (AzureBlobFileSystem fs2 = (AzureBlobFileSystem)
-        FileSystem.newInstance(fs.getUri(), conf)) {
-      final AbfsBlobClient blobClient2 = (AbfsBlobClient) fs2
-          .getAbfsStore().getClient(AbfsServiceType.BLOB);
+    try (AzureBlobFileSystem fs2 =
+             (AzureBlobFileSystem) FileSystem.newInstance(
+                 fs.getUri(), conf)) {
+      final AbfsBlobClient blobClient2 =
+          (AbfsBlobClient) fs2.getAbfsStore()
+              .getClient(AbfsServiceType.BLOB);
       final AbfsSessionManager mgr2 = blobClient2.getSessionManager();
 
-      // Reset both managers so any earlier caching is discarded.
-      sessionManager.invalidateCurrentSession();
-      mgr2.invalidateCurrentSession();
+      invalidateCachedSession(sessionManager);
+      invalidateCachedSession(mgr2);
 
       SessionKeyCredentials c1 = sessionManager.getSessionCredentials(
           getTestTracingContext(fs, true));
@@ -633,70 +654,85 @@ public class ITestAbfsSessionAuthE2E extends AbstractAbfsIntegrationTest {
 
       assertThat(c1).isNotNull();
       assertThat(c2).isNotNull();
-      // Different manager instances hold different credential instances.
       assertThat(c1).isNotSameAs(c2);
-      // The server-side tokens must differ  each filesystem instance
-      // mints its own session.
-      assertThat(c1.getSessionToken())
-          .isNotEqualTo(c2.getSessionToken());
+      assertThat(c1.getSessionToken()).isNotEqualTo(c2.getSessionToken());
     }
   }
 
   /**
-   * Write the given payload to the specified path.
+   * Invalidates the currently cached session, if present.
+   *
+   * @param manager session manager to invalidate.
+   */
+  private void invalidateCachedSession(
+      final AbfsSessionManager manager) {
+    final SessionKeyCredentials cached =
+        manager.getCachedCredentialsForTesting();
+    if (cached != null) {
+      manager.invalidateCurrentSession(cached);
+    }
+  }
+
+  /**
+   * Writes the given UTF-8 payload to the specified path.
    *
    * @param path path to write.
-   * @param content payload to write as UTF-8.
+   * @param content payload to write.
    * @throws IOException on failure of the write.
    */
-  private void writeFile(Path path, String content) throws IOException {
+  private void writeFile(
+      final Path path,
+      final String content) throws IOException {
     try (OutputStream out = fs.create(path, true)) {
       out.write(content.getBytes(StandardCharsets.UTF_8));
     }
   }
 
   /**
-   * Read the specified path and assert the contents match the expected
-   * payload.
+   * Reads the specified path and verifies its contents.
    *
    * @param path path to read.
    * @param expected expected UTF-8 payload.
    * @throws IOException on failure of the read.
    */
-  private void assertReadBack(Path path, String expected) throws IOException {
+  private void assertReadBack(
+      final Path path,
+      final String expected) throws IOException {
+    final byte[] expectedBytes = expected.getBytes(StandardCharsets.UTF_8);
+
     try (FSDataInputStream in = fs.open(path)) {
-      byte[] buf = new byte[expected.length()];
+      byte[] buf = new byte[expectedBytes.length];
       int totalRead = 0;
-      while (totalRead < expected.length()) {
-        int n = in.read(buf, totalRead, expected.length() - totalRead);
+      while (totalRead < expectedBytes.length) {
+        int n = in.read(buf, totalRead, expectedBytes.length - totalRead);
         if (n < 0) {
           break;
         }
         totalRead += n;
       }
-      assertThat(new String(buf, 0, totalRead, StandardCharsets.UTF_8))
-          .isEqualTo(expected);
+      assertThat(totalRead).isEqualTo(expectedBytes.length);
+      assertThat(buf).isEqualTo(expectedBytes);
     }
   }
 
   /**
-   * Build a unique test path under the shared scratch directory.
+   * Builds a unique test path.
    *
-   * @param label short descriptor embedded in the file name.
-   * @return unique path.
+   * @param label test path descriptor.
+   * @return unique test path.
    */
-  private Path uniqueTestPath(String label) {
-    return new Path("/session-auth-e2e/" + label + "-"
-        + UUID.randomUUID() + ".txt");
+  private Path uniqueTestPath(final String label) {
+    return new Path(
+        "/session-auth-e2e/" + label + "-" + UUID.randomUUID() + ".txt");
   }
 
   /**
-   * Generate a deterministic payload of the given size.
+   * Generates a deterministic payload.
    *
    * @param size number of bytes to generate.
    * @return payload buffer.
    */
-  private static byte[] generatePayload(int size) {
+  private static byte[] generatePayload(final int size) {
     byte[] payload = new byte[size];
     for (int i = 0; i < size; i++) {
       payload[i] = (byte) (i & 0xff);

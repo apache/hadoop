@@ -48,7 +48,6 @@ import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsRestOperationExcep
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
 import org.apache.hadoop.test.GenericTestUtils;
 
-import static org.apache.hadoop.test.LambdaTestUtils.intercept;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
@@ -539,6 +538,57 @@ public class TestAbfsSessionRefresh {
     assertThat(callCount.get()).isEqualTo(1);
   }
 
+  /**
+   * Verify that concurrent cold-cache requests fall back
+   * to OAuth when Create Session fails.
+   */
+  @Test
+  public void testConcurrentColdCacheFailureFallsBackToOAuth()
+      throws Exception {
+    final int workerThreads = 16;
+    final AtomicInteger callCount = new AtomicInteger();
+    final AtomicInteger nullResults = new AtomicInteger();
+    final AtomicReference<Throwable> firstError = new AtomicReference<>();
+    final CyclicBarrier startBarrier = new CyclicBarrier(workerThreads);
+    final CountDownLatch done = new CountDownLatch(workerThreads);
+
+    doAnswer(inv -> {callCount.incrementAndGet();
+      // Allow concurrent callers to join the in-flight creation.
+      Thread.sleep(200);
+      throw newAbfsRestOperationException(
+          403, "FeatureNotEnabled",
+          "The feature is not enabled for this account.");
+    }).when(client).createSession(any());
+    final AbfsSessionManager mgr = newManager();
+    final ExecutorService pool = daemonPool(workerThreads, "cold-failure");
+    try {
+      for (int i = 0; i < workerThreads; i++) {
+        pool.submit(() -> {
+          try {startBarrier.await();
+
+            final SessionKeyCredentials creds = mgr.getSessionCredentials(tracingContext);
+            if (creds == null) {
+              nullResults.incrementAndGet();
+            }
+          } catch (Throwable t) {
+            firstError.compareAndSet(null, t);
+          } finally {
+            done.countDown();
+          }
+        });
+      }
+      assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
+    } finally {
+      shutdownPool(pool);
+    }
+    assertThat(firstError.get()).isNull();
+    assertThat(nullResults.get()).isEqualTo(workerThreads);
+    assertThat(callCount.get()).isEqualTo(1);
+    assertThat(mgr.getCachedCredentialsForTesting()).isNull();
+    assertThat(mgr.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
+    verify(client, times(1)).createSession(any());
+  }
+
   // =========================================================================
   // Cache lifetime
   // =========================================================================
@@ -605,12 +655,8 @@ public class TestAbfsSessionRefresh {
   // =========================================================================
 
   /**
-   * Verify that a recoverable Create Session failure (503 ServerBusy) is
-   * retried up to {@code getSessionMaxRetryCount()} times after the
-   * initial attempt before the manager gives up and enters fallback.
-   * Total wire calls equal {@code maxRetryCount + 1}.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Recoverable failures are retried up to the configured
+   * retry count before falling back to OAuth.
    */
   @Test
   public void testCreateSessionRetriesRecoverableFailureUpToMaxCount()
@@ -618,20 +664,13 @@ public class TestAbfsSessionRefresh {
     when(configuration.getSessionMaxRetryCount())
         .thenReturn(DEFAULT_MAX_RETRY_COUNT);
     when(client.createSession(any()))
-        .thenThrow(newAbfsRestOperationException(503, "ServerBusy",
-            "The server is busy."));
-
+        .thenThrow(newAbfsRestOperationException(
+            503, "ServerBusy", "The server is busy."));
     final AbfsSessionManager mgr = newManager();
-
-    final AbfsRestOperationException ex = intercept(
-        AbfsRestOperationException.class,
-        () -> mgr.getSessionCredentials(tracingContext));
-    assertThat(ex.getStatusCode()).isEqualTo(503);
-
-    // maxRetryCount is the number of retries after the initial attempt,
-    // so total wire calls = 1 + DEFAULT_MAX_RETRY_COUNT.
+    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     verify(client, times(DEFAULT_MAX_RETRY_COUNT + 1))
         .createSession(any());
+    assertThat(mgr.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
   }
 
   /**
@@ -668,76 +707,57 @@ public class TestAbfsSessionRefresh {
   }
 
   /**
-   * Verify that a non-recoverable Create Session failure (a 4xx client
-   * error such as {@code FeatureNotEnabled}) is not retried, even when
-   * the configured retry budget is non-zero. The manager consumes
-   * exactly one wire call and enters fallback immediately.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Non-recoverable failures immediately trigger OAuth
+   * fallback without retrying session creation.
    */
   @Test
   public void testCreateSessionDoesNotRetryNonRecoverableFailure()
       throws Exception {
-    when(configuration.getSessionMaxRetryCount())
-        .thenReturn(DEFAULT_MAX_RETRY_COUNT);
+    when(configuration.getSessionMaxRetryCount()).thenReturn(DEFAULT_MAX_RETRY_COUNT);
     when(client.createSession(any()))
-        .thenThrow(newAbfsRestOperationException(403, "FeatureNotEnabled",
+        .thenThrow(newAbfsRestOperationException(
+            403, "FeatureNotEnabled",
             "The feature is not enabled for this account."));
 
     final AbfsSessionManager mgr = newManager();
-
-    final AbfsRestOperationException ex = intercept(
-        AbfsRestOperationException.class,
-        () -> mgr.getSessionCredentials(tracingContext));
-    assertThat(ex.getStatusCode()).isEqualTo(403);
-
+    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     verify(client, times(1)).createSession(any());
+    assertThat(mgr.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
   }
 
   /**
-   * Verify the boundary case where {@code maxRetryCount = 0}: exactly
-   * one attempt is made, and any failure, recoverable or not, enters
-   * fallback immediately.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Zero retry count permits exactly one Create Session
+   * attempt before falling back to OAuth.
    */
   @Test
   public void testCreateSessionZeroRetryCountMakesExactlyOneAttempt()
       throws Exception {
     when(configuration.getSessionMaxRetryCount()).thenReturn(0);
     when(client.createSession(any()))
-        .thenThrow(newAbfsRestOperationException(503, "ServerBusy", "busy"));
-
+        .thenThrow(newAbfsRestOperationException(
+            503, "ServerBusy", "busy"));
     final AbfsSessionManager mgr = newManager();
-
-    intercept(AbfsRestOperationException.class,
-        () -> mgr.getSessionCredentials(tracingContext));
-
+    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     verify(client, times(1)).createSession(any());
+    assertThat(mgr.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
   }
 
   /**
-   * Verify that a negative configured retry count is clamped to zero
-   * rather than producing a degenerate retry loop. Exactly one attempt
-   * must be made, and the original service failure must surface.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Negative retry count is clamped to zero and permits
+   * exactly one Create Session attempt.
    */
   @Test
   public void testNegativeRetryCountIsClampedToSingleAttempt()
       throws Exception {
     when(configuration.getSessionMaxRetryCount()).thenReturn(-1);
     when(client.createSession(any()))
-        .thenThrow(newAbfsRestOperationException(503, "ServerBusy", "busy"));
+        .thenThrow(newAbfsRestOperationException(
+            503, "ServerBusy", "busy"));
 
     final AbfsSessionManager mgr = newManager();
-
-    final AbfsRestOperationException ex = intercept(
-        AbfsRestOperationException.class,
-        () -> mgr.getSessionCredentials(tracingContext));
-    assertThat(ex.getStatusCode()).isEqualTo(503);
-
+    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     verify(client, times(1)).createSession(any());
+    assertThat(mgr.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
   }
 
   /**
@@ -770,13 +790,8 @@ public class TestAbfsSessionRefresh {
   // =========================================================================
 
   /**
-   * Verify that after retries are exhausted and the manager has entered
-   * fallback, subsequent calls short-circuit without any additional wire
-   * attempts. Combined with the retry-count test, this proves total wire
-   * consumption is bounded by {@code maxRetryCount + 1} even under
-   * sustained caller pressure.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Fallback suppresses further Create Session attempts
+   * after the retry budget is exhausted.
    */
   @Test
   public void testFallbackWindowSuppressesAttemptsAfterRetriesExhausted()
@@ -784,98 +799,78 @@ public class TestAbfsSessionRefresh {
     when(configuration.getSessionMaxRetryCount())
         .thenReturn(DEFAULT_MAX_RETRY_COUNT);
     when(client.createSession(any()))
-        .thenThrow(newAbfsRestOperationException(503, "ServerBusy", "busy"));
-
+        .thenThrow(newAbfsRestOperationException(
+            503, "ServerBusy", "busy"));
     final AbfsSessionManager mgr = newManager();
-
-    intercept(AbfsRestOperationException.class,
-        () -> mgr.getSessionCredentials(tracingContext));
-
-    // Twenty follow-up calls; all short-circuit through fallback.
+    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     for (int i = 0; i < 20; i++) {
       assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     }
-
-    // Total wire calls = maxRetryCount + 1 from the initial burst; the
-    // fallback window absorbs everything after.
-    verify(client, times(DEFAULT_MAX_RETRY_COUNT + 1))
-        .createSession(any());
+    verify(client, times(DEFAULT_MAX_RETRY_COUNT + 1)).createSession(any());
   }
 
   /**
-   * Verify that the fallback window elapses: once the configured
-   * duration has passed, the manager makes a fresh Create Session
-   * attempt rather than serving OAuth indefinitely.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Session creation resumes after the OAuth fallback
+   * window expires.
    */
   @Test
   public void testFallbackWindowExpiresAndAllowsFreshAttempt()
       throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant afterWindow =
-        t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1L);
-
+    final Instant afterWindow = t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1L);
     final AtomicInteger callCount = new AtomicInteger();
     doAnswer(inv -> {
       if (callCount.incrementAndGet() == 1) {
-        throw newAbfsRestOperationException(503, "ServerBusy", "busy");
+        throw newAbfsRestOperationException(
+            503, "ServerBusy", "busy");
       }
-      return newSession("token-after-fallback",
+      return newSession(
+          "token-after-fallback",
           afterWindow.plusSeconds(3600));
     }).when(client).createSession(any());
 
     final MutableClock clock = new MutableClock(t0);
     final AbfsSessionManager mgr = newManager(clock);
-
-    intercept(AbfsRestOperationException.class,
-        () -> mgr.getSessionCredentials(tracingContext));
+    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     verify(client, times(1)).createSession(any());
-
-    // Step past the fallback window.
     clock.setTo(afterWindow);
-    final SessionKeyCredentials creds =
-        mgr.getSessionCredentials(tracingContext);
-
+    final SessionKeyCredentials creds = mgr.getSessionCredentials(tracingContext);
     assertThat(creds).isNotNull();
     assertThat(creds.getSessionToken()).isEqualTo("token-after-fallback");
     verify(client, times(2)).createSession(any());
   }
 
   /**
-   * Verify that a successful Create Session clears the fallback window
-   * immediately rather than leaving it armed for the remainder of the
-   * configured duration.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Successful session creation clears the previous
+   * OAuth fallback window.
    */
   @Test
-  public void testSuccessfulCreateClearsFallbackWindow() throws Exception {
+  public void testSuccessfulCreateClearsFallbackWindow()
+      throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant afterWindow =
-        t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1L);
-
+    final Instant afterWindow = t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1L);
     final AtomicInteger callCount = new AtomicInteger();
+
     doAnswer(inv -> {
       if (callCount.incrementAndGet() == 1) {
-        throw newAbfsRestOperationException(503, "ServerBusy", "busy");
+        throw newAbfsRestOperationException(
+            503, "ServerBusy", "busy");
       }
-      return newSession("token-recovered", afterWindow.plusSeconds(3600));
+      return newSession(
+          "token-recovered",
+          afterWindow.plusSeconds(3600));
     }).when(client).createSession(any());
 
     final MutableClock clock = new MutableClock(t0);
     final AbfsSessionManager mgr = newManager(clock);
+    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
 
-    intercept(AbfsRestOperationException.class,
-        () -> mgr.getSessionCredentials(tracingContext));
     assertThat(mgr.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
-
     clock.setTo(afterWindow);
     assertThat(mgr.getSessionCredentials(tracingContext)).isNotNull();
-
-    // The window must be released, not merely elapsed.
     assertThat(mgr.getFallbackUntilForTesting()).isEqualTo(Instant.EPOCH);
+    verify(client, times(2)).createSession(any());
   }
 
   // =========================================================================
@@ -924,7 +919,7 @@ public class TestAbfsSessionRefresh {
       assertThat(createStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
       // Invalidate while the create is parked on the wire.
-      mgr.invalidateCurrentSession();
+      mgr.invalidateCurrentSession(mgr.getSessionCredentials(tracingContext));
 
       holdCreate.release();
       assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
@@ -979,7 +974,7 @@ public class TestAbfsSessionRefresh {
     mgr.getSessionCredentials(tracingContext);
 
     assertThat(refreshStarted.await(5, TimeUnit.SECONDS)).isTrue();
-    mgr.invalidateCurrentSession();
+    mgr.invalidateCurrentSession(mgr.getSessionCredentials(tracingContext));
     holdRefresh.release(2);
 
     // The invalidation raced an in-flight refresh, so the cache is
@@ -1005,8 +1000,8 @@ public class TestAbfsSessionRefresh {
 
     final AbfsSessionManager mgr = newManager();
 
-    mgr.invalidateCurrentSession();
-    mgr.invalidateCurrentSession();
+    mgr.invalidateCurrentSession(mgr.getSessionCredentials(tracingContext));
+    mgr.invalidateCurrentSession(mgr.getSessionCredentials(tracingContext));
 
     verify(client, never()).createSession(any());
     assertThat(mgr.getCachedCredentialsForTesting()).isNull();
@@ -1049,7 +1044,7 @@ public class TestAbfsSessionRefresh {
             startBarrier.await();
             for (int j = 0; j < iterations; j++) {
               if (isInvalidator) {
-                mgr.invalidateCurrentSession();
+                mgr.invalidateCurrentSession(mgr.getSessionCredentials(tracingContext));
               } else {
                 mgr.getSessionCredentials(tracingContext);
                 definedResults.incrementAndGet();

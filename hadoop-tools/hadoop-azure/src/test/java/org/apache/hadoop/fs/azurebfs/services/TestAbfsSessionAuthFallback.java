@@ -23,7 +23,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
@@ -37,11 +36,9 @@ import org.mockito.MockitoAnnotations;
 import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsDriverException;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsRestOperationException;
-import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AzureBlobFileSystemException;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
@@ -95,9 +92,9 @@ public class TestAbfsSessionAuthFallback {
   }
 
   /**
-   * Verify a 503 {@code ServerBusy} response propagates on the first
-   * call and arms the OAuth-fallback window so we do not retry against
-   * a throttled service.
+   * Verify a 503 {@code ServerBusy} response returns {@code null}
+   * on the first call and arms the OAuth-fallback window,
+   * preventing further Create Session attempts during fallback.
    *
    * @throws Exception on failure of the mocked call chain.
    */
@@ -107,7 +104,7 @@ public class TestAbfsSessionAuthFallback {
         "The server is busy."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -126,7 +123,7 @@ public class TestAbfsSessionAuthFallback {
         "Session operations are temporarily unavailable."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -141,7 +138,7 @@ public class TestAbfsSessionAuthFallback {
         "The server encountered an internal error."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -156,7 +153,7 @@ public class TestAbfsSessionAuthFallback {
         "The gateway timed out."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -173,7 +170,7 @@ public class TestAbfsSessionAuthFallback {
         "The feature is not enabled for this account."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -190,7 +187,7 @@ public class TestAbfsSessionAuthFallback {
         "Server failed to authenticate the request."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -206,7 +203,7 @@ public class TestAbfsSessionAuthFallback {
         "The credential is not authorized."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -223,7 +220,7 @@ public class TestAbfsSessionAuthFallback {
         "The specified container does not exist."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -240,13 +237,13 @@ public class TestAbfsSessionAuthFallback {
         "Value for one of the query parameters is invalid."))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
-   * Verify a network I/O failure during Create Session wrapped by
-   * the driver as {@link AbfsDriverException} propagates on the
-   * first call and arms the fallback window.
+   * Verify that a network I/O failure during Create Session wrapped by
+   * the driver as {@link AbfsDriverException} returns {@code null}
+   * on the first call and arms the OAuth-fallback window.
    *
    * @throws Exception on failure of the mocked call chain.
    */
@@ -256,13 +253,13 @@ public class TestAbfsSessionAuthFallback {
         new IOException("connect timed out")))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
-   * Verify a malformed XML response body surfaced by the driver's
-   * XML parser as {@link AbfsDriverException} propagates on the
-   * first call and arms the fallback window.
+   * Verify that a malformed XML response body surfaced as
+   * {@link AbfsDriverException} returns {@code null} on the
+   * first call and arms the OAuth-fallback window.
    *
    * @throws Exception on failure of the mocked call chain.
    */
@@ -272,7 +269,7 @@ public class TestAbfsSessionAuthFallback {
         new IOException("unexpected end of document")))
         .when(client).createSession(any());
 
-    assertFirstCallThrowsThenFallsBack();
+    assertFirstCallFallsBack();
   }
 
   /**
@@ -319,23 +316,17 @@ public class TestAbfsSessionAuthFallback {
   // =========================================================================
 
   /**
-   * Verify that after the fallback window is armed, further calls do
-   * not re-hit the service even under many attempts. Guards against
-   * request storms when the account is misconfigured or the service
-   * is unavailable.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Verify that the fallback window suppresses repeated
+   * Create Session attempts.
    */
   @Test
-  public void testFallbackWindowSuppressesRepeatedAttempts() throws Exception {
-    doThrow(newAbfsRestOperationException(503, "ServerBusy", "busy"))
+  public void testFallbackWindowSuppressesRepeatedAttempts()
+      throws Exception {
+    doThrow(newAbfsRestOperationException(
+        503, "ServerBusy", "busy"))
         .when(client).createSession(any());
 
-    try {
-      manager.getSessionCredentials(tracingContext);
-    } catch (AzureBlobFileSystemException ignored) {
-      // Expected propagation on the first call.
-    }
+    assertThat(manager.getSessionCredentials(tracingContext)).isNull();
 
     for (int i = 0; i < 20; i++) {
       assertThat(manager.getSessionCredentials(tracingContext)).isNull();
@@ -345,112 +336,90 @@ public class TestAbfsSessionAuthFallback {
   }
 
   /**
-   * Verify that explicit invalidation during the fallback window does
-   * not by itself trigger a fresh Create Session attempt. The manager
-   * stays in fallback until the window elapses (covered by
-   * {@link #testFallbackExpiryPermitsRetryAfterFailure}).
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Verify that invalidation does not bypass the active
+   * OAuth fallback window.
    */
   @Test
-  public void testInvalidationDuringFallbackDoesNotRetry() throws Exception {
-    doThrow(newAbfsRestOperationException(503, "ServerBusy", "busy"))
+  public void testInvalidationDuringFallbackDoesNotRetry()
+      throws Exception {
+    doThrow(newAbfsRestOperationException(
+        503, "ServerBusy", "busy"))
         .when(client).createSession(any());
 
-    try {
-      manager.getSessionCredentials(tracingContext);
-    } catch (AzureBlobFileSystemException ignored) {
-      // Expected propagation on the first call.
-    }
-    manager.invalidateCurrentSession();
-    manager.invalidateCurrentSession();
+    SessionKeyCredentials sessionCredentials = manager.getSessionCredentials(tracingContext);
+    assertThat(sessionCredentials).isNull();
+
+    manager.invalidateCurrentSession(sessionCredentials);
+    manager.invalidateCurrentSession(sessionCredentials);
 
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
+
     verify(client, times(1)).createSession(any());
   }
 
   /**
-   * Verify a fresh manager against a healthy client succeeds normally
-   * after a prior failing manager has been created. Simulates the
-   * post-fallback-window state without waiting for real time to elapse
-   * and guards against any hidden global state that might taint a
-   * subsequent successful creation.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Verify that a failing manager does not affect a new
+   * manager backed by a healthy client.
    */
   @Test
   public void testRecoveryAfterFailureIsClean() throws Exception {
-    doThrow(newAbfsRestOperationException(503, "ServerBusy", "busy"))
+    doThrow(newAbfsRestOperationException(
+        503, "ServerBusy", "busy"))
         .when(client).createSession(any());
-    try {
-      manager.getSessionCredentials(tracingContext);
-    } catch (AzureBlobFileSystemException ignored) {
-      // Expected propagation on the first call.
-    }
 
+    assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     AbfsClient healthyClient = Mockito.mock(AbfsClient.class);
     when(healthyClient.getAccountName()).thenReturn(ACCOUNT_NAME);
     when(healthyClient.createSession(any()))
-        .thenReturn(new SessionCredentials("id", "token",
-            "key".getBytes(), "HMAC",
+        .thenReturn(new SessionCredentials(
+            "id", "token", "key".getBytes(), "HMAC",
             Instant.now().plusSeconds(300)));
 
-    AbfsSessionManager freshManager =
-        new AbfsSessionManager(healthyClient, configuration);
-    SessionKeyCredentials creds =
-        freshManager.getSessionCredentials(tracingContext);
+    try (AbfsSessionManager freshManager =
+             new AbfsSessionManager(healthyClient, configuration)) {
+      SessionKeyCredentials creds =
+          freshManager.getSessionCredentials(tracingContext);
+      assertThat(creds).isNotNull();
+      assertThat(creds.getSessionToken()).isEqualTo("token");
 
-    assertThat(creds).isNotNull();
-    assertThat(creds.getSessionToken()).isEqualTo("token");
+      verify(healthyClient, times(1)).createSession(any());
+    }
   }
 
   /**
-   * Verify that after the OAuth-fallback window elapses, the next call
-   * retries Create Session and succeeds. Locks in the invariant that
-   * fallback is bounded and self-healing: a transient service issue
-   * arms the window, subsequent calls short-circuit, but once the
-   * cool-off passes the driver resumes attempting session auth.
-   *
-   * <p>Uses an injected {@link Clock} to simulate time progression
-   * without a real sleep so the test remains fast and deterministic.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Verify that session creation is retried after the
+   * OAuth fallback window expires.
    */
   @Test
-  public void testFallbackExpiryPermitsRetryAfterFailure() throws Exception {
+  public void testFallbackExpiryPermitsRetryAfterFailure()
+      throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant afterFallback =
-        t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1);
-
-    // First call throws 503; subsequent calls succeed.
+    final Instant afterFallback = t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1);
     when(client.createSession(any()))
-        .thenThrow(newAbfsRestOperationException(503, "ServerBusy",
-            "The server is busy."))
-        .thenReturn(new SessionCredentials("id", "token",
-            "key".getBytes(), "HMAC",
+        .thenThrow(newAbfsRestOperationException(
+            503, "ServerBusy", "The server is busy."))
+        .thenReturn(new SessionCredentials(
+            "id", "token", "key".getBytes(), "HMAC",
             afterFallback.plusSeconds(300)));
-
     MutableClock testClock = new MutableClock(t0);
-    AbfsSessionManager mgr =
-        new AbfsSessionManager(client, configuration, testClock);
+    try (AbfsSessionManager mgr = new AbfsSessionManager(client, configuration, testClock)) {
+      // The first request falls back to OAuth.
+      assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
 
-    // First call: failure propagates and arms the fallback window at t0.
-    assertThatThrownBy(() -> mgr.getSessionCredentials(tracingContext))
-        .isInstanceOf(AzureBlobFileSystemException.class);
+      assertThat(mgr.getFallbackUntilForTesting()).isEqualTo(t0.plusSeconds(FALLBACK_DURATION_SECONDS));
 
-    // Clock still inside the fallback window no retry.
-    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
-    verify(client, times(1)).createSession(any());
+      // Additional requests during fallback do not create sessions.
+      assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
+      verify(client, times(1)).createSession(any());
 
-    // Advance the clock past the fallback window.
-    testClock.setTo(afterFallback);
-
-    // The retry now fires and succeeds.
-    SessionKeyCredentials creds =
-        mgr.getSessionCredentials(tracingContext);
-    assertThat(creds).isNotNull();
-    assertThat(creds.getSessionToken()).isEqualTo("token");
-    verify(client, times(2)).createSession(any());
+      // Advance beyond the fallback window.
+      testClock.setTo(afterFallback);
+      SessionKeyCredentials creds = mgr.getSessionCredentials(tracingContext);
+      assertThat(creds).isNotNull();
+      assertThat(creds.getSessionToken()).isEqualTo("token");
+      verify(client, times(2)).createSession(any());
+      assertThat(mgr.getFallbackUntilForTesting()).isEqualTo(Instant.EPOCH);
+    }
   }
 
   // =========================================================================
@@ -458,22 +427,20 @@ public class TestAbfsSessionAuthFallback {
   // =========================================================================
 
   /**
-   * Assert the standard fallback contract: the first call to
-   * {@link AbfsSessionManager#getSessionCredentials(TracingContext)}
-   * propagates {@link AzureBlobFileSystemException} to the caller,
-   * subsequent calls return {@code null} while the fallback window is
-   * active, and the underlying client is invoked exactly once.
+   * Verify that the initial failure and subsequent requests
+   * fall back to OAuth without additional Create Session calls.
    *
    * @throws Exception on failure of the mocked call chain.
    */
-  private void assertFirstCallThrowsThenFallsBack() throws Exception {
-    assertThatThrownBy(() -> manager.getSessionCredentials(tracingContext))
-        .isInstanceOf(AzureBlobFileSystemException.class);
-
+  private void assertFirstCallFallsBack() throws Exception {
+    assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
 
     verify(client, times(1)).createSession(any());
+
+    assertThat(manager.getFallbackUntilForTesting())
+        .isAfter(Instant.EPOCH);
   }
 
   /**

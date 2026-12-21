@@ -44,7 +44,6 @@ import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AzureBlobFileSystemExc
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -161,8 +160,8 @@ public class TestAbfsSessionManager {
         .thenReturn(newSession(Instant.now().plusSeconds(300)),
             newSession(Instant.now().plusSeconds(300)));
 
-    manager.getSessionCredentials(tracingContext);
-    manager.invalidateCurrentSession();
+    SessionKeyCredentials sessionKeyCredentials = manager.getSessionCredentials(tracingContext);
+    manager.invalidateCurrentSession(sessionKeyCredentials);
     manager.getSessionCredentials(tracingContext);
 
     verify(client, times(2)).createSession(tracingContext);
@@ -174,10 +173,10 @@ public class TestAbfsSessionManager {
     when(client.createSession(tracingContext))
         .thenReturn(newSession(Instant.now().plusSeconds(300)));
 
-    manager.getSessionCredentials(tracingContext);
-    manager.invalidateCurrentSession();
-    manager.invalidateCurrentSession();
-    manager.invalidateCurrentSession();
+    SessionKeyCredentials sessionKeyCredentials = manager.getSessionCredentials(tracingContext);
+    manager.invalidateCurrentSession(sessionKeyCredentials);
+    manager.invalidateCurrentSession(sessionKeyCredentials);
+    manager.invalidateCurrentSession(sessionKeyCredentials);
 
     verify(client, times(1)).createSession(tracingContext);
   }
@@ -186,7 +185,8 @@ public class TestAbfsSessionManager {
   @Test
   public void testInvalidateOnEmptyCacheIsNoOp()
       throws AzureBlobFileSystemException {
-    manager.invalidateCurrentSession();
+    SessionKeyCredentials sessionKeyCredentials = manager.getSessionCredentials(tracingContext);
+    manager.invalidateCurrentSession(sessionKeyCredentials);
 
     verify(client, never()).createSession(any());
   }
@@ -204,17 +204,22 @@ public class TestAbfsSessionManager {
     verify(client, times(2)).createSession(tracingContext);
   }
 
-  /** ABFS exception propagates and arms the fallback window. */
+  /**
+   * ABFS exception triggers OAuth fallback and arms
+   * the fallback window.
+   */
   @Test
-  public void testAbfsExceptionPropagatesAndArmsFallback() throws Exception {
+  public void testAbfsExceptionFallsBackAndArmsFallback()
+      throws Exception {
     final Exception cause = new RuntimeException("Create Session failed");
-    doThrow(new AbfsDriverException("Create Session failed", cause))
+    doThrow(new AbfsDriverException(
+        "Create Session failed", cause))
         .when(client).createSession(tracingContext);
 
-    assertThatThrownBy(() -> manager.getSessionCredentials(tracingContext))
-        .isInstanceOf(AzureBlobFileSystemException.class);
-
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
+    assertThat(manager.getSessionCredentials(tracingContext)).isNull();
+
+    assertThat(manager.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
     verify(client, times(1)).createSession(tracingContext);
   }
 
@@ -230,22 +235,18 @@ public class TestAbfsSessionManager {
     verify(client, times(1)).createSession(tracingContext);
   }
 
-  /** Fallback window suppresses further Create Session attempts. */
+  /**
+   * Fallback window suppresses further Create Session attempts.
+   */
   @Test
-  public void testFallbackWindowSuppressesRetries() throws Exception {
+  public void testFallbackWindowSuppressesRetries()
+      throws Exception {
     final Exception cause = new RuntimeException("fail");
-    doThrow(new AbfsDriverException("fail", cause))
-        .when(client).createSession(tracingContext);
-
-    try {
-      manager.getSessionCredentials(tracingContext);
-    } catch (AzureBlobFileSystemException ignored) {
-      // Expected on the first call.
-    }
+    doThrow(new AbfsDriverException("fail", cause)).when(client).createSession(tracingContext);
+    assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     for (int i = 0; i < 5; i++) {
       assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     }
-
     verify(client, times(1)).createSession(tracingContext);
   }
 
@@ -313,14 +314,14 @@ public class TestAbfsSessionManager {
         .thenReturn(newSession(Instant.now().plusSeconds(300)),
             newSession(Instant.now().plusSeconds(300)));
 
-    manager.getSessionCredentials(tracingContext);
+    SessionKeyCredentials sessionKeyCredentials = manager.getSessionCredentials(tracingContext);
 
     ExecutorService pool = daemonPool(4, "invalidate");
     try {
       CountDownLatch done = new CountDownLatch(4);
       for (int i = 0; i < 4; i++) {
         pool.submit(() -> {
-          manager.invalidateCurrentSession();
+          manager.invalidateCurrentSession(sessionKeyCredentials);
           done.countDown();
         });
       }
@@ -372,14 +373,13 @@ public class TestAbfsSessionManager {
   }
 
   /**
-   * After the OAuth-fallback window elapses, the next call retries
-   * Create Session instead of returning null indefinitely.
+   * Session creation resumes after the fallback window expires.
    */
   @Test
-  public void testFallbackWindowExpiryAllowsRetry() throws Exception {
+  public void testFallbackWindowExpiryAllowsRetry()
+      throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant afterFallback =
-        t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1);
+    final Instant afterFallback = t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1);
 
     final Exception cause = new RuntimeException("simulated failure");
     when(client.createSession(any()))
@@ -387,20 +387,17 @@ public class TestAbfsSessionManager {
         .thenReturn(newSession(afterFallback.plusSeconds(300)));
 
     MutableClock testClock = new MutableClock(t0);
-    AbfsSessionManager mgr =
-        new AbfsSessionManager(client, configuration, testClock);
+    try (AbfsSessionManager mgr = new AbfsSessionManager(client, configuration, testClock)) {
+      assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
+      assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
+      verify(client, times(1)).createSession(any());
 
-    assertThatThrownBy(() -> mgr.getSessionCredentials(tracingContext))
-        .isInstanceOf(AzureBlobFileSystemException.class);
-
-    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
-    verify(client, times(1)).createSession(any());
-
-    testClock.setTo(afterFallback);
-
-    SessionKeyCredentials creds = mgr.getSessionCredentials(tracingContext);
-    assertThat(creds).isNotNull();
-    verify(client, times(2)).createSession(any());
+      testClock.setTo(afterFallback);
+      SessionKeyCredentials creds = mgr.getSessionCredentials(tracingContext);
+      assertThat(creds).isNotNull();
+      verify(client, times(2)).createSession(any());
+      assertThat(mgr.getFallbackUntilForTesting()).isEqualTo(Instant.EPOCH);
+    }
   }
 
   /**
@@ -706,36 +703,26 @@ public class TestAbfsSessionManager {
   }
 
   /**
-   * Verify that a zero fallback duration allows the manager to retry
-   * Create Session immediately after a failure, without any cool-off.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Zero fallback duration permits session creation
+   * on the next request.
    */
   @Test
   public void testZeroFallbackDurationAllowsImmediateRetry()
       throws Exception {
     when(configuration.getSessionFallbackDurationSeconds()).thenReturn(0);
     when(configuration.getSessionMaxRetryCount()).thenReturn(0);
-
     when(client.createSession(any()))
-        .thenThrow(new AbfsDriverException("boom",
-            new RuntimeException("fail")))
+        .thenThrow(new AbfsDriverException(
+            "boom", new RuntimeException("fail")))
         .thenReturn(newSession(Instant.now().plusSeconds(300)));
-
-    AbfsSessionManager mgr =
-        new AbfsSessionManager(client, configuration);
-
-    try {
-      mgr.getSessionCredentials(tracingContext);
-    } catch (AzureBlobFileSystemException ignored) {
-      // Expected on the first attempt.
+    try (AbfsSessionManager mgr = new AbfsSessionManager(client, configuration)) {
+      // First request falls back to OAuth.
+      assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
+      // Second request immediately retries session creation.
+      SessionKeyCredentials creds = mgr.getSessionCredentials(tracingContext);
+      assertThat(creds).isNotNull();
+      verify(client, times(2)).createSession(any());
     }
-
-    // With zero fallback duration, the second call retries immediately.
-    SessionKeyCredentials creds =
-        mgr.getSessionCredentials(tracingContext);
-    assertThat(creds).isNotNull();
-    verify(client, times(2)).createSession(any());
   }
 
   /**

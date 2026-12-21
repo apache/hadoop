@@ -110,8 +110,7 @@ public class SessionKeyCredentials extends StorageRequestSigner {
     final String authorizationValue = String.format("%s %s:%s",
         SESSION_SCHEME, sessionToken, signature);
     setAuthorizationHeader(connection, authorizationValue);
-    LOG.debug("Session-signing request with timestamp {} and signature {}",
-        gmtTime, authorizationValue);
+    LOG.debug("Session-signing request with timestamp {}", gmtTime);
   }
 
   /**

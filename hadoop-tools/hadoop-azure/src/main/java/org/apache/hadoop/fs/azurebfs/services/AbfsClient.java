@@ -193,6 +193,7 @@ public abstract class AbfsClient implements Closeable {
 
   private AbfsServiceType abfsServiceType;
   private final AbfsSessionManager sessionManager;
+  private final CreateSessionRetryPolicy createSessionRetryPolicy;
 
   /**
    * logging the rename failure if metadata is in an incomplete state.
@@ -221,7 +222,8 @@ public abstract class AbfsClient implements Closeable {
     this.renameResilience = abfsConfiguration.getRenameResilience();
     this.fileSystemId = abfsClientContext.getFileSystemId();
     this.abfsServiceType = abfsServiceType;
-    this.sessionManager =   new AbfsSessionManager(this, abfsConfiguration);
+    this.sessionManager =  new AbfsSessionManager(this, abfsConfiguration);
+    this.createSessionRetryPolicy = new CreateSessionRetryPolicy(abfsConfiguration);
     if (encryptionContextProvider != null) {
       this.encryptionContextProvider = encryptionContextProvider;
       // Version update needed to support x-ms-encryption-context header
@@ -323,6 +325,16 @@ public abstract class AbfsClient implements Closeable {
   public boolean isSessionAuthEnabled() {
     return abfsConfiguration.isSessionAuthEnabled();
   }
+
+  /**
+   * Returns the retry policy for Create Session operations.
+   *
+   * @return Create Session retry policy.
+   */
+  public AbfsRetryPolicy getCreateSessionRetryPolicy() {
+    return createSessionRetryPolicy;
+  }
+
 
   /**
    * Constructs an AbfsClient instance with all authentication and configuration options.

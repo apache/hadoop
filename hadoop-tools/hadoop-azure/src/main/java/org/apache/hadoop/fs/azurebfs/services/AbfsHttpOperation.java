@@ -412,18 +412,19 @@ public abstract class AbfsHttpOperation implements AbfsPerfLoggable {
 
         // this is a list operation and need to retrieve the data
         // need a better solution
-        if (AbfsHttpConstants.HTTP_METHOD_GET.equals(this.method) && buffer == null) {
+        if (AbfsHttpConstants.HTTP_METHOD_GET.equals(this.method)
+            && buffer == null) {
           if (url.toString().contains(QUERY_PARAM_COMP + EQUAL + BLOCKLIST)) {
             parseBlockListResponse(stream);
           } else {
             parseListPathResponse(stream);
           }
-        }  else if (AbfsHttpConstants.HTTP_METHOD_POST.equals(this.method)
+        } else if (AbfsHttpConstants.HTTP_METHOD_POST.equals(this.method)
             && url.toString().contains(QUERY_PARAM_COMP + EQUAL + SESSION)) {
           // Create Session: capture the response body for client-side XML parsing.
           parseSessionResponse(stream);
-        }
-        else {
+          this.bytesReceived = stream.available();
+        } else {
           if (buffer != null) {
             while (totalBytesRead < length) {
               int bytesRead = stream.read(buffer, offset + totalBytesRead,

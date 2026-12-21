@@ -62,8 +62,8 @@ import static org.mockito.Mockito.when;
  *       {@code null}, the feature is disabled, or the operation is
  *       opted out requests fall back to the OAuth bearer token
  *       without touching the session code path.</li>
- *   <li>When session auth throws, the exception propagates cleanly
- *       through {@code signRequest} without silent swallowing.</li>
+ *   <li>When session creation fails, the request falls back
+ *       to OAuth authentication.</li>
  *   <li>SharedKey and SAS authentication types are unaffected by
  *       session code and continue to sign requests as before.</li>
  * </ul>
@@ -265,37 +265,39 @@ public class TestAbfsRestOperationSessionAuth {
   }
 
   /**
-   * Verify that when the session manager throws a driver-level
-   * exception during {@code getSessionCredentials}, the exception
-   * propagates through {@code signRequest} to the caller without being
-   * silently swallowed or masked as an OAuth fallback.
-   *
-   * <p>The manager itself arms the OAuth-fallback window on failure
-   * (covered by {@code TestAbfsSessionAuthFallback}); subsequent
-   * requests fall back correctly. The very first request whose Create
-   * Session attempt failed surfaces the failure to its caller.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Verify that a Create Session failure does not fail the original
+   * request and that the request falls back to OAuth authentication.
    */
   @Test
-  public void testSignRequestPropagatesSessionManagerException()
+  public void testSignRequestFallsBackToOAuthOnCreateSessionFailure()
       throws Exception {
     when(client.getAuthType()).thenReturn(AuthType.OAuth);
     when(client.isSessionAuthEnabled()).thenReturn(true);
-    when(client.getSessionManager()).thenReturn(sessionManager);
-    when(sessionManager.isEligible(op)).thenReturn(true);
-    when(sessionManager.getSessionCredentials(tracingContext))
+    when(client.getAccessToken()).thenReturn(OAUTH_HEADER);
+
+    when(configuration.isSessionAuthEnabled()).thenReturn(true);
+    when(configuration.getSessionMaxRetryCount()).thenReturn(0);
+    when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);
+    when(configuration.getSessionFallbackDurationSeconds())
+        .thenReturn(300);
+    when(client.createSession(any()))
         .thenThrow(new AbfsDriverException(
             "Create Session failed",
             new RuntimeException("boom")));
 
-    Assertions.assertThatThrownBy(() ->
-        op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext))
-        .isInstanceOf(AbfsDriverException.class);
+    try (AbfsSessionManager realManager =
+             new AbfsSessionManager(client, configuration)) {
 
-    verify(httpOperation, never()).setRequestProperty(
-        eq(HttpHeaderConfigurations.AUTHORIZATION), anyString());
-    verify(sessionCreds, never()).signRequest(any(), anyInt());
+      when(client.getSessionManager()).thenReturn(realManager);
+      op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
+      verify(client, times(1)).createSession(any());
+      verify(client, times(1)).getAccessToken();
+
+      verify(httpOperation, times(1)).setRequestProperty(
+          HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
+
+      verify(sessionCreds, never()).signRequest(any(), anyInt());
+    }
   }
 
   /**
@@ -471,7 +473,7 @@ public class TestAbfsRestOperationSessionAuth {
         HttpURLConnection.HTTP_UNAUTHORIZED);
 
     Assertions.assertThat(shouldRetry).isTrue();
-    verify(sessionManager, times(1)).invalidateCurrentSession();
+    verify(sessionManager, times(1)).invalidateCurrentSession(sessionCreds);
   }
 
   /** Verify that a second 401 on the same operation does not retry. */
@@ -493,7 +495,7 @@ public class TestAbfsRestOperationSessionAuth {
         HttpURLConnection.HTTP_UNAUTHORIZED);
 
     Assertions.assertThat(shouldRetry).isFalse();
-    verify(sessionManager, times(1)).invalidateCurrentSession();
+    verify(sessionManager, times(1)).invalidateCurrentSession(sessionCreds);
   }
 
   /** Verify that 401 on a non-session-signed request does not invalidate. */
@@ -504,7 +506,7 @@ public class TestAbfsRestOperationSessionAuth {
         java.net.HttpURLConnection.HTTP_UNAUTHORIZED);
 
     Assertions.assertThat(shouldRetry).isFalse();
-    verify(sessionManager, never()).invalidateCurrentSession();
+    verify(sessionManager, never()).invalidateCurrentSession(sessionCreds);
   }
 
   /** Verify that non-401 statuses do not trigger the hook. */
@@ -523,6 +525,6 @@ public class TestAbfsRestOperationSessionAuth {
     Assertions.assertThat(op.handleSessionInvalidation401(403)).isFalse();
     Assertions.assertThat(op.handleSessionInvalidation401(500)).isFalse();
 
-    verify(sessionManager, never()).invalidateCurrentSession();
+    verify(sessionManager, never()).invalidateCurrentSession(sessionCreds);
   }
 }

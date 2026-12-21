@@ -42,7 +42,6 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Hashtable;
@@ -92,6 +91,7 @@ import org.apache.hadoop.fs.azurebfs.security.ContextEncryptionAdapter;
 import org.apache.hadoop.fs.azurebfs.utils.Base64;
 import org.apache.hadoop.fs.azurebfs.utils.ListUtils;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
+import org.apache.hadoop.util.XMLUtils;
 
 import static java.net.HttpURLConnection.HTTP_CONFLICT;
 import static java.net.HttpURLConnection.HTTP_INTERNAL_ERROR;
@@ -185,7 +185,6 @@ import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.X
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.X_MS_PROPOSED_LEASE_ID;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.X_MS_RANGE_GET_CONTENT_MD5;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.X_MS_SOURCE_LEASE_ID;
-import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.X_MS_TEST_ENABLE_KEY_BASED_AUTH_FOR_SESSION;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpQueryParams.QUERY_PARAM_BLOCKID;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpQueryParams.QUERY_PARAM_BLOCKLISTTYPE;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpQueryParams.QUERY_PARAM_CLOSE;
@@ -1898,9 +1897,8 @@ public class AbfsBlobClient extends AbfsClient {
   public List<String> parseBlockListResponse(final InputStream stream) throws IOException {
     List<String> blockIdList = new ArrayList<>();
     // Convert the input stream to a Document object
-
     try {
-      DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+      DocumentBuilderFactory factory = XMLUtils.newSecureDocumentBuilderFactory();
       Document doc = factory.newDocumentBuilder().parse(stream);
 
       // Find the CommittedBlocks element and extract the list of block IDs
@@ -2694,7 +2692,6 @@ public class AbfsBlobClient extends AbfsClient {
 
     requestHeaders.add(new AbfsHttpHeader(CONTENT_TYPE, APPLICATION_XML));
     requestHeaders.add(new AbfsHttpHeader(CONTENT_LENGTH, String.valueOf(requestBody.length)));
-    requestHeaders.add(new AbfsHttpHeader(X_MS_TEST_ENABLE_KEY_BASED_AUTH_FOR_SESSION, TRUE));
 
     // Build the query parameters for the Create Session API.
     final AbfsUriQueryBuilder queryBuilder = createDefaultUriQueryBuilder();
