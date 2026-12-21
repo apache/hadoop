@@ -149,10 +149,7 @@ public class TimelineReaderServer extends CompositeService {
     try {
       stopTimelineReaderWebApp();
     } catch (Exception webAppFailure) {
-      // super.serviceStop() is what stops the reader and, with it, the
-      // storage monitor's polling executor.  A web server that fails to
-      // stop must not leave those behind, but its failure stays the one
-      // reported; a child service's failure is attached to it.
+      // Still stop the child services; report the web app failure first.
       try {
         super.serviceStop();
       } catch (Exception childFailure) {

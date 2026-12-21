@@ -21,8 +21,9 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.http.HttpServer2;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hbase.HBaseTestingUtility;
+import org.apache.hadoop.hbase.regionserver.HRegionServer;
+import org.apache.hadoop.hbase.util.JVMClusterUtil;
 import org.apache.hadoop.service.Service;
-import org.apache.hadoop.service.ServiceOperations;
 import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntity;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntityType;
@@ -33,6 +34,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.TimerTask;
 import java.util.concurrent.TimeoutException;
@@ -41,19 +44,13 @@ import static org.apache.hadoop.yarn.conf.YarnConfiguration.TIMELINE_SERVICE_REA
 import static org.apache.hadoop.yarn.server.timelineservice.storage.HBaseStorageMonitor.DATA_TO_RETRIEVE;
 import static org.apache.hadoop.yarn.server.timelineservice.storage.HBaseStorageMonitor.MONITOR_FILTERS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Tests for the reader's handling of an HBase backend that is down.
- * <p>
- * Every test here stops its {@link TimelineReaderServer}, which is what stops
- * the storage monitor the server started.  Without that the monitor's
- * scheduled executor stays behind for the life of the JVM, polling HBase
- * every TIMELINE_SERVICE_READER_STORAGE_MONITOR_INTERVAL_MS against a
- * minicluster the test has already torn down.  Its threads are not daemons
- * and the module runs with forkCount 0, so they pile up across the whole
- * surefire run.
+ * Each test closes its reader server, which stops the storage monitor.
  */
 public class TestTimelineReaderHBaseDown {
 
@@ -62,9 +59,10 @@ public class TestTimelineReaderHBaseDown {
   public void testTimelineReaderHBaseUp() throws Exception {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
-    TimelineReaderServer server = getTimelineReaderServer();
-    try {
+    List<HRegionServer> regionServers = new ArrayList<>();
+    try (TimelineReaderServer server = getTimelineReaderServer()) {
       util.startMiniCluster();
+      addRegionServers(util, regionServers);
       DataGeneratorForTest.createSchema(util.getConfiguration());
       DataGeneratorForTest.loadApps(util, System.currentTimeMillis());
 
@@ -80,27 +78,22 @@ public class TestTimelineReaderHBaseDown {
         throw e;
       }
     } finally {
-      ServiceOperations.stopQuietly(server);
       util.shutdownMiniCluster();
     }
+    assertNoRegionServerAborted(regionServers);
   }
 
   @Test
   @Timeout(value = 300)
-  public void testTimelineReaderInitWhenHBaseIsDown() throws
-      TimeoutException, InterruptedException {
+  public void testTimelineReaderInitWhenHBaseIsDown() throws Exception {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
-    TimelineReaderServer server = getTimelineReaderServer();
-
-    try {
+    try (TimelineReaderServer server = getTimelineReaderServer()) {
       // init timeline reader when hbase is not running
       server.init(util.getConfiguration());
       HBaseTimelineReaderImpl htr = getHBaseTimelineReaderImpl(server);
       server.start();
       waitForHBaseDown(htr);
-    } finally {
-      ServiceOperations.stopQuietly(server);
     }
   }
 
@@ -109,11 +102,11 @@ public class TestTimelineReaderHBaseDown {
   public void testTimelineReaderDetectsHBaseDown() throws Exception {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
-    TimelineReaderServer server = getTimelineReaderServer();
-
-    try {
+    List<HRegionServer> regionServers = new ArrayList<>();
+    try (TimelineReaderServer server = getTimelineReaderServer()) {
       // start minicluster
       util.startMiniCluster();
+      addRegionServers(util, regionServers);
       DataGeneratorForTest.createSchema(util.getConfiguration());
       DataGeneratorForTest.loadApps(util, System.currentTimeMillis());
 
@@ -135,9 +128,9 @@ public class TestTimelineReaderHBaseDown {
         throw e;
       }
     } finally {
-      ServiceOperations.stopQuietly(server);
       util.shutdownMiniCluster();
     }
+    assertNoRegionServerAborted(regionServers);
   }
 
   @Test
@@ -145,11 +138,11 @@ public class TestTimelineReaderHBaseDown {
   public void testTimelineReaderDetectsZooKeeperDown() throws Exception {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
-    TimelineReaderServer server = getTimelineReaderServer();
-
-    try {
+    List<HRegionServer> regionServers = new ArrayList<>();
+    try (TimelineReaderServer server = getTimelineReaderServer()) {
       // start minicluster
       util.startMiniCluster();
+      addRegionServers(util, regionServers);
       DataGeneratorForTest.createSchema(util.getConfiguration());
       DataGeneratorForTest.loadApps(util, System.currentTimeMillis());
 
@@ -171,9 +164,9 @@ public class TestTimelineReaderHBaseDown {
         throw e;
       }
     } finally {
-      ServiceOperations.stopQuietly(server);
       util.shutdownMiniCluster();
     }
+    assertNoRegionServerAborted(regionServers);
   }
 
   @Test
@@ -181,11 +174,11 @@ public class TestTimelineReaderHBaseDown {
   public void testTimelineReaderRecoversAfterHBaseReturns() throws Exception {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
-    TimelineReaderServer server = getTimelineReaderServer();
-
-    try {
+    List<HRegionServer> regionServers = new ArrayList<>();
+    try (TimelineReaderServer server = getTimelineReaderServer()) {
       // start minicluster
       util.startMiniCluster();
+      addRegionServers(util, regionServers);
       DataGeneratorForTest.createSchema(util.getConfiguration());
       DataGeneratorForTest.loadApps(util, System.currentTimeMillis());
 
@@ -201,6 +194,7 @@ public class TestTimelineReaderHBaseDown {
       waitForHBaseDown(htr);
 
       util.startMiniHBaseCluster(1, 1);
+      addRegionServers(util, regionServers);
       GenericTestUtils.waitFor(() -> {
         try {
           htr.getTimelineStorageMonitor().checkStorageIsUp();
@@ -209,10 +203,7 @@ public class TestTimelineReaderHBaseDown {
           return false;
         }
       }, 1000, 150000);
-      // The restarted region server is still reopening the regions of the
-      // other timeline tables; storage is reported up after one read of the
-      // flow activity table.  Shutting down now fails those opens and makes
-      // the region server abort.
+      // Wait for all timeline regions to reopen before shutdown.
       util.waitUntilNoRegionsInTransition(150000);
     } catch (Exception e) {
       // TODO catch InaccessibleObjectException directly once Java 8 support is dropped
@@ -222,8 +213,25 @@ public class TestTimelineReaderHBaseDown {
         throw e;
       }
     } finally {
-      ServiceOperations.stopQuietly(server);
       util.shutdownMiniCluster();
+    }
+    assertNoRegionServerAborted(regionServers);
+  }
+
+  private static void addRegionServers(HBaseTestingUtility util,
+      List<HRegionServer> regionServers) {
+    for (JVMClusterUtil.RegionServerThread rst :
+        util.getMiniHBaseCluster().getRegionServerThreads()) {
+      regionServers.add(rst.getRegionServer());
+    }
+  }
+
+  private static void assertNoRegionServerAborted(
+      List<HRegionServer> regionServers) {
+    assertFalse(regionServers.isEmpty(), "No region servers were recorded");
+    for (HRegionServer regionServer : regionServers) {
+      assertFalse(regionServer.isAborted(),
+          "Region server " + regionServer.getServerName() + " aborted");
     }
   }
 
@@ -268,10 +276,7 @@ public class TestTimelineReaderHBaseDown {
     config.setLong(TIMELINE_SERVICE_READER_STORAGE_MONITOR_INTERVAL_MS, 5000);
     Path tmpDir = new Path(config.get("hadoop.tmp.dir", "target/build/test"), "httpfs");
     config.set(HttpServer2.HTTP_TEMP_DIR_KEY, tmpDir.toString());
-    // A region server abort schedules a timer that halts the JVM once
-    // hbase.regionserver.abort.timeout passes, and never cancels it.  The
-    // module runs with forkCount 0, so that JVM is Maven's own.  Keep the
-    // abort logged but make the timer do nothing.
+    // An abort must fail the test, not halt Maven's JVM (forkCount 0).
     config.set("hbase.regionserver.abort.timeout.task",
         NoOpAbortTimeoutTask.class.getName());
   }

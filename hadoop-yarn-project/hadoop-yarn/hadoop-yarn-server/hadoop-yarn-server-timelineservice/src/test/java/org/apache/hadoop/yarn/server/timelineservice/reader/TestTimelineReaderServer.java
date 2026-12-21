@@ -68,11 +68,7 @@ public class TestTimelineReaderServer {
     }
   }
 
-  /**
-   * A web server that fails to stop must not take the child services down with
-   * it: the reader is one of them, and it owns the storage monitor's polling
-   * executor, whose threads are not daemons.
-   */
+  /** A web app stop failure must not leave the child services running. */
   @Test
   @Timeout(60)
   void testChildServicesStoppedWhenWebAppStopFails() throws Exception {
@@ -102,17 +98,12 @@ public class TestTimelineReaderServer {
             child.getName() + " was left running by the failed stop");
       }
     } finally {
-      // stop() here would rethrow the simulated failure and mask any earlier
-      // one; it is a no-op anyway once the service has reached STOPPED.
+      // stop() would rethrow the simulated failure.
       ServiceOperations.stopQuietly(server);
     }
   }
 
-  /**
-   * When both the web server and a child service fail to stop, the web
-   * server's failure is the one reported, with the child's attached as
-   * suppressed, and the remaining child services are still stopped.
-   */
+  /** A child stop failure is suppressed under the web app stop failure. */
   @Test
   @Timeout(60)
   void testWebAppStopFailureKeptWhenChildStopAlsoFails() throws Exception {
@@ -132,8 +123,7 @@ public class TestTimelineReaderServer {
       @Override
       protected void serviceInit(Configuration conf) throws Exception {
         super.serviceInit(conf);
-        // Added last, so it is stopped first: the reader and the manager
-        // must still be stopped after it fails.
+        // Added last, so it is stopped first.
         failingChild.init(conf);
         addService(failingChild);
       }
@@ -198,10 +188,7 @@ public class TestTimelineReaderServer {
     });
   }
 
-  /**
-   * @return a configuration for a server that starts and stops cleanly,
-   *     backed by the file system timeline reader
-   */
+  /** @return a configuration backed by the file system timeline reader. */
   private static Configuration createStartStopConfig() {
     Configuration config = new YarnConfiguration();
     config.setBoolean(YarnConfiguration.TIMELINE_SERVICE_ENABLED, true);
