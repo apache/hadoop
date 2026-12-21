@@ -87,5 +87,6 @@ public final class AbfsErrors {
   public static final String ERR_INVALID_ABFS_STATE = "Invalid state for AzureBlobFilesystem. Either Filesystem was closed or not initialized.";
   public static final String ERR_TAIL_LATENCY_REQUEST_TIMEOUT = "Request Duration Exceeded Tail Latency Threshold.";
   public static final String ERR_CREATE_SESSION_PARSING = "Failed to parse Create Session response.";
+  public static final String ERR_SESSION_INVALIDATION = "Session invalidation failed during operation.";
   private AbfsErrors() {}
 }

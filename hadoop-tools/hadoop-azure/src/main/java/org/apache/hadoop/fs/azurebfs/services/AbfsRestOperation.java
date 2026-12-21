@@ -150,12 +150,16 @@ public class AbfsRestOperation {
   private boolean retriedAfterSessionInvalidation = false;
 
   /**
+   * Indicates that the next retry is caused by session invalidation
+   * and must not use the normal retry backoff.
+   */
+  private boolean immediateSessionRetry;
+
+  /**
    * Session credentials used to sign the current HTTP attempt.
    * Null when the attempt uses the underlying authentication.
    */
   private SessionKeyCredentials signedSessionCredentials;
-
-  private boolean signedWithSessionCreds = false;
 
   /**
    * Marks this operation as ineligible for session authentication. Used by
@@ -280,7 +284,10 @@ public class AbfsRestOperation {
     this.intercept = client.getIntercept();
     this.tailLatencyTracker = client.getTailLatencyTracker();
     this.abfsConfiguration = abfsConfiguration;
-    this.retryPolicy = client.getExponentialRetryPolicy();
+    this.retryPolicy =
+        operationType == AbfsRestOperationType.CreateSession
+            ? client.getCreateSessionRetryPolicy()
+            : client.getExponentialRetryPolicy();
   }
 
   /**
@@ -361,7 +368,11 @@ public class AbfsRestOperation {
 
     // By Default Exponential Retry Policy Will be used
     retryCount = 0;
-    retryPolicy = client.getExponentialRetryPolicy();
+    // Create Session uses its dedicated retry policy.
+    retryPolicy =
+        operationType == AbfsRestOperationType.CreateSession
+            ? client.getCreateSessionRetryPolicy()
+            : client.getExponentialRetryPolicy();
     LOG.debug("First execution of REST operation - {}", operationType);
     if (abfsBackoffMetrics != null && !tracingContext.isMetricCall()) {
       synchronized (this) {
@@ -372,13 +383,20 @@ public class AbfsRestOperation {
       try {
         ++retryCount;
         tracingContext.setRetryCount(retryCount);
-        long retryInterval = retryPolicy.getRetryInterval(retryCount);
+        // Session invalidation requires an immediate retry.
+        final long retryInterval = immediateSessionRetry
+            ? ZERO
+            : retryPolicy.getRetryInterval(retryCount);
+        // Consume the flag so subsequent retries use normal backoff.
+        immediateSessionRetry = false;
         LOG.debug("Rest operation {} failed with failureReason: {}. Retrying with retryCount = {}, retryPolicy: {} and sleepInterval: {}",
             operationType, failureReason, retryCount, retryPolicy.getAbbreviation(), retryInterval);
         if (abfsBackoffMetrics != null) {
           updateBackoffTimeMetrics(retryCount, retryInterval);
         }
-        Thread.sleep(retryInterval);
+        if (retryInterval > ZERO) {
+          Thread.sleep(retryInterval);
+        }
       } catch (InterruptedException ex) {
         Thread.currentThread().interrupt();
       }
@@ -645,8 +663,8 @@ public class AbfsRestOperation {
    */
   @VisibleForTesting
   public void signRequest(final AbfsHttpOperation httpOperation, int bytesToSign, TracingContext tracingContext) throws IOException {
-   // Reset the flag at start of every attempt
-    signedWithSessionCreds = false;
+    // Reset session signing state for every HTTP attempt.
+    signedSessionCredentials = null;
     if (tracingContext.isMetricCall() && client.getAbfsMetricsManager() != null
         && client.getAbfsMetricsManager().hasSeparateMetricAccount()) {
       client.getAbfsMetricsManager().getMetricSharedkeyCredentials()
@@ -661,7 +679,6 @@ public class AbfsRestOperation {
           if (sessionCredentials != null) {
             LOG.debug("Signing request with session credentials");
             sessionCredentials.signRequest(httpOperation, bytesToSign);
-            signedWithSessionCreds = true;
             signedSessionCredentials = sessionCredentials;
             break;
           }
@@ -858,23 +875,21 @@ public class AbfsRestOperation {
   @VisibleForTesting
   boolean handleSessionInvalidation401(final int statusCode) {
     if (statusCode != HttpURLConnection.HTTP_UNAUTHORIZED
-        || !signedWithSessionCreds
+        || signedSessionCredentials == null
         || retriedAfterSessionInvalidation) {
       return false;
     }
-    // Retrieve the current session credentials
-    final SessionKeyCredentials currentSessionCredentials = signedSessionCredentials;
+    LOG.debug("Received 401 on a session-signed request; invalidating "
+        + "cached session and retrying once.");
 
-    if (currentSessionCredentials != null) {
-      LOG.debug("Received 401 on a session-signed request; invalidating "
-          + "cached session and retrying once.");
-      client.getSessionManager().invalidateCurrentSession(currentSessionCredentials);
-      retriedAfterSessionInvalidation = true;
-      // Reset so the retry attempt's outcome is judged on its own merits.
-      signedWithSessionCreds = false;
-      return true;
-    }
-    return false;
+    client.getSessionManager()
+        .invalidateCurrentSession(signedSessionCredentials);
+
+    retriedAfterSessionInvalidation = true;
+    immediateSessionRetry = true;
+    signedSessionCredentials = null;
+
+    return true;
   }
 
   /**
