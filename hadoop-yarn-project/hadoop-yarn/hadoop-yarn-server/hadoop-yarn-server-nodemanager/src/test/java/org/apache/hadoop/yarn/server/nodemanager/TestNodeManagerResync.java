@@ -302,9 +302,8 @@ public class TestNodeManagerResync {
     NMContainerStatus report =
         createNMContainerStatus(2, ContainerState.COMPLETE);
     when(container.getNMContainerStatus()).thenReturn(report);
+    final AtomicInteger registerCount = new AtomicInteger(0);
     NodeManager nm = new NodeManager() {
-      int registerCount = 0;
-
       @Override
       protected NodeStatusUpdater createNodeStatusUpdater(Context context,
           Dispatcher dispatcher, NodeHealthCheckerService healthChecker) {
@@ -317,7 +316,7 @@ public class TestNodeManagerResync {
               public RegisterNodeManagerResponse registerNodeManager(
                   RegisterNodeManagerRequest request) throws YarnException,
                   IOException {
-                if (registerCount == 0) {
+                if (registerCount.get() == 0) {
                   // first register, no containers info.
                   try {
                     assertEquals(0, request.getNMContainerStatuses()
@@ -346,7 +345,7 @@ public class TestNodeManagerResync {
                     assertionFailedInThread.set(true);
                   }
                 }
-                registerCount++;
+                registerCount.incrementAndGet();
                 return super.registerNodeManager(request);
               }
 
@@ -394,6 +393,9 @@ public class TestNodeManagerResync {
       } catch (BrokenBarrierException e) {
       }
       assertFalse(assertionFailedInThread.get());
+      // The NM must register again on resync, otherwise the completed
+      // container check in registerNodeManager never runs.
+      assertEquals(2, registerCount.get());
     } finally {
       nm.stop();
     }

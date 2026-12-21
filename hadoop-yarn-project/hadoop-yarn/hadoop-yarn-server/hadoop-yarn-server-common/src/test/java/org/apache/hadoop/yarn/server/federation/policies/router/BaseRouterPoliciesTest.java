@@ -235,6 +235,10 @@ public abstract class BaseRouterPoliciesTest
 
     // Update ReservationHomeSubCluster
     List<SubClusterId> subClusterIds = getRoutableSubClusters(activeSubClusters);
+    // Pick a different home if possible, so a skipped update is detected.
+    if (subClusterIds.size() > 1) {
+      subClusterIds.remove(chosen);
+    }
     SubClusterId chosen2 = subClusterIds.get(this.getRand().nextInt(subClusterIds.size()));
     ReservationHomeSubCluster subCluster2 =
         ReservationHomeSubCluster.newInstance(resReq.getReservationId(), chosen2);
