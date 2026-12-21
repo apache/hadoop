@@ -382,6 +382,8 @@ public class AbfsRestOperation {
     }
     while (!executeHttpOperation(retryCount, tracingContext)) {
       try {
+        // All retries, including session-invalidation retries,
+        // contribute to the REST retry count.
         ++retryCount;
         tracingContext.setRetryCount(retryCount);
         // Session invalidation requires an immediate retry.
@@ -667,10 +669,12 @@ public class AbfsRestOperation {
   }
 
   /**
-   * Sign an operation.
-   * @param httpOperation operation to sign
-   * @param bytesToSign how many bytes to sign for shared key auth.
-   * @throws IOException failure
+   * Signs an operation using the appropriate authentication mechanism.
+   *
+   * @param httpOperation operation to sign.
+   * @param bytesToSign request body length to include in signing.
+   * @param tracingContext tracing context associated with the request.
+   * @throws IOException if request authentication fails.
    */
   @VisibleForTesting
   public void signRequest(final AbfsHttpOperation httpOperation, int bytesToSign, TracingContext tracingContext) throws IOException {
@@ -864,24 +868,24 @@ public class AbfsRestOperation {
   }
 
   /**
-   * Handles the session-invalidation retry contract when a
-   * session-signed request receives HTTP 401.
+   * Handles session invalidation when a session-signed request
+   * receives an HTTP 401 response.
    *
-   * <p>A 401 on a session-signed request indicates the cached session
-   * has been rejected server-side (revocation, expiry drift, backend
-   * failover, etc.). The driver responds by invalidating the manager's
-   * cached session and signaling a one-shot retry that will either
-   * mint a fresh session or drop to OAuth fallback.
+   * <p>The credentials used to sign the failing request are invalidated
+   * only if they still match the currently cached session. The operation
+   * is then retried immediately using fresh session credentials or the
+   * underlying OAuth credentials if session creation fails.
    *
-   * <p>Fires only when all three preconditions hold: the status is
-   * exactly 401, the current attempt was signed with session
-   * credentials, and this operation has not already retried after a
-   * prior session invalidation. Bounds the driver to at most one
-   * session-invalidation retry per operation.
+   * <p>At most one session-invalidation retry is permitted per REST
+   * operation. This retry bypasses the normal retry-policy decision
+   * and backoff, even if the normal retry budget is exhausted.
+   *
+   * <p>The session-invalidation retry increments the normal REST retry
+   * count and therefore contributes to the retry budget evaluated
+   * for subsequent failures.
    *
    * @param statusCode the HTTP status code observed on the response.
-   * @return {@code true} if the operation should be retried;
-   *     {@code false} otherwise.
+   * @return true if an immediate session-invalidation retry is required.
    */
   @VisibleForTesting
   boolean handleSessionInvalidation401(final int statusCode) {

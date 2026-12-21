@@ -374,11 +374,11 @@ public abstract class AbfsClient implements Closeable {
     if (keepAliveCache != null) {
       keepAliveCache.close();
     }
-    if (abfsApacheHttpClient != null) {
-      abfsApacheHttpClient.close();
-    }
     if (sessionManager != null) {
       sessionManager.close();
+    }
+    if (abfsApacheHttpClient != null) {
+      abfsApacheHttpClient.close();
     }
     if (intercept != null) {
       IOUtils.cleanupWithLogger(LOG, intercept);

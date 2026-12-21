@@ -368,13 +368,10 @@ public class AbfsSessionManager implements Closeable {
     if (!enabled || operation == null) {
       return false;
     }
-
-    // Ensure session auth is only used for Blob endpoints.
-    if (client.getAbfsConfiguration()
-        .getFsConfiguredServiceType() != AbfsServiceType.BLOB) {
+    // Session authentication is supported only by the Blob client.
+    if (!(client instanceof AbfsBlobClient)) {
       return false;
     }
-
     return supportsSession(operation);
   }
 
@@ -393,8 +390,6 @@ public class AbfsSessionManager implements Closeable {
    * @param tracingContext tracing context associated with the request.
    * @return session credentials, or {@code null} if the caller should
    *     fall back to OAuth.
-   * @throws AzureBlobFileSystemException if session creation fails with a
-   *     driver-level ABFS exception.
    */
   public SessionKeyCredentials getSessionCredentials(
       final TracingContext tracingContext) {
@@ -422,18 +417,17 @@ public class AbfsSessionManager implements Closeable {
   }
 
   /**
-   * Invalidates the currently cached session.
+   * Invalidates the currently cached session if it matches the
+   * credentials used to sign the failing request.
    * <p>
-   * This method should be called when the service signals that the
-   * session is no longer usable, for example a 401 response carrying a
-   * {@code session_expiring} status in the {@code WWW-Authenticate} or
-   * {@code x-ms-auth-info} response header.
+   * This method is called when a session-signed request receives
+   * an HTTP 401 response.
    * <p>
-   * Invalidation clears the cache only when the failing credentials
-   * match the currently cached session. A delayed failure from an
-   * older session cannot invalidate a newer cached session.
-   * Cache publication uses an atomic snapshot comparison to prevent
-   * an in-flight refresh from overwriting an invalidated snapshot.
+   * A delayed failure from an older session cannot invalidate a
+   * newer cached session. A fresh session created while invalidation
+   * is in progress can still be published into an empty cache.
+   *
+   * @param failingCredentials credentials used to sign the failed request.
    */
   public void invalidateCurrentSession(final SessionKeyCredentials failingCredentials) {
     final CachedSession currentSession = sessionRef.get();
@@ -520,8 +514,8 @@ public class AbfsSessionManager implements Closeable {
   /**
    * Schedules a proactive refresh of the cached session on the dedicated
    * refresh executor. The refresh is routed through
-   * {@link #startOrJoinCreation so that single-flight
-   * semantics are preserved.
+   * {@link #startOrJoinCreation(TracingContext, boolean)}
+   * so that single-flight semantics are preserved.
    * <p>
    * At most one refresh is scheduled at a time. Requests that arrive
    * while a refresh is already pending return the cached credentials
@@ -574,8 +568,6 @@ public class AbfsSessionManager implements Closeable {
    * @param tracingContext tracing context associated with the request.
    * @return session credentials, or {@code null} if creation failed with
    *     an unexpected runtime error or was cancelled.
-   * @throws AzureBlobFileSystemException if Create Session fails with an
-   *     ABFS-level exception.
    */
   private SessionKeyCredentials awaitSessionCreation(
       final TracingContext tracingContext) {
@@ -662,9 +654,10 @@ public class AbfsSessionManager implements Closeable {
    * caches the returned credentials, and returns a
    * {@link SessionKeyCredentials} instance for request signing.
    * <p>
-   * The result is published to the cache only if no invalidation occurred
-   * while the call was in flight. A successful call also clears the
-   * OAuth-fallback window.
+   * The result replaces the previously cached session or is published
+   * into an empty cache if the previous session was invalidated while
+   * creation was in flight. An already-published newer session is
+   * preserved. A successful call clears the OAuth-fallback window.
    *
    * @param tracingContext tracing context associated with the request.
    * @return session credentials derived from the Create Session response.
@@ -674,49 +667,30 @@ public class AbfsSessionManager implements Closeable {
   private SessionKeyCredentials doCreateSession(
       final TracingContext tracingContext)
       throws AzureBlobFileSystemException {
-
     LOG.debug("Creating new Blob Storage session.");
-
-    // Capture the cached snapshot before issuing Create Session.
     final CachedSession previousSession = sessionRef.get();
 
-    final SessionCredentials sessionResponse =
-        callCreateSession(tracingContext);
-
-    final SessionKeyCredentials creds = new SessionKeyCredentials(
-        client.getAccountName(),
-        sessionResponse.getSessionToken(),
-        sessionResponse.getSessionKey());
-
-    final Instant expiry = sessionResponse.getExpirationTime();
-
-    // Publish only if the cache has not changed during Create Session.
-    if (sessionRef.compareAndSet(
-        previousSession, new CachedSession(creds, expiry))) {
-      LOG.debug("Cached new session expiring at {}.", expiry);
-    } else {
-      LOG.debug("Session cache changed while Create Session was in "
-          + "flight; not caching the result.");
-    }
-
-    exitFallback();
-
-    return creds;
-  }
-
-  /**
-   * Executes Create Session using the dedicated REST retry policy.
-   * The manager does not perform additional retries.
-   *
-   * @param tracingContext tracing context associated with Create Session.
-   * @return successful Create Session response.
-   * @throws AzureBlobFileSystemException if session creation fails.
-   */
-  private SessionCredentials callCreateSession(
-      final TracingContext tracingContext)
-      throws AzureBlobFileSystemException {
     try {
-      return client.createSession(tracingContext);
+      final SessionCredentials sessionResponse = client.createSession(tracingContext);
+      final SessionKeyCredentials creds = new SessionKeyCredentials(
+          client.getAccountName(),
+          sessionResponse.getSessionToken(),
+          sessionResponse.getSessionKey());
+
+      final Instant expiry = sessionResponse.getExpirationTime();
+
+      final CachedSession newSession = new CachedSession(creds, expiry);
+      // Replace the previous cached session, or publish the fresh
+      // session if the previous session was invalidated during creation.
+      if (sessionRef.compareAndSet(previousSession, newSession)
+          || sessionRef.compareAndSet(null, newSession)) {
+        LOG.debug("Cached new session expiring at {}.", expiry);
+      } else {
+        LOG.debug("A newer session is already cached; "
+            + "not replacing it.");
+      }
+      exitFallback();
+      return creds;
     } catch (AzureBlobFileSystemException | RuntimeException ex) {
       enterFallback(ex);
       throw ex;
