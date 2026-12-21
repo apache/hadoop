@@ -20,7 +20,14 @@ package org.apache.hadoop.fs.azurebfs.services;
 
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import org.assertj.core.api.Assertions;
@@ -32,15 +39,24 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
+import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
 import org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsDriverException;
+import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsRestOperationException;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
 
+import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.SESSION_INVALIDATION_ABBREVIATION;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -92,6 +108,9 @@ public class TestAbfsRestOperationSessionAuth {
   @Mock private AbfsSessionManager sessionManager;
   @Mock private SessionKeyCredentials sessionCreds;
   @Mock private SharedKeyCredentials sharedKeyCreds;
+  @Mock private ExponentialRetryPolicy retryPolicy;
+  @Mock private AbfsThrottlingIntercept intercept;
+  @Mock private SessionKeyCredentials freshSessionCreds;
 
   private AbfsRestOperation op;
   private AutoCloseable mocks;
@@ -265,6 +284,82 @@ public class TestAbfsRestOperationSessionAuth {
   }
 
   /**
+   * Verify that DFS reads use OAuth even when session authentication
+   * is enabled, without attempting Create Session or entering fallback.
+   */
+  @Test
+  public void testDfsReadWithSessionAuthEnabledUsesOAuth() throws Exception {
+    final AbfsDfsClient dfsClient = mock(AbfsDfsClient.class);
+    when(configuration.isSessionAuthEnabled()).thenReturn(true);
+    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.DFS);
+    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
+    when(dfsClient.getAbfsConfiguration()).thenReturn(configuration);
+    when(dfsClient.getAuthType()).thenReturn(AuthType.OAuth);
+    when(dfsClient.isSessionAuthEnabled()).thenReturn(true);
+    when(dfsClient.getAccessToken()).thenReturn(OAUTH_HEADER);
+    when(dfsClient.getIntercept()).thenReturn(intercept);
+    when(dfsClient.getExponentialRetryPolicy()).thenReturn(retryPolicy);
+    when(dfsClient.getRetryPolicy(nullable(String.class))).thenReturn(retryPolicy);
+    when(retryPolicy.getAbbreviation()).thenReturn("EXP");
+
+    // Model the actual DFS client's unsupported Create Session API.
+    // This must never be invoked.
+    when(dfsClient.createSession(any()))
+        .thenThrow(new UnsupportedOperationException(
+            "Create session not supported on DFS Endpoint"));
+
+    final URL dfsUrl = new URL("https://acct.dfs.core.windows.net/mycontainer/myblob");
+
+    try (AbfsSessionManager realManager = new AbfsSessionManager(dfsClient, configuration)) {
+      when(dfsClient.getSessionManager()).thenReturn(realManager);
+
+      // Multiple independent reads must bypass session authentication.
+      for (int i = 0; i < 5; i++) {
+        final AbfsRestOperation restOp = spy(new AbfsRestOperation(
+            AbfsRestOperationType.ReadFile,
+            dfsClient,
+            "GET",
+            dfsUrl,
+            new ArrayList<>(),
+            configuration));
+        final AbfsHttpOperation successfulRead = mockHttpOperation(HttpURLConnection.HTTP_OK);
+        final TracingContext readContext = mock(TracingContext.class);
+
+        doReturn(null).when(restOp).getClientLatency();
+        doReturn(readContext).when(restOp).createNewTracingContext(any());
+        doReturn(successfulRead).when(restOp).createHttpOperation();
+
+        // Verify actual eligibility logic, not mocked eligibility.
+        Assertions.assertThat(realManager.isEligible(restOp)).isFalse();
+
+        // Execute the real REST operation.
+        restOp.execute(readContext);
+
+        // The DFS read must be signed using OAuth.
+        verify(successfulRead, times(1))
+            .setRequestProperty(HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
+        verify(successfulRead, times(1)).processResponse(any(), anyInt(), anyInt());
+        verify(restOp, times(1)).createHttpOperation();
+        Assertions.assertThat(restOp.getResult().getStatusCode())
+            .isEqualTo(HttpURLConnection.HTTP_OK);
+        Assertions.assertThat(restOp.getRetryCount()).isZero();
+
+        // No session credentials or fallback window should exist.
+        Assertions.assertThat(realManager.getCachedCredentialsForTesting()).isNull();
+        Assertions.assertThat(realManager.getFallbackUntilForTesting())
+            .isEqualTo(Instant.EPOCH);
+      }
+
+      // No DFS read must attempt Create Session.
+      verify(dfsClient, never()).createSession(any());
+      verify(dfsClient, times(5)).getAccessToken();
+
+      // No retry backoff is needed.
+      verify(retryPolicy, never()).getRetryInterval(anyInt());
+    }
+  }
+
+  /**
    * Verify that a Create Session failure does not fail the original
    * request and that the request falls back to OAuth authentication.
    */
@@ -297,6 +392,180 @@ public class TestAbfsRestOperationSessionAuth {
           HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
 
       verify(sessionCreds, never()).signRequest(any(), anyInt());
+    }
+  }
+
+  /**
+   * Verify that a Create Session failure on a cold cache does
+   * not fail the original read, which completes using OAuth.
+   */
+  @Test
+  public void testExecuteFallsBackToOAuthOnCreateSessionFailure() throws Exception {
+    final AbfsRestOperation restOp = createExecutableRestOperation();
+    final AbfsHttpOperation successfulRead = mockHttpOperation(HttpURLConnection.HTTP_OK);
+
+    doReturn(successfulRead).when(restOp).createHttpOperation();
+    when(client.getAbfsConfiguration()).thenReturn(configuration);
+    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
+    when(configuration.isSessionAuthEnabled()).thenReturn(true);
+    when(configuration.getSessionMaxRetryCount()).thenReturn(0);
+    when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);
+    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
+    when(client.createSession(any()))
+        .thenThrow(new AbfsRestOperationException(
+            HttpURLConnection.HTTP_FORBIDDEN,
+            "FeatureNotEnabled",
+            "Session authentication is not enabled.",
+            null));
+
+    try (AbfsSessionManager realManager = new AbfsSessionManager(client, configuration)) {
+      when(client.getSessionManager()).thenReturn(realManager);
+
+      // Execute the actual read operation.
+      restOp.execute(tracingContext);
+
+      // Create Session was attempted exactly once.
+      verify(client, times(1)).createSession(any());
+
+      // The original request must complete using OAuth.
+      verify(client, times(1)).getAccessToken();
+      verify(successfulRead, times(1))
+          .setRequestProperty(HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
+      verify(successfulRead, times(1)).processResponse(any(), anyInt(), anyInt());
+
+      // The original read must not require a retry.
+      verify(restOp, times(1)).createHttpOperation();
+      Assertions.assertThat(restOp.getRetryCount()).isZero();
+      Assertions.assertThat(restOp.getResult()).isSameAs(successfulRead);
+      Assertions.assertThat(restOp.getResult().getStatusCode())
+          .isEqualTo(HttpURLConnection.HTTP_OK);
+      Assertions.assertThat(realManager.getCachedCredentialsForTesting()).isNull();
+      Assertions.assertThat(realManager.getFallbackUntilForTesting())
+          .isAfter(java.time.Instant.EPOCH);
+    }
+  }
+
+  /**
+   * Verify that concurrent reads sharing a failing Create Session
+   * attempt complete successfully using OAuth authentication.
+   */
+  @Test
+  public void testConcurrentReadsFallBackToOAuthOnCreateSessionFailure() throws Exception {
+    final int readerCount = 8;
+    final CountDownLatch readersReady = new CountDownLatch(readerCount);
+    final CountDownLatch startReaders = new CountDownLatch(1);
+    final CountDownLatch createStarted = new CountDownLatch(1);
+    final CountDownLatch releaseCreate = new CountDownLatch(1);
+    final CountDownLatch readersRequestingCredentials = new CountDownLatch(readerCount);
+
+    when(client.getAbfsConfiguration()).thenReturn(configuration);
+    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
+    when(configuration.isSessionAuthEnabled()).thenReturn(true);
+    when(configuration.getSessionMaxRetryCount()).thenReturn(0);
+    when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);
+    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
+
+    doAnswer(invocation -> {
+      createStarted.countDown();
+
+      // Keep Create Session in flight while other readers arrive.
+      Assertions.assertThat(releaseCreate.await(5, TimeUnit.SECONDS)).isTrue();
+
+      throw new AbfsRestOperationException(
+          HttpURLConnection.HTTP_FORBIDDEN,
+          "FeatureNotEnabled",
+          "Session authentication is not enabled.",
+          null);
+    }).when(client).createSession(any());
+
+    final ExecutorService executor = Executors.newFixedThreadPool(readerCount);
+    final List<AbfsRestOperation> operations = new ArrayList<>();
+    final List<AbfsHttpOperation> httpOperations = new ArrayList<>();
+    final List<TracingContext> contexts = new ArrayList<>();
+    final List<Future<Void>> futures = new ArrayList<>();
+
+    try (AbfsSessionManager realManager = new AbfsSessionManager(client, configuration)) {
+      final AbfsSessionManager spiedManager = spy(realManager);
+
+      doAnswer(invocation -> {
+        readersRequestingCredentials.countDown();
+        return invocation.callRealMethod();
+      }).when(spiedManager).getSessionCredentials(any());
+
+      // Each reader must own an independent REST operation and tracing context.
+      for (int i = 0; i < readerCount; i++) {
+        final AbfsRestOperation restOp = createExecutableRestOperation();
+        final AbfsHttpOperation successfulRead = mockHttpOperation(HttpURLConnection.HTTP_OK);
+        final TracingContext readerContext = mock(TracingContext.class);
+
+        doReturn(readerContext).when(restOp).createNewTracingContext(any());
+        doReturn(successfulRead).when(restOp).createHttpOperation();
+
+        operations.add(restOp);
+        httpOperations.add(successfulRead);
+        contexts.add(readerContext);
+      }
+
+      // Install the same real session manager for all readers.
+      when(client.getSessionManager()).thenReturn(spiedManager);
+
+      for (int i = 0; i < readerCount; i++) {
+        final AbfsRestOperation restOp = operations.get(i);
+        final TracingContext readerContext = contexts.get(i);
+
+        futures.add(executor.submit(() -> {
+          readersReady.countDown();
+
+          if (!startReaders.await(5, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("Timed out waiting to start readers");
+          }
+
+          restOp.execute(readerContext);
+          return null;
+        }));
+      }
+
+      Assertions.assertThat(readersReady.await(5, TimeUnit.SECONDS)).isTrue();
+      startReaders.countDown();
+      Assertions.assertThat(createStarted.await(5, TimeUnit.SECONDS)).isTrue();
+      Assertions.assertThat(readersRequestingCredentials.await(5, TimeUnit.SECONDS)).isTrue();
+
+      // Fail the shared Create Session attempt.
+      releaseCreate.countDown();
+
+      // Future.get propagates any exception thrown by a reader.
+      for (Future<Void> future : futures) {
+        future.get(5, TimeUnit.SECONDS);
+      }
+
+      // All readers must share one Create Session attempt.
+      verify(client, times(1)).createSession(any());
+
+      // Every read must authenticate using OAuth.
+      verify(client, times(readerCount)).getAccessToken();
+
+      for (int i = 0; i < readerCount; i++) {
+        final AbfsRestOperation restOp = operations.get(i);
+        final AbfsHttpOperation successfulRead = httpOperations.get(i);
+
+        verify(successfulRead, times(1))
+            .setRequestProperty(HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
+        verify(successfulRead, times(1)).processResponse(any(), anyInt(), anyInt());
+        verify(restOp, times(1)).createHttpOperation();
+        Assertions.assertThat(restOp.getResult()).isSameAs(successfulRead);
+        Assertions.assertThat(restOp.getResult().getStatusCode())
+            .isEqualTo(HttpURLConnection.HTTP_OK);
+        Assertions.assertThat(restOp.getRetryCount()).isZero();
+      }
+
+      Assertions.assertThat(spiedManager.getCachedCredentialsForTesting()).isNull();
+      Assertions.assertThat(spiedManager.getFallbackUntilForTesting())
+          .isAfter(java.time.Instant.EPOCH);
+    } finally {
+      startReaders.countDown();
+      releaseCreate.countDown();
+      executor.shutdownNow();
+      executor.awaitTermination(5, TimeUnit.SECONDS);
     }
   }
 
@@ -526,5 +795,174 @@ public class TestAbfsRestOperationSessionAuth {
     Assertions.assertThat(op.handleSessionInvalidation401(500)).isFalse();
 
     verify(sessionManager, never()).invalidateCurrentSession(sessionCreds);
+  }
+
+  /**
+   * Verify that a session-signed 401 triggers exactly one
+   * invalidation and an immediate retry with fresh credentials.
+   */
+  @Test
+  public void testSession401RetriesImmediatelyWithFreshCredentials() throws Exception {
+    final AbfsRestOperation restOp = createExecutableRestOperation();
+    final AbfsHttpOperation firstAttempt = mockHttpOperation(HttpURLConnection.HTTP_UNAUTHORIZED);
+    final AbfsHttpOperation secondAttempt = mockHttpOperation(HttpURLConnection.HTTP_OK);
+
+    doReturn(firstAttempt, secondAttempt).when(restOp).createHttpOperation();
+    when(sessionManager.getSessionCredentials(any()))
+        .thenReturn(sessionCreds, freshSessionCreds);
+
+    restOp.execute(tracingContext);
+
+    verify(restOp, times(2)).createHttpOperation();
+    verify(firstAttempt, times(1)).processResponse(any(), anyInt(), anyInt());
+    verify(secondAttempt, times(1)).processResponse(any(), anyInt(), anyInt());
+    verify(sessionCreds, times(1)).signRequest(firstAttempt, 0L);
+    verify(freshSessionCreds, times(1)).signRequest(secondAttempt, 0L);
+    verify(sessionManager, times(1)).invalidateCurrentSession(sessionCreds);
+    verify(sessionManager, times(1)).invalidateCurrentSession(any());
+    verify(sessionManager, never()).invalidateCurrentSession(freshSessionCreds);
+
+    // Session invalidation must bypass normal retry backoff.
+    verify(retryPolicy, never()).getRetryInterval(anyInt());
+
+    // Verify retry metadata supplied to tracing.
+    verify(tracingContext, times(1)).setRetryCount(1);
+    verify(tracingContext, times(1)).constructHeader(
+        eq(secondAttempt), eq(SESSION_INVALIDATION_ABBREVIATION), anyString());
+
+    Assertions.assertThat(restOp.getRetryCount()).isEqualTo(1);
+    Assertions.assertThat(restOp.getResult()).isSameAs(secondAttempt);
+    Assertions.assertThat(restOp.getResult().getStatusCode()).isEqualTo(HttpURLConnection.HTTP_OK);
+    verify(client, never()).getAccessToken();
+  }
+
+  /**
+   * Verify that an OAuth-signed 401 following a session-signed
+   * 503 does not invalidate a session or trigger another retry.
+   */
+  @Test
+  public void testOAuth401AfterSession503DoesNotInvalidate() throws Exception {
+    final AbfsRestOperation restOp = createExecutableRestOperation();
+    final AbfsHttpOperation firstAttempt = mockHttpOperation(HttpURLConnection.HTTP_UNAVAILABLE);
+    final AbfsHttpOperation secondAttempt = mockHttpOperation(HttpURLConnection.HTTP_UNAUTHORIZED);
+
+    doReturn(firstAttempt, secondAttempt).when(restOp).createHttpOperation();
+
+    // First attempt uses session auth; second uses OAuth fallback.
+    when(sessionManager.getSessionCredentials(any()))
+        .thenReturn(sessionCreds)
+        .thenReturn(null);
+    when(retryPolicy.shouldRetry(0, HttpURLConnection.HTTP_UNAVAILABLE)).thenReturn(true);
+    when(retryPolicy.shouldRetry(1, HttpURLConnection.HTTP_UNAUTHORIZED)).thenReturn(false);
+
+    final AbfsRestOperationException exception =
+        assertThrows(AbfsRestOperationException.class, () -> restOp.execute(tracingContext));
+
+    Assertions.assertThat(exception.getStatusCode())
+        .isEqualTo(HttpURLConnection.HTTP_UNAUTHORIZED);
+    verify(restOp, times(2)).createHttpOperation();
+    verify(firstAttempt, times(1)).processResponse(any(), anyInt(), anyInt());
+    verify(secondAttempt, times(1)).processResponse(any(), anyInt(), anyInt());
+    verify(sessionCreds, times(1)).signRequest(firstAttempt, 0L);
+    verify(sessionCreds, never()).signRequest(secondAttempt, 0L);
+    verify(secondAttempt, times(1))
+        .setRequestProperty(HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
+    verify(client, times(1)).getAccessToken();
+
+    // An OAuth 401 must not invalidate session credentials.
+    verify(sessionManager, never()).invalidateCurrentSession(any());
+
+    // Only the initial 503 uses normal retry backoff.
+    verify(retryPolicy, times(1)).getRetryInterval(1);
+    verify(retryPolicy, times(1)).getRetryInterval(anyInt());
+
+    Assertions.assertThat(restOp.getRetryCount()).isEqualTo(1);
+    Assertions.assertThat(restOp.getResult()).isSameAs(secondAttempt);
+  }
+
+  /**
+   * Verify that session invalidation contributes to the normal
+   * REST retry budget while skipping retry backoff.
+   */
+  @Test
+  public void testSession401ContributesToNormalRetryCount() throws Exception {
+    final AbfsRestOperation restOp = createExecutableRestOperation();
+    final AbfsHttpOperation firstAttempt = mockHttpOperation(HttpURLConnection.HTTP_UNAUTHORIZED);
+    final AbfsHttpOperation secondAttempt = mockHttpOperation(HttpURLConnection.HTTP_UNAVAILABLE);
+
+    doReturn(firstAttempt, secondAttempt).when(restOp).createHttpOperation();
+    when(sessionManager.getSessionCredentials(any()))
+        .thenReturn(sessionCreds, freshSessionCreds);
+
+    // Model a retry policy allowing only one normal retry.
+    when(retryPolicy.shouldRetry(0, HttpURLConnection.HTTP_UNAVAILABLE)).thenReturn(true);
+    when(retryPolicy.shouldRetry(1, HttpURLConnection.HTTP_UNAVAILABLE)).thenReturn(false);
+
+    final AbfsRestOperationException exception =
+        assertThrows(AbfsRestOperationException.class, () -> restOp.execute(tracingContext));
+
+    Assertions.assertThat(exception.getStatusCode())
+        .isEqualTo(HttpURLConnection.HTTP_UNAVAILABLE);
+
+    // The session retry has already consumed one normal retry.
+    verify(retryPolicy, times(1)).shouldRetry(1, HttpURLConnection.HTTP_UNAVAILABLE);
+    verify(restOp, times(2)).createHttpOperation();
+    verify(firstAttempt, times(1)).processResponse(any(), anyInt(), anyInt());
+    verify(secondAttempt, times(1)).processResponse(any(), anyInt(), anyInt());
+    verify(sessionManager, times(1)).invalidateCurrentSession(sessionCreds);
+    verify(sessionManager, times(1)).invalidateCurrentSession(any());
+    verify(sessionCreds, times(1)).signRequest(firstAttempt, 0L);
+    verify(freshSessionCreds, times(1)).signRequest(secondAttempt, 0L);
+    verify(retryPolicy, never()).getRetryInterval(anyInt());
+
+    Assertions.assertThat(restOp.getRetryCount()).isEqualTo(1);
+    Assertions.assertThat(restOp.getResult()).isSameAs(secondAttempt);
+  }
+
+  /**
+   * Creates a REST operation with mocked HTTP dependencies.
+   *
+   * @return REST operation spy.
+   * @throws Exception if operation construction fails.
+   */
+  private AbfsRestOperation createExecutableRestOperation() throws Exception {
+    when(client.getAuthType()).thenReturn(AuthType.OAuth);
+    when(client.isSessionAuthEnabled()).thenReturn(true);
+    when(client.getSessionManager()).thenReturn(sessionManager);
+    when(client.getAccessToken()).thenReturn(OAUTH_HEADER);
+    when(client.getIntercept()).thenReturn(intercept);
+    when(configuration.getMaxIoRetries()).thenReturn(1);
+    when(client.getExponentialRetryPolicy()).thenReturn(retryPolicy);
+    when(client.getRetryPolicy(nullable(String.class))).thenReturn(retryPolicy);
+    when(retryPolicy.getAbbreviation()).thenReturn("EXP");
+    when(retryPolicy.getRetryInterval(anyInt())).thenReturn(0L);
+
+    final AbfsRestOperation restOp = spy(new AbfsRestOperation(
+        AbfsRestOperationType.ReadFile,
+        client,
+        "GET",
+        BLOB_URL,
+        new ArrayList<>(),
+        configuration));
+
+    doReturn(null).when(restOp).getClientLatency();
+    doReturn(tracingContext).when(restOp).createNewTracingContext(any());
+    when(sessionManager.isEligible(restOp)).thenReturn(true);
+    return restOp;
+  }
+
+  /**
+   * Creates a mocked HTTP operation with the specified response status.
+   *
+   * @param statusCode HTTP response status.
+   * @return mocked HTTP operation.
+   */
+  private AbfsHttpOperation mockHttpOperation(final int statusCode) {
+    final AbfsHttpOperation operation = mock(AbfsHttpOperation.class);
+    when(operation.getStatusCode()).thenReturn(statusCode);
+    when(operation.getRequestProperties()).thenReturn(Collections.emptyMap());
+    when(operation.getStorageErrorCode()).thenReturn("");
+    when(operation.getStorageErrorMessage()).thenReturn("");
+    return operation;
   }
 }

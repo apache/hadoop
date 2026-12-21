@@ -208,8 +208,8 @@ public class ITestAbfsSessionAuthE2E
   }
 
   /**
-   * Verify a complete create-read-delete lifecycle
-   * with session authentication enabled.
+   * Verify a complete create-read-delete lifecycle using
+   * session authentication without OAuth fallback.
    *
    * @throws Exception on failure of any filesystem operation.
    */
@@ -217,8 +217,22 @@ public class ITestAbfsSessionAuthE2E
   public void testCreateReadDeleteWithSessionAuth() throws Exception {
     final Path path = uniqueTestPath("basic");
     writeFile(path, TEST_DATA);
+
     try {
+      invalidateCachedSession(sessionManager);
+      assertThat(sessionManager.getCachedCredentialsForTesting()).isNull();
+
+      // The first read must acquire a session.
       assertReadBack(path, TEST_DATA);
+      assertSessionAuthActive();
+      final SessionKeyCredentials cached = sessionManager.getCachedCredentialsForTesting();
+
+      // The subsequent read must reuse the session.
+      assertReadBack(path, TEST_DATA);
+      assertSessionAuthActive();
+      assertThat(sessionManager.getCachedCredentialsForTesting())
+          .as("Subsequent read must reuse the cached session")
+          .isSameAs(cached);
     } finally {
       assertThat(fs.delete(path, false)).isTrue();
     }
@@ -252,6 +266,7 @@ public class ITestAbfsSessionAuthE2E
       }
       assertThat(totalRead).isEqualTo(size);
       assertThat(readBuffer).isEqualTo(payload);
+      assertSessionAuthActive();
     } finally {
       fs.delete(path, false);
     }
@@ -350,8 +365,10 @@ public class ITestAbfsSessionAuthE2E
         assertThat(errors.get()).isZero();
         assertThat(successes.get()).isEqualTo(readers);
 
-        assertThat(sessionManager.getSessionCredentials(
-            getTestTracingContext(fs, true))).isSameAs(initial);
+        assertSessionAuthActive();
+        assertThat(sessionManager.getCachedCredentialsForTesting())
+            .as("Concurrent readers must reuse the original session")
+            .isSameAs(initial);
       } finally {
         pool.shutdownNow();
       }
@@ -361,32 +378,30 @@ public class ITestAbfsSessionAuthE2E
   }
 
   /**
-   * Verify that session invalidation between reads
-   * is transparent to the caller.
+   * Verify that invalidating a session between reads is
+   * transparent to the caller and a fresh session is acquired.
    *
    * @throws Exception on failure of a filesystem operation.
    */
   @Test
-  public void testInvalidateBetweenReadsIsTransparent()
-      throws Exception {
+  public void testInvalidateBetweenReadsIsTransparent() throws Exception {
     final Path path = uniqueTestPath("invalidate");
     writeFile(path, TEST_DATA);
 
     try {
       assertReadBack(path, TEST_DATA);
-
-      final SessionKeyCredentials cached =
-          sessionManager.getCachedCredentialsForTesting();
-      assertThat(cached)
-          .as("A session must be cached after the first read")
-          .isNotNull();
+      assertSessionAuthActive();
+      final SessionKeyCredentials cached = sessionManager.getCachedCredentialsForTesting();
 
       sessionManager.invalidateCurrentSession(cached);
       assertThat(sessionManager.getCachedCredentialsForTesting()).isNull();
 
-      // The next read must succeed using a fresh session
-      // or the underlying authentication.
+      // The next read must acquire a fresh session.
       assertReadBack(path, TEST_DATA);
+      assertSessionAuthActive();
+      assertThat(sessionManager.getCachedCredentialsForTesting())
+          .as("Invalidated session must be replaced")
+          .isNotSameAs(cached);
     } finally {
       fs.delete(path, false);
     }
@@ -405,6 +420,7 @@ public class ITestAbfsSessionAuthE2E
     try {
       assertThat(fs.exists(path)).isTrue();
       assertReadBack(path, TEST_DATA);
+      assertSessionAuthActive();
     } finally {
       fs.delete(path, false);
     }
@@ -454,14 +470,17 @@ public class ITestAbfsSessionAuthE2E
     try {
       writeFile(a, "payload-a");
       assertReadBack(a, "payload-a");
+      assertSessionAuthActive();
 
       writeFile(b, "payload-b");
       assertReadBack(a, "payload-a");
       assertReadBack(b, "payload-b");
+      assertSessionAuthActive();
 
       writeFile(c, "payload-c");
       assertReadBack(c, "payload-c");
       assertReadBack(a, "payload-a");
+      assertSessionAuthActive();
     } finally {
       fs.delete(a, false);
       fs.delete(b, false);
@@ -495,30 +514,32 @@ public class ITestAbfsSessionAuthE2E
   }
 
   /**
-   * Verify that repeated session invalidation does
-   * not affect the read path.
+   * Verify that repeated session invalidation does not affect
+   * the read path and each invalidation leads to a fresh session.
    *
    * @throws Exception on failure of a filesystem operation.
    */
   @Test
-  public void testRepeatedInvalidationLeavesReadPathHealthy()
-      throws Exception {
+  public void testRepeatedInvalidationLeavesReadPathHealthy() throws Exception {
     final Path path = uniqueTestPath("repeated-invalidate");
     writeFile(path, TEST_DATA);
 
     try {
       assertReadBack(path, TEST_DATA);
+      assertSessionAuthActive();
 
       for (int i = 0; i < 5; i++) {
-        final SessionKeyCredentials cached =
-            sessionManager.getCachedCredentialsForTesting();
+        final SessionKeyCredentials cached = sessionManager.getCachedCredentialsForTesting();
         assertThat(cached).isNotNull();
 
         sessionManager.invalidateCurrentSession(cached);
-        assertThat(sessionManager.getCachedCredentialsForTesting())
-            .isNull();
+        assertThat(sessionManager.getCachedCredentialsForTesting()).isNull();
 
         assertReadBack(path, TEST_DATA);
+        assertSessionAuthActive();
+        assertThat(sessionManager.getCachedCredentialsForTesting())
+            .as("Iteration %s must acquire a fresh session", i)
+            .isNotSameAs(cached);
       }
     } finally {
       fs.delete(path, false);
@@ -552,6 +573,7 @@ public class ITestAbfsSessionAuthE2E
         assertReadBack(paths[i], TEST_DATA + "-" + i);
       }
 
+      assertSessionAuthActive();
       assertThat(sessionManager.getSessionCredentials(
           getTestTracingContext(fs, true))).isSameAs(initial);
     } finally {
@@ -739,4 +761,21 @@ public class ITestAbfsSessionAuthE2E
     }
     return payload;
   }
+
+  /**
+   * Verifies that a valid session is cached and OAuth fallback is not active.
+   */
+  private void assertSessionAuthActive() {
+    assertThat(sessionManager.getCachedCredentialsForTesting())
+        .as("Session credentials must be cached")
+        .isNotNull();
+    assertThat(sessionManager.getCachedExpiryForTesting())
+        .as("Cached session must not be expired")
+        .isAfter(Instant.now());
+    assertThat(sessionManager.getFallbackUntilForTesting())
+        .as("OAuth fallback must not be active")
+        .isBeforeOrEqualTo(Instant.now());
+  }
+
+
 }
