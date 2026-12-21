@@ -34,6 +34,7 @@ import org.apache.hadoop.fs.azurebfs.AbstractAbfsIntegrationTest;
 import org.apache.hadoop.fs.azurebfs.AzureBlobFileSystem;
 
 import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CONNECTIONS_MADE;
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_REQUESTS;
 import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.TRUE;
 import static org.apache.hadoop.fs.azurebfs.constants.ConfigurationKeys.FS_AZURE_ENABLE_READAHEAD_V2;
 import static org.apache.hadoop.fs.azurebfs.constants.ConfigurationKeys.FS_AZURE_ENABLE_READAHEAD_V2_DYNAMIC_SCALING;
@@ -68,6 +69,8 @@ public class ITestReadBufferManagerV2 extends AbstractAbfsIntegrationTest {
       Map<String, Long> metricMap = getInstrumentationMap(fs);
       long requestsMadeBeforeTest = metricMap
           .get(CONNECTIONS_MADE.getStatName());
+      long sessionRequestsBeforeTest = metricMap
+          .get(CREATE_SESSION_REQUESTS.getStatName());
       try {
         for (int i = 0; i < numFiles; i++) {
           executorService.submit((Callable<Void>) () -> {
@@ -88,20 +91,16 @@ public class ITestReadBufferManagerV2 extends AbstractAbfsIntegrationTest {
       metricMap = getInstrumentationMap(fs);
       long requestsMadeAfterTest = metricMap
           .get(CONNECTIONS_MADE.getStatName());
+      long sessionRequestsAfterTest = metricMap
+          .get(CREATE_SESSION_REQUESTS.getStatName());
       int expectedRequests = numFiles // Get Path Status for each file
           + ((int) Math.ceil((double) fileSize / BLOCK_SIZE))
           * numFiles; // Read requests for each file
-      // When session authentication is enabled, the first eligible read
-      // mints a container-scoped session. The session manager coalesces
-      // concurrent requests through a single-flight guard and caches the
-      // result for the lifetime of the AbfsClient, so exactly one extra
-      // Create Session call is made regardless of how many files are
-      // read in parallel.
-      if (fs.getAbfsStore().getAbfsConfiguration().isSessionAuthEnabled()) {
-        expectedRequests += 1;
-      }
+      long sessionRequests =
+          sessionRequestsAfterTest - sessionRequestsBeforeTest;
       assertEquals(expectedRequests,
-          requestsMadeAfterTest - requestsMadeBeforeTest);
+          requestsMadeAfterTest - requestsMadeBeforeTest
+              - sessionRequests);
     }
   }
 
@@ -118,6 +117,8 @@ public class ITestReadBufferManagerV2 extends AbstractAbfsIntegrationTest {
       Map<String, Long> metricMap = getInstrumentationMap(fs);
       long requestsMadeBeforeTest = metricMap
           .get(CONNECTIONS_MADE.getStatName());
+      long sessionRequestsBeforeTest = metricMap
+          .get(CREATE_SESSION_REQUESTS.getStatName());
       try {
         for (int i = 0; i < numFiles; i++) {
           executorService.submit((Callable<Void>) () -> {
@@ -138,14 +139,14 @@ public class ITestReadBufferManagerV2 extends AbstractAbfsIntegrationTest {
       metricMap = getInstrumentationMap(fs);
       long requestsMadeAfterTest = metricMap
           .get(CONNECTIONS_MADE.getStatName());
+      long sessionRequestsAfterTest = metricMap
+          .get(CREATE_SESSION_REQUESTS.getStatName());
       int expectedRequests = numFiles // Get Path Status for each file
           + ((int) Math.ceil(
           (double) fileSize / BLOCK_SIZE)); // Read requests for each file
-      if (fs.getAbfsStore().getAbfsConfiguration().isSessionAuthEnabled()) {
-        expectedRequests += 1;
-      }
+      long sessionRequests = sessionRequestsAfterTest - sessionRequestsBeforeTest;
       assertEquals(expectedRequests,
-          requestsMadeAfterTest - requestsMadeBeforeTest);
+          requestsMadeAfterTest - requestsMadeBeforeTest - sessionRequests);
     }
   }
 

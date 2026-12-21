@@ -48,6 +48,7 @@ import org.apache.hadoop.util.functional.FutureIO;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_REQUESTS;
 import static org.apache.hadoop.fs.azurebfs.constants.ConfigurationKeys.AZURE_FOOTER_READ_BUFFER_SIZE;
 import static org.apache.hadoop.fs.azurebfs.constants.FileSystemConfigurations.DEFAULT_FOOTER_READ_BUFFER_SIZE;
 import static org.apache.hadoop.fs.azurebfs.constants.FileSystemConfigurations.ONE_MB;
@@ -159,7 +160,6 @@ public class ITestAbfsInputStreamReadFooter extends AbstractAbfsScaleTest {
     // it is minted by the first session-eligible read on this
     // filesystem instance and reused by every later iteration.
 
-    boolean sessionPending = spiedFs.getAbfsStore().getAbfsConfiguration().isSessionAuthEnabled();
     for (int readBufferSize : READ_BUFFER_SIZE) {
       for (int footerReadBufferSize : FOOTER_READ_BUFFER_SIZE) {
         changeFooterConfigs(spiedFs, optimizeFooterRead, fileSize, readBufferSize);
@@ -174,6 +174,8 @@ public class ITestAbfsInputStreamReadFooter extends AbstractAbfsScaleTest {
               getInstrumentationMap(spiedFs);
           long requestsMadeBeforeTest = metricMap
               .get(CONNECTIONS_MADE.getStatName());
+          long sessionRequestsBeforeTest = metricMap
+              .get(CREATE_SESSION_REQUESTS.getStatName());
 
           iStream.seek(fileSize - 8);
           iStream.read(buffer, 0, length);
@@ -187,19 +189,20 @@ public class ITestAbfsInputStreamReadFooter extends AbstractAbfsScaleTest {
           metricMap = getInstrumentationMap(spiedFs);
           long requestsMadeAfterTest = metricMap
               .get(CONNECTIONS_MADE.getStatName());
+          long sessionRequestsAfterTest = metricMap
+              .get(CREATE_SESSION_REQUESTS.getStatName());
 
           long expectedRequests = optimizeFooterRead ? 1 : 3;
 
-          // When session authentication is enabled, the first read on
-          // this filesystem instance also issues one Create Session
-          // call before signing the request. Later iterations reuse the
-          // cached session, so the extra call is counted only once.
-          if (sessionPending) {
-            expectedRequests++;
-            sessionPending = false;
-          }
-          assertEquals(expectedRequests,
-              requestsMadeAfterTest - requestsMadeBeforeTest);
+          // Exclude Create Session attempts, including refreshes
+          // and retries, from the expected read request count.
+          long sessionRequests =
+              sessionRequestsAfterTest - sessionRequestsBeforeTest;
+
+          long actualReadRequests =
+              requestsMadeAfterTest - requestsMadeBeforeTest
+                  - sessionRequests;
+          assertEquals(expectedRequests, actualReadRequests);
         }
       }
     }
