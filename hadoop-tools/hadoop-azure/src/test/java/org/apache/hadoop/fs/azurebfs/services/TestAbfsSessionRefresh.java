@@ -1318,6 +1318,258 @@ public class TestAbfsSessionRefresh {
   }
 
   /**
+   * Characterize session refresh behavior when the client clock is
+   * ahead of the server by more than the session lifetime minus the
+   * refresh threshold.
+   *
+   * The manager compares the absolute server-reported expiration
+   * against the client clock. Consequently, a freshly minted session
+   * may immediately enter the proactive refresh window even though
+   * it still has its full lifetime remaining on the server.
+   *
+   * This test documents the current behavior without introducing
+   * server-relative expiration or clock-skew compensation.
+   *
+   * @throws Exception on failure of the mocked call chain.
+   */
+  @Test
+  public void testSessionRefreshWhenClientClockAhead()
+      throws Exception {
+    final Instant serverNow =
+        Instant.parse("2026-07-02T10:00:00Z");
+    final Instant serverExpiry = serverNow.plusSeconds(300);
+    final Instant clientNow = serverNow.plusSeconds(270);
+
+    final AtomicInteger callCount = new AtomicInteger();
+
+    doAnswer(inv -> newSession(
+        "token-" + callCount.incrementAndGet(),
+        serverExpiry))
+        .when(client).createSession(any());
+
+    final MutableClock clock = new MutableClock(clientNow);
+    final AbfsSessionManager mgr = newManager(clock);
+
+    // The server has minted a session with a 300-second lifetime,
+    // but the client perceives only 30 seconds of remaining validity.
+    final SessionKeyCredentials original =
+        mgr.getSessionCredentials(tracingContext);
+
+    assertThat(original)
+        .describedAs("Initial session creation should succeed")
+        .isNotNull();
+
+    assertThat(original.getSessionToken())
+        .isEqualTo("token-1");
+
+    assertThat(mgr.getCachedExpiryForTesting())
+        .describedAs("Manager should retain the server-reported expiry")
+        .isEqualTo(serverExpiry);
+
+    assertThat(callCount.get()).isEqualTo(1);
+
+    // The next request enters the proactive refresh window even
+    // though no server-side time has elapsed.
+    final SessionKeyCredentials duringRefresh =
+        mgr.getSessionCredentials(tracingContext);
+
+    assertThat(duringRefresh)
+        .describedAs("Still-valid cached session should be returned")
+        .isSameAs(original);
+
+    awaitCachedToken(mgr, "token-2");
+
+    assertThat(mgr.getCachedCredentialsForTesting())
+        .describedAs("Premature refresh should replace the cached session")
+        .isNotSameAs(original);
+
+    assertThat(callCount.get())
+        .describedAs("Client clock skew should trigger an early refresh")
+        .isEqualTo(2);
+
+    assertThat(mgr.getCachedExpiryForTesting())
+        .isEqualTo(serverExpiry);
+
+    // The replacement session has the same server-side expiry
+    // because the server clock has not advanced. It therefore
+    // remains inside the client's proactive refresh window.
+    final SessionKeyCredentials refreshed =
+        mgr.getCachedCredentialsForTesting();
+
+    assertThat(mgr.getSessionCredentials(tracingContext))
+        .isSameAs(refreshed);
+
+    awaitCachedToken(mgr, "token-3");
+
+    assertThat(callCount.get())
+        .describedAs("Clock skew can cause repeated premature refreshes")
+        .isEqualTo(3);
+
+    verify(client, times(3)).createSession(any());
+  }
+
+  /**
+   * Characterize session expiration behavior when the client clock
+   * is behind the server.
+   *
+   * Since expiration is evaluated using the client clock, the
+   * manager may return cached credentials after the session has
+   * already expired on the server.
+   *
+   * Explicit invalidation must still allow a fresh session to be
+   * obtained, as would happen when the service rejects a request
+   * signed with expired credentials.
+   *
+   * @throws Exception on failure of the mocked call chain.
+   */
+  @Test
+  public void testSessionExpiryWhenClientClockBehind()
+      throws Exception {
+    final Instant serverNow =
+        Instant.parse("2026-07-02T10:00:00Z");
+    final Instant serverExpiry = serverNow.plusSeconds(300);
+    final long clockSkewSeconds = 120;
+
+    final Instant clientNow =
+        serverNow.minusSeconds(clockSkewSeconds);
+
+    final Instant secondExpiry =
+        serverExpiry.plusSeconds(300);
+
+    when(client.createSession(any()))
+        .thenReturn(newSession("token-original", serverExpiry))
+        .thenReturn(newSession("token-refreshed", secondExpiry));
+
+    final MutableClock clock = new MutableClock(clientNow);
+    final AbfsSessionManager mgr = newManager(clock);
+
+    final SessionKeyCredentials original =
+        mgr.getSessionCredentials(tracingContext);
+
+    assertThat(original).isNotNull();
+
+    assertThat(original.getSessionToken())
+        .isEqualTo("token-original");
+
+    assertThat(mgr.getCachedExpiryForTesting())
+        .isEqualTo(serverExpiry);
+
+    // Advance both clocks by the session lifetime. The session
+    // has expired on the server, but the client clock is still
+    // 120 seconds behind the server-reported expiration.
+    clock.setTo(serverExpiry.minusSeconds(clockSkewSeconds));
+
+    final SessionKeyCredentials atServerExpiry =
+        mgr.getSessionCredentials(tracingContext);
+
+    assertThat(atServerExpiry)
+        .describedAs("Current implementation still considers "
+            + "the server-expired session valid")
+        .isSameAs(original);
+
+    assertThat(mgr.isRefreshPendingForTesting())
+        .describedAs("Client still perceives sufficient session lifetime")
+        .isFalse();
+
+    verify(client, times(1)).createSession(any());
+
+    // Advance one second beyond the actual server-side expiry.
+    // The client still perceives 119 seconds of remaining validity,
+    // which is outside the configured refresh threshold.
+    clock.setTo(
+        serverExpiry.minusSeconds(clockSkewSeconds).plusSeconds(1));
+
+    assertThat(mgr.getSessionCredentials(tracingContext))
+        .describedAs("Cached credentials remain usable from "
+            + "the client's perspective after server expiry")
+        .isSameAs(original);
+
+    assertThat(mgr.isRefreshPendingForTesting()).isFalse();
+
+    verify(client, times(1)).createSession(any());
+
+    // Simulate invalidation following rejection of the expired
+    // session credentials by the service.
+    mgr.invalidateCurrentSession(original);
+
+    assertThat(mgr.getCachedCredentialsForTesting())
+        .describedAs("Invalidated credentials must be removed")
+        .isNull();
+
+    final SessionKeyCredentials replacement =
+        mgr.getSessionCredentials(tracingContext);
+
+    assertThat(replacement).isNotNull();
+
+    assertThat(replacement)
+        .describedAs("Invalidation must force fresh session creation")
+        .isNotSameAs(original);
+
+    assertThat(replacement.getSessionToken())
+        .isEqualTo("token-refreshed");
+
+    assertThat(mgr.getCachedExpiryForTesting())
+        .isEqualTo(secondExpiry);
+
+    verify(client, times(2)).createSession(any());
+  }
+
+  /**
+   * Verify that a small positive client clock skew does not cause
+   * unnecessary session creation while the cached session remains
+   * outside the proactive refresh window.
+   *
+   * @throws Exception on failure of the mocked call chain.
+   */
+  @Test
+  public void testSessionReuseWithSmallClockSkew()
+      throws Exception {
+    final Instant serverNow =
+        Instant.parse("2026-07-02T10:00:00Z");
+    final Instant serverExpiry = serverNow.plusSeconds(300);
+    final long clockSkewSeconds = 10;
+
+    final MutableClock clock =
+        new MutableClock(serverNow.plusSeconds(clockSkewSeconds));
+
+    when(client.createSession(any()))
+        .thenReturn(newSession("token-original", serverExpiry));
+
+    final AbfsSessionManager mgr = newManager(clock);
+
+    final SessionKeyCredentials original =
+        mgr.getSessionCredentials(tracingContext);
+
+    assertThat(original).isNotNull();
+
+    assertThat(original.getSessionToken())
+        .isEqualTo("token-original");
+
+    assertThat(mgr.getCachedExpiryForTesting())
+        .isEqualTo(serverExpiry);
+
+    // Advance time in ten-second increments while remaining
+    // outside the proactive refresh window.
+    for (int i = 1; i <= 10; i++) {
+      clock.setTo(
+          serverNow.plusSeconds(clockSkewSeconds + i * 10L));
+
+      final SessionKeyCredentials cached =
+          mgr.getSessionCredentials(tracingContext);
+
+      assertThat(cached)
+          .describedAs("Request %s should reuse the cached session", i)
+          .isSameAs(original);
+
+      assertThat(mgr.isRefreshPendingForTesting())
+          .describedAs("Request %s must not trigger refresh", i)
+          .isFalse();
+    }
+
+    verify(client, times(1)).createSession(any());
+  }
+
+  /**
    * Verify that {@code close()} is idempotent and does not throw, so it
    * is safe in a {@code finally} block and safe under a double close
    * from {@code FileSystem.close()}.
