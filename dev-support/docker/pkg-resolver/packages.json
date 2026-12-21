@@ -153,12 +153,6 @@
     "ubuntu:noble": "gnupg-agent",
     "ubuntu:noble::arch64": "gnupg-agent"
   },
-  "hugo": {
-    "debian:12": "hugo",
-    "debian:13": "hugo",
-    "ubuntu:noble": "hugo",
-    "ubuntu:noble::arch64": "hugo"
-  },
   "libbcprov-java": {
     "debian:12": "libbcprov-java",
     "debian:13": "libbcprov-java",
@@ -185,34 +179,9 @@
       "perl-devel"
     ]
   },
-  "protocol-buffers": {
-    "debian:12": [
-      "libprotobuf-dev",
-      "libprotoc-dev"
-    ],
-    "debian:13": [
-      "libprotobuf-dev",
-      "libprotoc-dev"
-    ],
-    "ubuntu:noble": [
-      "libprotobuf-dev",
-      "libprotoc-dev"
-    ],
-    "ubuntu:noble::arch64": [
-      "libprotobuf-dev",
-      "libprotoc-dev"
-    ]
-  },
   "procps": {
     "debian:12": "procps",
     "debian:13": "procps"
-  },
-  "sasl": {
-    "debian:12": "libsasl2-dev",
-    "debian:13": "libsasl2-dev",
-    "ubuntu:noble": "libsasl2-dev",
-    "ubuntu:noble::arch64": "libsasl2-dev",
-    "rockylinux:8": "cyrus-sasl-devel"
   },
   "snappy": {
     "debian:12": "libsnappy-dev",
@@ -365,13 +334,6 @@
     "ubuntu:noble": "unzip",
     "ubuntu:noble::arch64": "unzip",
     "rockylinux:8": "unzip"
-  },
-  "valgrind": {
-    "debian:12": "valgrind",
-    "debian:13": "valgrind",
-    "ubuntu:noble": "valgrind",
-    "ubuntu:noble::arch64": "valgrind",
-    "rockylinux:8": "valgrind"
   },
   "yasm": {
     "debian:12": "yasm",

@@ -101,12 +101,6 @@ ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 #######
 ENV SPOTBUGS_HOME=/opt/spotbugs
 
-#######
-# Set env vars for Google Protobuf 3.25.5
-#######
-ENV PROTOBUF_HOME=/opt/protobuf
-ENV PATH="${PATH}:${PROTOBUF_HOME}/bin"
-
 # Skip gpg verification when downloading Yetus via yetus-wrapper
 ENV HADOOP_SKIP_YETUS_VERIFICATION=true
 
@@ -114,9 +108,7 @@ ENV HADOOP_SKIP_YETUS_VERIFICATION=true
 # Install packages
 ######
 RUN pkg-resolver/install-maven.sh rockylinux:8
-RUN pkg-resolver/install-boost.sh rockylinux:8
 RUN pkg-resolver/install-spotbugs.sh rockylinux:8
-RUN pkg-resolver/install-protobuf.sh rockylinux:8
 RUN pkg-resolver/install-intel-isa-l.sh rockylinux:8
 RUN pkg-resolver/install-common-pkgs.sh
 
