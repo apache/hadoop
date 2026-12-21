@@ -42,6 +42,7 @@ import org.apache.hadoop.fs.azurebfs.AbstractAbfsIntegrationTest;
 import org.apache.hadoop.fs.azurebfs.AzureBlobFileSystem;
 import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
 
+import static org.apache.hadoop.fs.azurebfs.constants.FileSystemConfigurations.MAX_SESSION_REFRESH_THRESHOLD_SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -61,6 +62,13 @@ public class ITestAbfsSessionAuthE2E
   private AzureBlobFileSystem fs;
   private AbfsBlobClient blobClient;
   private AbfsSessionManager sessionManager;
+  private static final int MAX_SESSION_LIFETIME_SECONDS = 600;
+  private static final int SINGLE_FLIGHT_TIMEOUT_SECONDS = 30;
+  private static final int CONCURRENT_READ_TIMEOUT_SECONDS = 60;
+  private static final int REFRESH_TIMEOUT_SECONDS = 30;
+  private static final int REFRESH_POLL_INTERVAL_MILLIS = 100;
+  private static final int SUSTAINED_READ_BLOB_COUNT = 20;
+  private static final int LARGE_FILE_SIZE = 4 * 1024 * 1024;
 
   public ITestAbfsSessionAuthE2E() throws Exception {
   }
@@ -100,7 +108,7 @@ public class ITestAbfsSessionAuthE2E
         .isEqualToIgnoringCase("HMAC");
     assertThat(creds.getExpirationTime()).isAfter(callTime);
     assertThat(creds.getExpirationTime())
-        .isBefore(callTime.plusSeconds(10 * 60));
+        .isBefore(callTime.plusSeconds(MAX_SESSION_LIFETIME_SECONDS));
   }
 
   /**
@@ -247,7 +255,7 @@ public class ITestAbfsSessionAuthE2E
   @Test
   public void testLargeReadWithSessionAuth() throws Exception {
     final Path path = uniqueTestPath("large");
-    final int size = 4 * 1024 * 1024;
+    final int size = LARGE_FILE_SIZE;
     final byte[] payload = generatePayload(size);
 
     try (OutputStream out = fs.create(path, true)) {
@@ -308,7 +316,7 @@ public class ITestAbfsSessionAuthE2E
       }
       startGate.countDown();
 
-      assertThat(done.await(30, TimeUnit.SECONDS)).isTrue();
+      assertThat(done.await(SINGLE_FLIGHT_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
       assertThat(errors.get()).isZero();
 
       SessionKeyCredentials winner = observed[0];
@@ -361,7 +369,8 @@ public class ITestAbfsSessionAuthE2E
         }
         startGate.countDown();
 
-        assertThat(done.await(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(done.await(CONCURRENT_READ_TIMEOUT_SECONDS,
+            TimeUnit.SECONDS)).isTrue();
         assertThat(errors.get()).isZero();
         assertThat(successes.get()).isEqualTo(readers);
 
@@ -555,7 +564,7 @@ public class ITestAbfsSessionAuthE2E
   @Test
   public void testSustainedSequentialReadsUseSingleSession()
       throws Exception {
-    final int blobCount = 20;
+    final int blobCount = SUSTAINED_READ_BLOB_COUNT;
     final Path[] paths = new Path[blobCount];
 
     try {
@@ -599,7 +608,7 @@ public class ITestAbfsSessionAuthE2E
   public void testForcedRefreshMintsNewSession() throws Exception {
     final Configuration conf = new Configuration(fs.getConf());
     // Use the maximum supported refresh threshold.
-    conf.setInt("fs.azure.session.refresh.threshold.seconds", 300);
+    conf.setInt("fs.azure.session.refresh.threshold.seconds", MAX_SESSION_REFRESH_THRESHOLD_SECONDS);
 
     try (AzureBlobFileSystem forcedRefreshFs =
              (AzureBlobFileSystem) FileSystem.newInstance(
@@ -620,7 +629,8 @@ public class ITestAbfsSessionAuthE2E
       // This test requires the session to be inside the
       // configured 300-second refresh window.
       Assumptions.assumeTrue(
-          !Instant.now().isBefore(expiry.minusSeconds(300)),
+          !Instant.now().isBefore(
+              expiry.minusSeconds(MAX_SESSION_REFRESH_THRESHOLD_SECONDS)),
           "Session lifetime exceeds the configured refresh threshold.");
 
       SessionKeyCredentials duringRefresh = mgr.getSessionCredentials(
@@ -629,14 +639,14 @@ public class ITestAbfsSessionAuthE2E
 
       // Observe the cache directly without triggering
       // additional refresh requests.
-      final long deadline =
-          System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      final long deadline = System.nanoTime()
+          + TimeUnit.SECONDS.toNanos(REFRESH_TIMEOUT_SECONDS);
       SessionKeyCredentials afterRefresh =
           mgr.getCachedCredentialsForTesting();
       while ((afterRefresh == null
           || originalToken.equals(afterRefresh.getSessionToken()))
           && System.nanoTime() < deadline) {
-        Thread.sleep(100);
+        Thread.sleep(REFRESH_POLL_INTERVAL_MILLIS);
         afterRefresh = mgr.getCachedCredentialsForTesting();
       }
 
@@ -776,6 +786,4 @@ public class ITestAbfsSessionAuthE2E
         .as("OAuth fallback must not be active")
         .isBeforeOrEqualTo(Instant.now());
   }
-
-
 }

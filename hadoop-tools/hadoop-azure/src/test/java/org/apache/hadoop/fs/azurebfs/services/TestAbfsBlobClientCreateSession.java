@@ -80,8 +80,9 @@ import static org.mockito.Mockito.when;
  * <p>Request-level tests exercise the real Create Session implementation
  * and REST execution loop using mocked HTTP operations.
  */
-@Timeout(value = 15, unit = TimeUnit.SECONDS)
+@Timeout(value = TestAbfsBlobClientCreateSession.TEST_TIMEOUT_SECONDS)
 public class TestAbfsBlobClientCreateSession {
+  static final int TEST_TIMEOUT_SECONDS = 15;
 
   private static final String OAUTH_HEADER = "Bearer test-oauth-token";
   private static final String TEST_ONLY_SESSION_HEADER =

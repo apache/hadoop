@@ -1773,7 +1773,7 @@ public abstract class AbfsClient implements Closeable {
    * @return session credentials returned by the storage service.
    * @throws AzureBlobFileSystemException if the session creation request fails.
    */
-  public abstract SessionCredentials createSession(final TracingContext tracingContext) throws AzureBlobFileSystemException;
+  public abstract SessionCredentials createSession(TracingContext tracingContext) throws AzureBlobFileSystemException;
 
   /**
    * Decode attribute with decoding based on Endpoint used.

@@ -25,8 +25,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -86,11 +86,16 @@ import static org.mockito.Mockito.when;
  * </ul>
  *
  */
-@Timeout(value = 15)
+@Timeout(value = TestAbfsRestOperationSessionAuth.TEST_TIMEOUT_SECONDS)
 public class TestAbfsRestOperationSessionAuth {
 
   private static final String OAUTH_HEADER = "Bearer test-oauth-token";
   private static final int BYTES_TO_SIGN = 42;
+  static final int TEST_TIMEOUT_SECONDS = 15;
+  private static final int TEST_CONTENT_LENGTH = 8192;
+  private static final int FALLBACK_DURATION_SECONDS = 300;
+  private static final int DFS_READ_COUNT = 5;
+  private static final int CONCURRENT_READER_COUNT = 8;
   private static final URL BLOB_URL;
 
   static {
@@ -294,7 +299,7 @@ public class TestAbfsRestOperationSessionAuth {
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
     // The filesystem configuration must not override the actual DFS client.
     when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
-    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
+    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(FALLBACK_DURATION_SECONDS);
     when(dfsClient.getAbfsConfiguration()).thenReturn(configuration);
     when(dfsClient.getAuthType()).thenReturn(AuthType.OAuth);
     when(dfsClient.isSessionAuthEnabled()).thenReturn(true);
@@ -316,7 +321,7 @@ public class TestAbfsRestOperationSessionAuth {
       when(dfsClient.getSessionManager()).thenReturn(realManager);
 
       // Multiple independent reads must bypass session authentication.
-      for (int i = 0; i < 5; i++) {
+      for (int i = 0; i < DFS_READ_COUNT; i++) {
         final AbfsRestOperation restOp = spy(new AbfsRestOperation(
             AbfsRestOperationType.ReadFile,
             dfsClient,
@@ -354,7 +359,7 @@ public class TestAbfsRestOperationSessionAuth {
 
       // No DFS read must attempt Create Session.
       verify(dfsClient, never()).createSession(any());
-      verify(dfsClient, times(5)).getAccessToken();
+      verify(dfsClient, times(DFS_READ_COUNT)).getAccessToken();
 
       // No retry backoff is needed.
       verify(retryPolicy, never()).getRetryInterval(anyInt());
@@ -377,7 +382,7 @@ public class TestAbfsRestOperationSessionAuth {
         .thenReturn(AbfsServiceType.BLOB);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
     when(configuration.getSessionFallbackDurationSeconds())
-        .thenReturn(300);
+        .thenReturn(FALLBACK_DURATION_SECONDS);
     when(client.createSession(any()))
         .thenThrow(new AbfsDriverException(
             "Create Session failed",
@@ -414,7 +419,7 @@ public class TestAbfsRestOperationSessionAuth {
     when(client.getAbfsConfiguration()).thenReturn(configuration);
     when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
-    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
+    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(FALLBACK_DURATION_SECONDS);
     when(client.createSession(any()))
         .thenThrow(new AbfsRestOperationException(
             HttpURLConnection.HTTP_FORBIDDEN,
@@ -445,7 +450,7 @@ public class TestAbfsRestOperationSessionAuth {
           .isEqualTo(HttpURLConnection.HTTP_OK);
       Assertions.assertThat(realManager.getCachedCredentialsForTesting()).isNull();
       Assertions.assertThat(realManager.getFallbackUntilForTesting())
-          .isAfter(java.time.Instant.EPOCH);
+          .isAfter(Instant.EPOCH);
     }
   }
 
@@ -455,7 +460,7 @@ public class TestAbfsRestOperationSessionAuth {
    */
   @Test
   public void testConcurrentReadsFallBackToOAuthOnCreateSessionFailure() throws Exception {
-    final int readerCount = 8;
+    final int readerCount = CONCURRENT_READER_COUNT;
     final CountDownLatch readersReady = new CountDownLatch(readerCount);
     final CountDownLatch startReaders = new CountDownLatch(1);
     final CountDownLatch createStarted = new CountDownLatch(1);
@@ -465,7 +470,7 @@ public class TestAbfsRestOperationSessionAuth {
     when(client.getAbfsConfiguration()).thenReturn(configuration);
     when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
-    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
+    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(FALLBACK_DURATION_SECONDS);
 
     doAnswer(invocation -> {
       createStarted.countDown();
@@ -562,7 +567,7 @@ public class TestAbfsRestOperationSessionAuth {
 
       Assertions.assertThat(spiedManager.getCachedCredentialsForTesting()).isNull();
       Assertions.assertThat(spiedManager.getFallbackUntilForTesting())
-          .isAfter(java.time.Instant.EPOCH);
+          .isAfter(Instant.EPOCH);
     } finally {
       startReaders.countDown();
       releaseCreate.countDown();
@@ -629,9 +634,9 @@ public class TestAbfsRestOperationSessionAuth {
     when(sessionManager.getSessionCredentials(tracingContext))
         .thenReturn(sessionCreds);
 
-    op.signRequest(httpOperation, 8192, tracingContext);
+    op.signRequest(httpOperation, TEST_CONTENT_LENGTH, tracingContext);
 
-    verify(sessionCreds, times(1)).signRequest(httpOperation, 8192);
+    verify(sessionCreds, times(1)).signRequest(httpOperation, TEST_CONTENT_LENGTH);
   }
 
   /**
@@ -645,9 +650,9 @@ public class TestAbfsRestOperationSessionAuth {
     when(client.getAuthType()).thenReturn(AuthType.SharedKey);
     when(client.getSharedKeyCredentials()).thenReturn(sharedKeyCreds);
 
-    op.signRequest(httpOperation, 8192, tracingContext);
+    op.signRequest(httpOperation, TEST_CONTENT_LENGTH, tracingContext);
 
-    verify(sharedKeyCreds, times(1)).signRequest(httpOperation, 8192);
+    verify(sharedKeyCreds, times(1)).signRequest(httpOperation, TEST_CONTENT_LENGTH);
   }
 
   /**
@@ -674,7 +679,7 @@ public class TestAbfsRestOperationSessionAuth {
   /**
    * Verify that {@code setSessionAuthDisabledForOperation(true)}
    * followed by {@code setSessionAuthDisabledForOperation(false)}
-   * restores the default eligibility path  the manager is again
+   * restores the default eligibility path ; the manager is again
    * consulted for credentials.
    *
    * @throws Exception on failure of the mocked call chain.
@@ -698,7 +703,7 @@ public class TestAbfsRestOperationSessionAuth {
 
   /**
    * Verify that {@code setSessionAuthDisabledForOperation(true)} called
-   * twice in a row remains equivalent to a single call  the flag is
+   * twice in a row remains equivalent to a single call ; the flag is
    * idempotent.
    *
    * @throws Exception on failure of the mocked call chain.
@@ -721,7 +726,7 @@ public class TestAbfsRestOperationSessionAuth {
   }
 
   // =========================================================================
-// 401 retry hook  invalidation on session-signed request failure
+// 401 retry hook ; invalidation on session-signed request failure
 // =========================================================================
 
   /**
@@ -780,7 +785,7 @@ public class TestAbfsRestOperationSessionAuth {
   public void test401OnNonSessionSignedRequestDoesNotInvalidate()
       throws Exception {
     boolean shouldRetry = op.handleSessionInvalidation401(
-        java.net.HttpURLConnection.HTTP_UNAUTHORIZED);
+        HttpURLConnection.HTTP_UNAUTHORIZED);
 
     Assertions.assertThat(shouldRetry).isFalse();
     verify(sessionManager, never()).invalidateCurrentSession(sessionCreds);
@@ -798,9 +803,12 @@ public class TestAbfsRestOperationSessionAuth {
 
     op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
 
-    Assertions.assertThat(op.handleSessionInvalidation401(200)).isFalse();
-    Assertions.assertThat(op.handleSessionInvalidation401(403)).isFalse();
-    Assertions.assertThat(op.handleSessionInvalidation401(500)).isFalse();
+    Assertions.assertThat(op.handleSessionInvalidation401(
+        HttpURLConnection.HTTP_OK)).isFalse();
+    Assertions.assertThat(op.handleSessionInvalidation401(
+        HttpURLConnection.HTTP_FORBIDDEN)).isFalse();
+    Assertions.assertThat(op.handleSessionInvalidation401(
+        HttpURLConnection.HTTP_INTERNAL_ERROR)).isFalse();
 
     verify(sessionManager, never()).invalidateCurrentSession(sessionCreds);
   }

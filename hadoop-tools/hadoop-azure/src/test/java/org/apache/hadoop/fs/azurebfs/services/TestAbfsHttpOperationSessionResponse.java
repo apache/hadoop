@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import static java.net.HttpURLConnection.HTTP_OK;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -48,8 +49,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * session buffer, so the routing is scoped narrowly enough to not
  * interfere with other operations.
  */
-@Timeout(value = 15, unit = TimeUnit.SECONDS)
+@Timeout(value = TestAbfsHttpOperationSessionResponse.TEST_TIMEOUT_SECONDS)
 public class TestAbfsHttpOperationSessionResponse {
+  static final int TEST_TIMEOUT_SECONDS = 15;
+  private static final int READ_BUFFER_SIZE = 128;
+  private static final int CHUNK_SIZE = 512;
+
 
   private static final String CREATE_SESSION_XML =
       "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
@@ -138,7 +143,7 @@ public class TestAbfsHttpOperationSessionResponse {
       throws Exception {
     URL url = new URL(
         "https://acct.blob.core.windows.net/mycontainer/myblob");
-    byte[] readBuffer = new byte[128];
+    byte[] readBuffer = new byte[READ_BUFFER_SIZE];
     FakeAbfsHttpOperation op = new FakeAbfsHttpOperation(
         url, "GET", "blob data".getBytes(StandardCharsets.UTF_8));
 
@@ -207,7 +212,7 @@ public class TestAbfsHttpOperationSessionResponse {
 
   private static byte[] readAll(InputStream in) throws IOException {
     java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
-    byte[] chunk = new byte[512];
+    byte[] chunk = new byte[CHUNK_SIZE];
     int n;
     while ((n = in.read(chunk)) != -1) {
       buf.write(chunk, 0, n);
@@ -299,7 +304,7 @@ public class TestAbfsHttpOperationSessionResponse {
 
     @Override
     Integer getConnResponseCode() {
-      return 200;
+      return HTTP_OK;
     }
 
     @Override

@@ -19,6 +19,8 @@
 package org.apache.hadoop.fs.azurebfs.services;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -57,15 +59,18 @@ import static org.mockito.Mockito.when;
  * window does not force a retry, and that the manager exits fallback
  * once the window elapses so a transient service issue does not
  * permanently disable session authentication.
- **/
-@Timeout(value = 20)
+ */
+@Timeout(value = TestAbfsSessionAuthFallback.TEST_TIMEOUT_SECONDS)
 public class TestAbfsSessionAuthFallback {
 
   private static final int REFRESH_THRESHOLD_SECONDS = 60;
   private static final int FALLBACK_DURATION_SECONDS = 300;
+  static final int TEST_TIMEOUT_SECONDS = 20;
+  private static final int REPEATED_REQUEST_COUNT = 20;
+  private static final int SESSION_LIFETIME_SECONDS = 300;
   private static final String ACCOUNT_NAME = "myaccount";
 
-  @Mock private AbfsClient client;
+  @Mock private AbfsBlobClient client;
   @Mock private AbfsConfiguration configuration;
   @Mock private TracingContext tracingContext;
 
@@ -86,8 +91,14 @@ public class TestAbfsSessionAuthFallback {
 
   @AfterEach
   public void tearDown() throws Exception {
-    if (mocks != null) {
-      mocks.close();
+    try {
+      if (manager != null) {
+        manager.close();
+      }
+    } finally {
+      if (mocks != null) {
+        mocks.close();
+      }
     }
   }
 
@@ -100,7 +111,8 @@ public class TestAbfsSessionAuthFallback {
    */
   @Test
   public void test503ServerBusyArmsFallback() throws Exception {
-    doThrow(newAbfsRestOperationException(503, "ServerBusy",
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_UNAVAILABLE, "ServerBusy",
         "The server is busy."))
         .when(client).createSession(any());
 
@@ -118,7 +130,8 @@ public class TestAbfsSessionAuthFallback {
   @Test
   public void test503SessionOperationsUnavailableArmsFallback()
       throws Exception {
-    doThrow(newAbfsRestOperationException(503,
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_UNAVAILABLE,
         "SessionOperationsTemporarilyUnavailable",
         "Session operations are temporarily unavailable."))
         .when(client).createSession(any());
@@ -134,7 +147,8 @@ public class TestAbfsSessionAuthFallback {
    */
   @Test
   public void test500InternalServerErrorArmsFallback() throws Exception {
-    doThrow(newAbfsRestOperationException(500, "InternalServerError",
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_INTERNAL_ERROR, "InternalServerError",
         "The server encountered an internal error."))
         .when(client).createSession(any());
 
@@ -149,7 +163,8 @@ public class TestAbfsSessionAuthFallback {
    */
   @Test
   public void test504GatewayTimeoutArmsFallback() throws Exception {
-    doThrow(newAbfsRestOperationException(504, "GatewayTimeout",
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_GATEWAY_TIMEOUT, "GatewayTimeout",
         "The gateway timed out."))
         .when(client).createSession(any());
 
@@ -166,7 +181,8 @@ public class TestAbfsSessionAuthFallback {
    */
   @Test
   public void test403FeatureNotEnabledArmsFallback() throws Exception {
-    doThrow(newAbfsRestOperationException(403, "FeatureNotEnabled",
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_FORBIDDEN, "FeatureNotEnabled",
         "The feature is not enabled for this account."))
         .when(client).createSession(any());
 
@@ -183,7 +199,8 @@ public class TestAbfsSessionAuthFallback {
    */
   @Test
   public void test403AuthenticationFailedArmsFallback() throws Exception {
-    doThrow(newAbfsRestOperationException(403, "AuthenticationFailed",
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_FORBIDDEN, "AuthenticationFailed",
         "Server failed to authenticate the request."))
         .when(client).createSession(any());
 
@@ -199,7 +216,8 @@ public class TestAbfsSessionAuthFallback {
    */
   @Test
   public void test401UnauthorizedArmsFallback() throws Exception {
-    doThrow(newAbfsRestOperationException(401, "AuthenticationFailed",
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_UNAUTHORIZED, "AuthenticationFailed",
         "The credential is not authorized."))
         .when(client).createSession(any());
 
@@ -216,7 +234,8 @@ public class TestAbfsSessionAuthFallback {
    */
   @Test
   public void test404ContainerNotFoundArmsFallback() throws Exception {
-    doThrow(newAbfsRestOperationException(404, "ContainerNotFound",
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_NOT_FOUND, "ContainerNotFound",
         "The specified container does not exist."))
         .when(client).createSession(any());
 
@@ -233,7 +252,8 @@ public class TestAbfsSessionAuthFallback {
    */
   @Test
   public void test400InvalidQueryParameterArmsFallback() throws Exception {
-    doThrow(newAbfsRestOperationException(400, "InvalidQueryParameterValue",
+    doThrow(newAbfsRestOperationException(
+        HttpURLConnection.HTTP_BAD_REQUEST, "InvalidQueryParameterValue",
         "Value for one of the query parameters is invalid."))
         .when(client).createSession(any());
 
@@ -323,12 +343,12 @@ public class TestAbfsSessionAuthFallback {
   public void testFallbackWindowSuppressesRepeatedAttempts()
       throws Exception {
     doThrow(newAbfsRestOperationException(
-        503, "ServerBusy", "busy"))
+        HttpURLConnection.HTTP_UNAVAILABLE, "ServerBusy", "busy"))
         .when(client).createSession(any());
 
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
 
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < REPEATED_REQUEST_COUNT; i++) {
       assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     }
 
@@ -343,10 +363,11 @@ public class TestAbfsSessionAuthFallback {
   public void testInvalidationDuringFallbackDoesNotRetry()
       throws Exception {
     doThrow(newAbfsRestOperationException(
-        503, "ServerBusy", "busy"))
+        HttpURLConnection.HTTP_UNAVAILABLE, "ServerBusy", "busy"))
         .when(client).createSession(any());
 
-    SessionKeyCredentials sessionCredentials = manager.getSessionCredentials(tracingContext);
+    SessionKeyCredentials sessionCredentials =
+        manager.getSessionCredentials(tracingContext);
     assertThat(sessionCredentials).isNull();
 
     manager.invalidateCurrentSession(sessionCredentials);
@@ -364,16 +385,16 @@ public class TestAbfsSessionAuthFallback {
   @Test
   public void testRecoveryAfterFailureIsClean() throws Exception {
     doThrow(newAbfsRestOperationException(
-        503, "ServerBusy", "busy"))
+        HttpURLConnection.HTTP_UNAVAILABLE, "ServerBusy", "busy"))
         .when(client).createSession(any());
 
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
-    AbfsClient healthyClient = Mockito.mock(AbfsClient.class);
+    AbfsBlobClient healthyClient = Mockito.mock(AbfsBlobClient.class);
     when(healthyClient.getAccountName()).thenReturn(ACCOUNT_NAME);
     when(healthyClient.createSession(any()))
         .thenReturn(new SessionCredentials(
-            "id", "token", "key".getBytes(), "HMAC",
-            Instant.now().plusSeconds(300)));
+            "id", "token", "key".getBytes(StandardCharsets.UTF_8), "HMAC",
+            Instant.now().plusSeconds(SESSION_LIFETIME_SECONDS)));
 
     try (AbfsSessionManager freshManager =
              new AbfsSessionManager(healthyClient, configuration)) {
@@ -394,19 +415,22 @@ public class TestAbfsSessionAuthFallback {
   public void testFallbackExpiryPermitsRetryAfterFailure()
       throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant afterFallback = t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1);
+    final Instant afterFallback =
+        t0.plusSeconds(FALLBACK_DURATION_SECONDS + 1);
     when(client.createSession(any()))
         .thenThrow(newAbfsRestOperationException(
-            503, "ServerBusy", "The server is busy."))
+            HttpURLConnection.HTTP_UNAVAILABLE, "ServerBusy", "The server is busy."))
         .thenReturn(new SessionCredentials(
-            "id", "token", "key".getBytes(), "HMAC",
-            afterFallback.plusSeconds(300)));
+            "id", "token", "key".getBytes(StandardCharsets.UTF_8), "HMAC",
+            afterFallback.plusSeconds(SESSION_LIFETIME_SECONDS)));
     MutableClock testClock = new MutableClock(t0);
-    try (AbfsSessionManager mgr = new AbfsSessionManager(client, configuration, testClock)) {
+    try (AbfsSessionManager mgr =
+             new AbfsSessionManager(client, configuration, testClock)) {
       // The first request falls back to OAuth.
       assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
 
-      assertThat(mgr.getFallbackUntilForTesting()).isEqualTo(t0.plusSeconds(FALLBACK_DURATION_SECONDS));
+      assertThat(mgr.getFallbackUntilForTesting())
+          .isEqualTo(t0.plusSeconds(FALLBACK_DURATION_SECONDS));
 
       // Additional requests during fallback do not create sessions.
       assertThat(mgr.getSessionCredentials(tracingContext)).isNull();

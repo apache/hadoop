@@ -20,14 +20,15 @@ package org.apache.hadoop.fs.azurebfs.services;
 
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.UUID;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -62,9 +63,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -83,13 +84,32 @@ import static org.mockito.Mockito.when;
  * Expiry and fallback use an injected clock; the retry regression uses
  * real elapsed time with a shortened test-only retry interval.
  */
-@Timeout(value = 30, unit = TimeUnit.SECONDS)
+@Timeout(value = TestAbfsSessionRefresh.TEST_TIMEOUT_SECONDS,
+    unit = TimeUnit.SECONDS)
 public class TestAbfsSessionRefresh {
   private static final String ACCOUNT_NAME = "myaccount";
   private static final String AUTH_TYPE = "HMAC";
   private static final int REFRESH_THRESHOLD_SECONDS = 60;
   private static final int FALLBACK_DURATION_SECONDS = 300;
   private static final int DEFAULT_MAX_RETRY_COUNT = 3;
+  static final int TEST_TIMEOUT_SECONDS = 30;
+  private static final int SESSION_LIFETIME_SECONDS = 300;
+  private static final int LONG_SESSION_LIFETIME_SECONDS = 3600;
+  private static final int INSIDE_REFRESH_WINDOW_SECONDS = 30;
+  private static final int OUTSIDE_REFRESH_WINDOW_MARGIN_SECONDS = 60;
+  private static final int WORKER_THREAD_COUNT = 16;
+  private static final int WORKER_TIMEOUT_SECONDS = 20;
+  private static final int SIMULATED_CREATE_DELAY_MILLIS = 200;
+  private static final int SESSION_REUSE_REQUEST_COUNT = 50;
+  private static final int FALLBACK_REQUEST_COUNT = 20;
+  private static final int CONCURRENT_INVALIDATION_ITERATIONS = 50;
+  private static final long MIN_RETRY_ELAPSED_MILLIS = 3000L;
+  private static final long MAX_RETRY_ELAPSED_MILLIS = 10000L;
+  private static final int LARGE_CLOCK_AHEAD_SECONDS = 270;
+  private static final int CLOCK_BEHIND_SECONDS = 120;
+  private static final int SMALL_CLOCK_SKEW_SECONDS = 10;
+  private static final int CLOCK_ADVANCE_STEP_SECONDS = 10;
+  private static final int CLOCK_SKEW_REQUEST_COUNT = 10;
   /**
    * Bound for {@link GenericTestUtils#waitFor} polls, in milliseconds.
    */
@@ -150,12 +170,12 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testRefreshReplacesCachedSessionAfterSkew() throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant firstExpiry = t0.plusSeconds(300);
-    final Instant insideSkew = firstExpiry.minusSeconds(30);
+    final Instant firstExpiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final Instant insideSkew = firstExpiry.minusSeconds(INSIDE_REFRESH_WINDOW_SECONDS);
     // The refreshed session must itself sit outside the skew window, so
     // that observing the cache cannot trigger a further refresh.
     final Instant secondExpiry =
-        insideSkew.plusSeconds(REFRESH_THRESHOLD_SECONDS + 300L);
+        insideSkew.plusSeconds(REFRESH_THRESHOLD_SECONDS + SESSION_LIFETIME_SECONDS);
 
     final AtomicInteger callCount = new AtomicInteger();
     doAnswer(inv -> {
@@ -206,10 +226,10 @@ public class TestAbfsSessionRefresh {
   public void testRefreshPublishesCredentialsAndExpiryTogether()
       throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant firstExpiry = t0.plusSeconds(300);
-    final Instant insideSkew = firstExpiry.minusSeconds(30);
+    final Instant firstExpiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final Instant insideSkew = firstExpiry.minusSeconds(INSIDE_REFRESH_WINDOW_SECONDS);
     final Instant secondExpiry =
-        insideSkew.plusSeconds(REFRESH_THRESHOLD_SECONDS + 300L);
+        insideSkew.plusSeconds(REFRESH_THRESHOLD_SECONDS + SESSION_LIFETIME_SECONDS);
 
     final AtomicInteger callCount = new AtomicInteger();
     doAnswer(inv -> callCount.incrementAndGet() == 1
@@ -244,9 +264,9 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testRefreshDoesNotFireOutsideSkewWindow() throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant expiry = t0.plusSeconds(300);
+    final Instant expiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
     final Instant wellBeforeSkew =
-        expiry.minusSeconds(REFRESH_THRESHOLD_SECONDS + 60L);
+        expiry.minusSeconds(REFRESH_THRESHOLD_SECONDS + OUTSIDE_REFRESH_WINDOW_MARGIN_SECONDS);
 
     when(client.createSession(any()))
         .thenReturn(newSession("token-original", expiry));
@@ -262,9 +282,6 @@ public class TestAbfsSessionRefresh {
         mgr.getSessionCredentials(tracingContext);
     assertThat(cached).isNotNull();
 
-    // Give any background task a chance to run. If a refresh were
-    // spawned, it would land here.
-    Thread.sleep(100);
 
     verify(client, times(1)).createSession(any());
     assertThat(mgr.isRefreshPendingForTesting()).isFalse();
@@ -280,11 +297,11 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testRefreshFiresExactlyAtSkewBoundary() throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant expiry = t0.plusSeconds(300);
+    final Instant expiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
     final Instant boundary =
         expiry.minusSeconds(REFRESH_THRESHOLD_SECONDS);
     final Instant secondExpiry =
-        boundary.plusSeconds(REFRESH_THRESHOLD_SECONDS + 300L);
+        boundary.plusSeconds(REFRESH_THRESHOLD_SECONDS + SESSION_LIFETIME_SECONDS);
 
     final AtomicInteger callCount = new AtomicInteger();
     doAnswer(inv -> callCount.incrementAndGet() == 1
@@ -315,8 +332,8 @@ public class TestAbfsSessionRefresh {
   public void testRefreshFailurePreservesStillValidCachedSession()
       throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant expiry = t0.plusSeconds(300);
-    final Instant insideSkew = expiry.minusSeconds(30);
+    final Instant expiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final Instant insideSkew = expiry.minusSeconds(INSIDE_REFRESH_WINDOW_SECONDS);
 
     final AtomicInteger callCount = new AtomicInteger();
     doAnswer(inv -> {
@@ -360,8 +377,8 @@ public class TestAbfsSessionRefresh {
   public void testSubsequentRefreshAttemptsAllowedAfterFailure()
       throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant expiry = t0.plusSeconds(300);
-    final Instant insideSkew1 = expiry.minusSeconds(30);
+    final Instant expiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final Instant insideSkew1 = expiry.minusSeconds(INSIDE_REFRESH_WINDOW_SECONDS);
     // A second later, still inside the skew window.
     final Instant insideSkew2 = insideSkew1.plusSeconds(1);
 
@@ -376,7 +393,7 @@ public class TestAbfsSessionRefresh {
             new RuntimeException("transient"));
       }
       return newSession("token-refreshed",
-          insideSkew2.plusSeconds(REFRESH_THRESHOLD_SECONDS + 300L));
+          insideSkew2.plusSeconds(REFRESH_THRESHOLD_SECONDS + SESSION_LIFETIME_SECONDS));
     }).when(client).createSession(any());
 
     final MutableClock clock = new MutableClock(t0);
@@ -413,10 +430,10 @@ public class TestAbfsSessionRefresh {
   public void testConcurrentSkewRequestsTriggerSingleRefresh()
       throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant firstExpiry = t0.plusSeconds(300);
-    final Instant insideSkew = firstExpiry.minusSeconds(30);
+    final Instant firstExpiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final Instant insideSkew = firstExpiry.minusSeconds(INSIDE_REFRESH_WINDOW_SECONDS);
     final Instant secondExpiry =
-        insideSkew.plusSeconds(REFRESH_THRESHOLD_SECONDS + 300L);
+        insideSkew.plusSeconds(REFRESH_THRESHOLD_SECONDS + SESSION_LIFETIME_SECONDS);
 
     final Semaphore holdRefresh = new Semaphore(0);
     final CountDownLatch refreshStarted = new CountDownLatch(1);
@@ -441,7 +458,7 @@ public class TestAbfsSessionRefresh {
 
     clock.setTo(insideSkew);
 
-    final int workerThreads = 16;
+    final int workerThreads = WORKER_THREAD_COUNT;
     final CyclicBarrier startBarrier = new CyclicBarrier(workerThreads);
     final CountDownLatch done = new CountDownLatch(workerThreads);
     final AtomicReference<Throwable> firstError = new AtomicReference<>();
@@ -463,7 +480,7 @@ public class TestAbfsSessionRefresh {
           }
         });
       }
-      assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
+      assertThat(done.await(WORKER_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
     } finally {
       holdRefresh.release(workerThreads + 1);
       shutdownPool(pool);
@@ -493,20 +510,20 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testConcurrentColdCacheRequestsIssueSingleCreate()
       throws Exception {
-    final Instant expiry = Instant.now().plusSeconds(3600);
+    final Instant expiry = Instant.now().plusSeconds(LONG_SESSION_LIFETIME_SECONDS);
     final AtomicInteger callCount = new AtomicInteger();
 
     doAnswer(inv -> {
       callCount.incrementAndGet();
       // Stay in flight long enough for the other callers to arrive and
       // observe the single-flight future.
-      Thread.sleep(200);
+      Thread.sleep(SIMULATED_CREATE_DELAY_MILLIS);
       return newSession("token-single-flight", expiry);
     }).when(client).createSession(any());
 
     final AbfsSessionManager mgr = newManager();
 
-    final int workerThreads = 16;
+    final int workerThreads = WORKER_THREAD_COUNT;
     final CyclicBarrier startBarrier = new CyclicBarrier(workerThreads);
     final CountDownLatch done = new CountDownLatch(workerThreads);
     final AtomicReference<Throwable> firstError = new AtomicReference<>();
@@ -530,7 +547,7 @@ public class TestAbfsSessionRefresh {
           }
         });
       }
-      assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
+      assertThat(done.await(WORKER_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
     } finally {
       shutdownPool(pool);
     }
@@ -547,18 +564,19 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testConcurrentColdCacheFailureFallsBackToOAuth()
       throws Exception {
-    final int workerThreads = 16;
+    final int workerThreads = WORKER_THREAD_COUNT;
     final AtomicInteger callCount = new AtomicInteger();
     final AtomicInteger nullResults = new AtomicInteger();
     final AtomicReference<Throwable> firstError = new AtomicReference<>();
     final CyclicBarrier startBarrier = new CyclicBarrier(workerThreads);
     final CountDownLatch done = new CountDownLatch(workerThreads);
 
-    doAnswer(inv -> {callCount.incrementAndGet();
+    doAnswer(inv -> {
+      callCount.incrementAndGet();
       // Allow concurrent callers to join the in-flight creation.
-      Thread.sleep(200);
+      Thread.sleep(SIMULATED_CREATE_DELAY_MILLIS);
       throw newAbfsRestOperationException(
-          403, "FeatureNotEnabled",
+          HttpURLConnection.HTTP_FORBIDDEN, "FeatureNotEnabled",
           "The feature is not enabled for this account.");
     }).when(client).createSession(any());
     final AbfsSessionManager mgr = newManager();
@@ -566,7 +584,8 @@ public class TestAbfsSessionRefresh {
     try {
       for (int i = 0; i < workerThreads; i++) {
         pool.submit(() -> {
-          try {startBarrier.await();
+          try {
+            startBarrier.await();
 
             final SessionKeyCredentials creds = mgr.getSessionCredentials(tracingContext);
             if (creds == null) {
@@ -579,7 +598,7 @@ public class TestAbfsSessionRefresh {
           }
         });
       }
-      assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
+      assertThat(done.await(WORKER_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
     } finally {
       shutdownPool(pool);
     }
@@ -606,7 +625,7 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testSessionPersistsUntilExactExpiry() throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant expiry = t0.plusSeconds(300);
+    final Instant expiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
     final Instant justBeforeSkew =
         expiry.minusSeconds(REFRESH_THRESHOLD_SECONDS + 1L);
     final Instant afterExpiry = expiry.plusSeconds(1);
@@ -614,7 +633,7 @@ public class TestAbfsSessionRefresh {
     final AtomicInteger callCount = new AtomicInteger();
     doAnswer(inv -> callCount.incrementAndGet() == 1
         ? newSession("token-1", expiry)
-        : newSession("token-2", expiry.plusSeconds(300)))
+        : newSession("token-2", expiry.plusSeconds(SESSION_LIFETIME_SECONDS)))
         .when(client).createSession(any());
 
     final MutableClock clock = new MutableClock(t0);
@@ -627,8 +646,8 @@ public class TestAbfsSessionRefresh {
     // Fifty requests spanning most of the session's lifetime: all must
     // be served from the same cached instance.
     final long stepSeconds =
-        (justBeforeSkew.getEpochSecond() - t0.getEpochSecond()) / 50;
-    for (int i = 0; i < 50; i++) {
+        (justBeforeSkew.getEpochSecond() - t0.getEpochSecond()) / SESSION_REUSE_REQUEST_COUNT;
+    for (int i = 0; i < SESSION_REUSE_REQUEST_COUNT; i++) {
       clock.setTo(t0.plusSeconds(stepSeconds * i));
       assertThat(mgr.getSessionCredentials(tracingContext))
           .isSameAs(first);
@@ -700,6 +719,7 @@ public class TestAbfsSessionRefresh {
         new URL("https://myaccount.blob.core.windows.net/container"
             + "?restype=container&comp=session"),
         new ArrayList<>(), body, 0, body.length, null, configuration));
+    op.setSessionAuthDisabledForOperation(true);
     doReturn(null).when(op).getClientLatency();
     doReturn(tracingContext).when(op).createNewTracingContext(any());
     doAnswer(inv -> {
@@ -723,7 +743,7 @@ public class TestAbfsSessionRefresh {
     verify(http, times(DEFAULT_MAX_RETRY_COUNT + 1))
         .processResponse(body, 0, body.length);
     verify(client, times(1)).createSession(any());
-    assertThat(elapsedMillis).isBetween(3000L, 10000L);
+    assertThat(elapsedMillis).isBetween(MIN_RETRY_ELAPSED_MILLIS, MAX_RETRY_ELAPSED_MILLIS);
     assertThat(mgr.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
     assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     verify(client, times(1)).createSession(any());
@@ -735,7 +755,7 @@ public class TestAbfsSessionRefresh {
       throws Exception {
     when(client.createSession(any()))
         .thenThrow(newAbfsRestOperationException(
-            403, "FeatureNotEnabled", "Session auth is not enabled."));
+            HttpURLConnection.HTTP_FORBIDDEN, "FeatureNotEnabled", "Session auth is not enabled."));
     final AbfsSessionManager mgr = newManager();
     assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     verify(client, times(1)).createSession(any());
@@ -772,7 +792,7 @@ public class TestAbfsSessionRefresh {
     final MutableClock clock = new MutableClock(t0);
     when(client.createSession(any())).thenReturn(new SessionCredentials(
         "id-invalid-key", "token-invalid-key", new byte[0], AUTH_TYPE,
-        t0.plusSeconds(300)));
+        t0.plusSeconds(SESSION_LIFETIME_SECONDS)));
 
     final AbfsSessionManager mgr = newManager(clock);
     assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
@@ -799,10 +819,10 @@ public class TestAbfsSessionRefresh {
       throws Exception {
     when(client.createSession(any()))
         .thenThrow(newAbfsRestOperationException(
-            503, "ServerBusy", "busy"));
+            HttpURLConnection.HTTP_UNAVAILABLE, "ServerBusy", "busy"));
     final AbfsSessionManager mgr = newManager();
     assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < FALLBACK_REQUEST_COUNT; i++) {
       assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
     }
     verify(client, times(1)).createSession(any());
@@ -821,11 +841,11 @@ public class TestAbfsSessionRefresh {
     doAnswer(inv -> {
       if (callCount.incrementAndGet() == 1) {
         throw newAbfsRestOperationException(
-            503, "ServerBusy", "busy");
+            HttpURLConnection.HTTP_UNAVAILABLE, "ServerBusy", "busy");
       }
       return newSession(
           "token-after-fallback",
-          afterWindow.plusSeconds(3600));
+          afterWindow.plusSeconds(LONG_SESSION_LIFETIME_SECONDS));
     }).when(client).createSession(any());
 
     final MutableClock clock = new MutableClock(t0);
@@ -854,11 +874,11 @@ public class TestAbfsSessionRefresh {
     doAnswer(inv -> {
       if (callCount.incrementAndGet() == 1) {
         throw newAbfsRestOperationException(
-            503, "ServerBusy", "busy");
+            HttpURLConnection.HTTP_UNAVAILABLE, "ServerBusy", "busy");
       }
       return newSession(
           "token-recovered",
-          afterWindow.plusSeconds(3600));
+          afterWindow.plusSeconds(LONG_SESSION_LIFETIME_SECONDS));
     }).when(client).createSession(any());
 
     final MutableClock clock = new MutableClock(t0);
@@ -888,10 +908,10 @@ public class TestAbfsSessionRefresh {
   public void testInvalidateDuringRefreshReachesStableState()
       throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant firstExpiry = t0.plusSeconds(300);
-    final Instant insideSkew = firstExpiry.minusSeconds(30);
+    final Instant firstExpiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final Instant insideSkew = firstExpiry.minusSeconds(INSIDE_REFRESH_WINDOW_SECONDS);
     final Instant secondExpiry =
-        insideSkew.plusSeconds(REFRESH_THRESHOLD_SECONDS + 300L);
+        insideSkew.plusSeconds(REFRESH_THRESHOLD_SECONDS + SESSION_LIFETIME_SECONDS);
 
     final Semaphore holdRefresh = new Semaphore(0);
     final CountDownLatch refreshStarted = new CountDownLatch(1);
@@ -941,7 +961,7 @@ public class TestAbfsSessionRefresh {
    */
   @Test
   public void testInvalidateOnEmptyCacheIsIdempotent() throws Exception {
-    final Instant expiry = Instant.now().plusSeconds(3600);
+    final Instant expiry = Instant.now().plusSeconds(LONG_SESSION_LIFETIME_SECONDS);
     when(client.createSession(any()))
         .thenReturn(newSession("token-fresh", expiry));
 
@@ -969,14 +989,14 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testConcurrentInvalidateAndGetCallsMakeForwardProgress()
       throws Exception {
-    final Instant expiry = Instant.now().plusSeconds(3600);
+    final Instant expiry = Instant.now().plusSeconds(LONG_SESSION_LIFETIME_SECONDS);
     when(client.createSession(any()))
         .thenAnswer(inv -> newSession("token-cycle", expiry));
 
     final AbfsSessionManager mgr = newManager();
 
-    final int workerThreads = 16;
-    final int iterations = 50;
+    final int workerThreads = WORKER_THREAD_COUNT;
+    final int iterations = CONCURRENT_INVALIDATION_ITERATIONS;
     final CyclicBarrier startBarrier = new CyclicBarrier(workerThreads);
     final AtomicInteger definedResults = new AtomicInteger();
     final AtomicReference<Throwable> firstError = new AtomicReference<>();
@@ -993,7 +1013,7 @@ public class TestAbfsSessionRefresh {
               if (isInvalidator) {
                 mgr.invalidateCurrentSession(mgr.getSessionCredentials(tracingContext));
               } else {
-                mgr.getSessionCredentials(tracingContext);
+                assertThat(mgr.getSessionCredentials(tracingContext)).isNotNull();
                 definedResults.incrementAndGet();
               }
             }
@@ -1004,7 +1024,7 @@ public class TestAbfsSessionRefresh {
           }
         });
       }
-      assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
+      assertThat(done.await(WORKER_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
     } finally {
       shutdownPool(pool);
     }
@@ -1051,7 +1071,7 @@ public class TestAbfsSessionRefresh {
         TracingHeaderFormat.ALL_ID_FORMAT, null);
     caller.setRetryCount(2);
     when(client.createSession(any())).thenReturn(
-        newSession("token-traced", Instant.now().plusSeconds(3600)));
+        newSession("token-traced", Instant.now().plusSeconds(LONG_SESSION_LIFETIME_SECONDS)));
 
     final AbfsSessionManager mgr = newManager();
     assertThat(mgr.getSessionCredentials(caller)).isNotNull();
@@ -1084,7 +1104,7 @@ public class TestAbfsSessionRefresh {
   public void testBackgroundRefreshUsesDistinctTracingContext()
       throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant expiry = t0.plusSeconds(300);
+    final Instant expiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
     final String correlationId = "session-background";
     final String fileSystemId = UUID.randomUUID().toString();
     final TracingHeaderValidator callerValidator = new TracingHeaderValidator(
@@ -1110,7 +1130,7 @@ public class TestAbfsSessionRefresh {
         refreshContext.set(context);
         refreshThread.set(Thread.currentThread());
         context.constructHeader(http, null, "CSR");
-        return newSession("token-refreshed", expiry.plusSeconds(300));
+        return newSession("token-refreshed", expiry.plusSeconds(SESSION_LIFETIME_SECONDS));
       } catch (Throwable t) {
         failure.set(t);
         throw t;
@@ -1123,7 +1143,7 @@ public class TestAbfsSessionRefresh {
     final AbfsSessionManager mgr = newManager(clock);
     final SessionKeyCredentials original = mgr.getSessionCredentials(caller);
     assertThat(original).isNotNull();
-    clock.setTo(expiry.minusSeconds(30));
+    clock.setTo(expiry.minusSeconds(INSIDE_REFRESH_WINDOW_SECONDS));
     assertThat(mgr.getSessionCredentials(caller)).isSameAs(original);
     assertThat(refreshDone.await(5, TimeUnit.SECONDS)).isTrue();
     assertThat(failure.get()).isNull();
@@ -1282,8 +1302,8 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testCloseStopsSchedulingRefresh() throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant expiry = t0.plusSeconds(300);
-    final Instant insideSkew = expiry.minusSeconds(30);
+    final Instant expiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final Instant insideSkew = expiry.minusSeconds(INSIDE_REFRESH_WINDOW_SECONDS);
 
     final AtomicInteger callCount = new AtomicInteger();
     doAnswer(inv -> {
@@ -1309,263 +1329,106 @@ public class TestAbfsSessionRefresh {
     // pushed to OAuth.
     assertThat(afterClose).isSameAs(original);
 
-    // Give a stray background task a chance to land, then confirm none
-    // was scheduled and the guard was not left armed.
-    Thread.sleep(200);
     assertThat(callCount.get()).isEqualTo(1);
     assertThat(mgr.isRefreshPendingForTesting()).isFalse();
     verify(client, times(1)).createSession(any());
   }
 
   /**
-   * Characterize session refresh behavior when the client clock is
-   * ahead of the server by more than the session lifetime minus the
-   * refresh threshold.
-   *
-   * The manager compares the absolute server-reported expiration
-   * against the client clock. Consequently, a freshly minted session
-   * may immediately enter the proactive refresh window even though
-   * it still has its full lifetime remaining on the server.
-   *
-   * This test documents the current behavior without introducing
-   * server-relative expiration or clock-skew compensation.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Characterize repeated premature refresh when the client clock is
+   * ahead of the server. The absolute server expiry is not adjusted.
    */
   @Test
-  public void testSessionRefreshWhenClientClockAhead()
-      throws Exception {
-    final Instant serverNow =
-        Instant.parse("2026-07-02T10:00:00Z");
-    final Instant serverExpiry = serverNow.plusSeconds(300);
-    final Instant clientNow = serverNow.plusSeconds(270);
-
+  public void testSessionRefreshWhenClientClockAhead() throws Exception {
+    final Instant serverNow = Instant.parse("2026-07-02T10:00:00Z");
+    final Instant serverExpiry = serverNow.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final MutableClock clock = new MutableClock(
+        serverNow.plusSeconds(LARGE_CLOCK_AHEAD_SECONDS));
     final AtomicInteger callCount = new AtomicInteger();
-
-    doAnswer(inv -> newSession(
-        "token-" + callCount.incrementAndGet(),
-        serverExpiry))
-        .when(client).createSession(any());
-
-    final MutableClock clock = new MutableClock(clientNow);
+    doAnswer(inv -> newSession("token-" + callCount.incrementAndGet(),
+        serverExpiry)).when(client).createSession(any());
     final AbfsSessionManager mgr = newManager(clock);
 
-    // The server has minted a session with a 300-second lifetime,
-    // but the client perceives only 30 seconds of remaining validity.
-    final SessionKeyCredentials original =
-        mgr.getSessionCredentials(tracingContext);
-
-    assertThat(original)
-        .describedAs("Initial session creation should succeed")
-        .isNotNull();
-
-    assertThat(original.getSessionToken())
-        .isEqualTo("token-1");
-
-    assertThat(mgr.getCachedExpiryForTesting())
-        .describedAs("Manager should retain the server-reported expiry")
-        .isEqualTo(serverExpiry);
-
+    final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
+    assertThat(original).isNotNull();
+    assertThat(original.getSessionToken()).isEqualTo("token-1");
+    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(serverExpiry);
     assertThat(callCount.get()).isEqualTo(1);
 
-    // The next request enters the proactive refresh window even
-    // though no server-side time has elapsed.
-    final SessionKeyCredentials duringRefresh =
-        mgr.getSessionCredentials(tracingContext);
-
-    assertThat(duringRefresh)
-        .describedAs("Still-valid cached session should be returned")
-        .isSameAs(original);
-
+    // The client perceives only 30 seconds of remaining validity.
+    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
+    awaitRefreshSettled(mgr, callCount, 2);
     awaitCachedToken(mgr, "token-2");
+    final SessionKeyCredentials refreshed = mgr.getCachedCredentialsForTesting();
+    assertThat(refreshed).isNotSameAs(original);
+    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(serverExpiry);
+    assertThat(callCount.get()).isEqualTo(2);
 
-    assertThat(mgr.getCachedCredentialsForTesting())
-        .describedAs("Premature refresh should replace the cached session")
-        .isNotSameAs(original);
-
-    assertThat(callCount.get())
-        .describedAs("Client clock skew should trigger an early refresh")
-        .isEqualTo(2);
-
-    assertThat(mgr.getCachedExpiryForTesting())
-        .isEqualTo(serverExpiry);
-
-    // The replacement session has the same server-side expiry
-    // because the server clock has not advanced. It therefore
-    // remains inside the client's proactive refresh window.
-    final SessionKeyCredentials refreshed =
-        mgr.getCachedCredentialsForTesting();
-
-    assertThat(mgr.getSessionCredentials(tracingContext))
-        .isSameAs(refreshed);
-
+    // With server time unchanged, the replacement is still in the window.
+    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(refreshed);
+    awaitRefreshSettled(mgr, callCount, 3);
     awaitCachedToken(mgr, "token-3");
-
-    assertThat(callCount.get())
-        .describedAs("Clock skew can cause repeated premature refreshes")
-        .isEqualTo(3);
-
+    assertThat(callCount.get()).isEqualTo(3);
     verify(client, times(3)).createSession(any());
   }
 
   /**
-   * Characterize session expiration behavior when the client clock
-   * is behind the server.
-   *
-   * Since expiration is evaluated using the client clock, the
-   * manager may return cached credentials after the session has
-   * already expired on the server.
-   *
-   * Explicit invalidation must still allow a fresh session to be
-   * obtained, as would happen when the service rejects a request
-   * signed with expired credentials.
-   *
-   * @throws Exception on failure of the mocked call chain.
+   * Characterize reuse beyond server expiry with a slow client clock.
+   * Explicit invalidation simulates recovery after service rejection.
    */
   @Test
-  public void testSessionExpiryWhenClientClockBehind()
-      throws Exception {
-    final Instant serverNow =
-        Instant.parse("2026-07-02T10:00:00Z");
-    final Instant serverExpiry = serverNow.plusSeconds(300);
-    final long clockSkewSeconds = 120;
-
-    final Instant clientNow =
-        serverNow.minusSeconds(clockSkewSeconds);
-
-    final Instant secondExpiry =
-        serverExpiry.plusSeconds(300);
-
+  public void testSessionExpiryWhenClientClockBehind() throws Exception {
+    final Instant serverNow = Instant.parse("2026-07-02T10:00:00Z");
+    final Instant serverExpiry = serverNow.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final Instant secondExpiry = serverExpiry.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final MutableClock clock = new MutableClock(serverNow.minusSeconds(CLOCK_BEHIND_SECONDS));
     when(client.createSession(any()))
-        .thenReturn(newSession("token-original", serverExpiry))
-        .thenReturn(newSession("token-refreshed", secondExpiry));
-
-    final MutableClock clock = new MutableClock(clientNow);
+        .thenReturn(newSession("token-original", serverExpiry),
+            newSession("token-refreshed", secondExpiry));
     final AbfsSessionManager mgr = newManager(clock);
-
-    final SessionKeyCredentials original =
-        mgr.getSessionCredentials(tracingContext);
-
+    final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
     assertThat(original).isNotNull();
+    assertThat(original.getSessionToken()).isEqualTo("token-original");
+    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(serverExpiry);
 
-    assertThat(original.getSessionToken())
-        .isEqualTo("token-original");
-
-    assertThat(mgr.getCachedExpiryForTesting())
-        .isEqualTo(serverExpiry);
-
-    // Advance both clocks by the session lifetime. The session
-    // has expired on the server, but the client clock is still
-    // 120 seconds behind the server-reported expiration.
-    clock.setTo(serverExpiry.minusSeconds(clockSkewSeconds));
-
-    final SessionKeyCredentials atServerExpiry =
-        mgr.getSessionCredentials(tracingContext);
-
-    assertThat(atServerExpiry)
-        .describedAs("Current implementation still considers "
-            + "the server-expired session valid")
-        .isSameAs(original);
-
-    assertThat(mgr.isRefreshPendingForTesting())
-        .describedAs("Client still perceives sufficient session lifetime")
-        .isFalse();
-
-    verify(client, times(1)).createSession(any());
-
-    // Advance one second beyond the actual server-side expiry.
-    // The client still perceives 119 seconds of remaining validity,
-    // which is outside the configured refresh threshold.
-    clock.setTo(
-        serverExpiry.minusSeconds(clockSkewSeconds).plusSeconds(1));
-
-    assertThat(mgr.getSessionCredentials(tracingContext))
-        .describedAs("Cached credentials remain usable from "
-            + "the client's perspective after server expiry")
-        .isSameAs(original);
-
+    clock.setTo(serverExpiry.minusSeconds(CLOCK_BEHIND_SECONDS));
+    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
     assertThat(mgr.isRefreshPendingForTesting()).isFalse();
-
     verify(client, times(1)).createSession(any());
 
-    // Simulate invalidation following rejection of the expired
-    // session credentials by the service.
+    clock.setTo(serverExpiry.minusSeconds(CLOCK_BEHIND_SECONDS).plusSeconds(1));
+    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
+    assertThat(mgr.isRefreshPendingForTesting()).isFalse();
+    verify(client, times(1)).createSession(any());
+
     mgr.invalidateCurrentSession(original);
-
-    assertThat(mgr.getCachedCredentialsForTesting())
-        .describedAs("Invalidated credentials must be removed")
-        .isNull();
-
-    final SessionKeyCredentials replacement =
-        mgr.getSessionCredentials(tracingContext);
-
-    assertThat(replacement).isNotNull();
-
-    assertThat(replacement)
-        .describedAs("Invalidation must force fresh session creation")
-        .isNotSameAs(original);
-
-    assertThat(replacement.getSessionToken())
-        .isEqualTo("token-refreshed");
-
-    assertThat(mgr.getCachedExpiryForTesting())
-        .isEqualTo(secondExpiry);
-
+    assertThat(mgr.getCachedCredentialsForTesting()).isNull();
+    final SessionKeyCredentials replacement = mgr.getSessionCredentials(tracingContext);
+    assertThat(replacement).isNotNull().isNotSameAs(original);
+    assertThat(replacement.getSessionToken()).isEqualTo("token-refreshed");
+    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(secondExpiry);
     verify(client, times(2)).createSession(any());
   }
 
-  /**
-   * Verify that a small positive client clock skew does not cause
-   * unnecessary session creation while the cached session remains
-   * outside the proactive refresh window.
-   *
-   * @throws Exception on failure of the mocked call chain.
-   */
+  /** Verify reuse with small clock skew outside the refresh window. */
   @Test
-  public void testSessionReuseWithSmallClockSkew()
-      throws Exception {
-    final Instant serverNow =
-        Instant.parse("2026-07-02T10:00:00Z");
-    final Instant serverExpiry = serverNow.plusSeconds(300);
-    final long clockSkewSeconds = 10;
-
-    final MutableClock clock =
-        new MutableClock(serverNow.plusSeconds(clockSkewSeconds));
-
-    when(client.createSession(any()))
-        .thenReturn(newSession("token-original", serverExpiry));
-
+  public void testSessionReuseWithSmallClockSkew() throws Exception {
+    final Instant serverNow = Instant.parse("2026-07-02T10:00:00Z");
+    final Instant serverExpiry = serverNow.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final MutableClock clock = new MutableClock(serverNow.plusSeconds(SMALL_CLOCK_SKEW_SECONDS));
+    when(client.createSession(any())).thenReturn(newSession("token-original", serverExpiry));
     final AbfsSessionManager mgr = newManager(clock);
-
-    final SessionKeyCredentials original =
-        mgr.getSessionCredentials(tracingContext);
-
+    final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
     assertThat(original).isNotNull();
-
-    assertThat(original.getSessionToken())
-        .isEqualTo("token-original");
-
-    assertThat(mgr.getCachedExpiryForTesting())
-        .isEqualTo(serverExpiry);
-
-    // Advance time in ten-second increments while remaining
-    // outside the proactive refresh window.
-    for (int i = 1; i <= 10; i++) {
-      clock.setTo(
-          serverNow.plusSeconds(clockSkewSeconds + i * 10L));
-
-      final SessionKeyCredentials cached =
-          mgr.getSessionCredentials(tracingContext);
-
-      assertThat(cached)
-          .describedAs("Request %s should reuse the cached session", i)
-          .isSameAs(original);
-
-      assertThat(mgr.isRefreshPendingForTesting())
-          .describedAs("Request %s must not trigger refresh", i)
-          .isFalse();
+    assertThat(original.getSessionToken()).isEqualTo("token-original");
+    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(serverExpiry);
+    for (int i = 1; i <= CLOCK_SKEW_REQUEST_COUNT; i++) {
+      clock.setTo(serverNow.plusSeconds(SMALL_CLOCK_SKEW_SECONDS
+          + i * (long) CLOCK_ADVANCE_STEP_SECONDS));
+      assertThat(mgr.getSessionCredentials(tracingContext))
+          .as("Request %s should reuse the cached session", i).isSameAs(original);
+      assertThat(mgr.isRefreshPendingForTesting()).isFalse();
     }
-
     verify(client, times(1)).createSession(any());
   }
 
@@ -1578,7 +1441,7 @@ public class TestAbfsSessionRefresh {
    */
   @Test
   public void testCloseIsIdempotent() throws Exception {
-    final Instant expiry = Instant.now().plusSeconds(3600);
+    final Instant expiry = Instant.now().plusSeconds(LONG_SESSION_LIFETIME_SECONDS);
     when(client.createSession(any()))
         .thenReturn(newSession("token-original", expiry));
 
@@ -1602,13 +1465,13 @@ public class TestAbfsSessionRefresh {
   @Test
   public void testCloseDoesNotBlockForegroundCreate() throws Exception {
     final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
-    final Instant expiry = t0.plusSeconds(300);
+    final Instant expiry = t0.plusSeconds(SESSION_LIFETIME_SECONDS);
     final Instant afterExpiry = expiry.plusSeconds(1);
 
     final AtomicInteger callCount = new AtomicInteger();
     doAnswer(inv -> callCount.incrementAndGet() == 1
         ? newSession("token-1", expiry)
-        : newSession("token-2", afterExpiry.plusSeconds(3600)))
+        : newSession("token-2", afterExpiry.plusSeconds(LONG_SESSION_LIFETIME_SECONDS)))
         .when(client).createSession(any());
 
     final MutableClock clock = new MutableClock(t0);
@@ -1722,7 +1585,7 @@ public class TestAbfsSessionRefresh {
   private static SessionCredentials newSession(final String token,
       final Instant expiry) {
     return new SessionCredentials("id-" + token, token,
-        (token + "-key").getBytes(), AUTH_TYPE, expiry);
+        (token + "-key").getBytes(StandardCharsets.UTF_8), AUTH_TYPE, expiry);
   }
 
   /**

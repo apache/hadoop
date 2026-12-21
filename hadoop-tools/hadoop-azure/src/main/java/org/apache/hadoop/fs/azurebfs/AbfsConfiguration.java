@@ -676,14 +676,14 @@ public class AbfsConfiguration{
   @IntegerConfigurationValidatorAnnotation(
       ConfigurationKey = FS_AZURE_SESSION_REFRESH_THRESHOLD_SECONDS,
       MinValue = 0,
-      MaxValue = 300,
+      MaxValue = MAX_SESSION_REFRESH_THRESHOLD_SECONDS,
       DefaultValue = DEFAULT_FS_AZURE_SESSION_REFRESH_THRESHOLD_SECONDS)
   private int sessionRefreshThresholdSeconds;
 
   @IntegerConfigurationValidatorAnnotation(
       ConfigurationKey = FS_AZURE_SESSION_FALLBACK_DURATION_SECONDS,
       MinValue = 0,
-      MaxValue = 3600,
+      MaxValue = MAX_SESSION_FALLBACK_DURATION_SECONDS,
       DefaultValue = DEFAULT_FS_AZURE_SESSION_FALLBACK_DURATION_SECONDS)
   private int sessionFallbackDurationSeconds;
 
@@ -697,7 +697,7 @@ public class AbfsConfiguration{
   @IntegerConfigurationValidatorAnnotation(
       ConfigurationKey = FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS,
       MinValue = 0,
-      MaxValue = 600,
+      MaxValue = MAX_SESSION_RETRY_INTERVAL_SECONDS,
       DefaultValue = DEFAULT_FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS)
   private int sessionRetryIntervalSeconds;
 

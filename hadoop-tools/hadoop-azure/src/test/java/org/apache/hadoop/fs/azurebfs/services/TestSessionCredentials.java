@@ -1,11 +1,11 @@
 /**
  * Licensed to the Apache Software Foundation (ASF) under one
- * or more contributor license agreements.  See the NOTICE file
+ * or more contributor license agreements. See the NOTICE file
  * distributed with this work for additional information
- * regarding copyright ownership.  The ASF licenses this file
+ * regarding copyright ownership. The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * "License"); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License at
+ * with the License. You may obtain a copy of the License at
  * <p>
  * http://www.apache.org/licenses/LICENSE-2.0
  * <p>
@@ -18,8 +18,8 @@
 
 package org.apache.hadoop.fs.azurebfs.services;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -32,13 +32,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * defensive-copy semantics for the session key, and null-argument
  * handling.
  *
- * <p>Verifies that the session key — a sensitive HMAC secret — is
+ * <p>Verifies that the session key, a sensitive HMAC secret, is
  * defensively copied on both construction and access, so callers
  * cannot mutate the internal key material through either the
  * constructor argument or the getter return value.
  */
-@Timeout(value = 10)
+@Timeout(value = TestSessionCredentials.TEST_TIMEOUT_SECONDS)
 public class TestSessionCredentials {
+
+  static final int TEST_TIMEOUT_SECONDS = 10;
+  private static final byte MODIFIED_KEY_BYTE = 99;
 
   private static final Instant EXPIRY =
       Instant.parse("2026-07-02T10:15:30Z");
@@ -51,7 +54,8 @@ public class TestSessionCredentials {
    */
   @Test
   public void testConstructorPreservesAllFields() throws Exception {
-    byte[] key = "secret-key-bytes".getBytes();
+    byte[] key =
+        "secret-key-bytes".getBytes(StandardCharsets.UTF_8);
 
     SessionCredentials creds = new SessionCredentials(
         "session-id", "session-token", key, "HMAC", EXPIRY);
@@ -78,11 +82,12 @@ public class TestSessionCredentials {
         "id", "token", key, "HMAC", EXPIRY);
 
     // Mutate the caller's copy.
-    key[0] = (byte) 99;
+    key[0] = MODIFIED_KEY_BYTE;
 
     // The credentials must still reflect the original bytes.
     assertThat(creds.getSessionKey()[0]).isEqualTo((byte) 1);
-    assertThat(creds.getSessionKey()).isEqualTo(new byte[]{1, 2, 3, 4});
+    assertThat(creds.getSessionKey())
+        .isEqualTo(new byte[] {1, 2, 3, 4});
   }
 
   /**
@@ -99,11 +104,11 @@ public class TestSessionCredentials {
         "id", "token", key, "HMAC", EXPIRY);
 
     byte[] copy = creds.getSessionKey();
-    copy[0] = (byte) 99;
+    copy[0] = MODIFIED_KEY_BYTE;
 
     byte[] freshCopy = creds.getSessionKey();
     assertThat(freshCopy[0]).isEqualTo((byte) 1);
-    assertThat(freshCopy).isEqualTo(new byte[]{1, 2, 3, 4});
+    assertThat(freshCopy).isEqualTo(new byte[] {1, 2, 3, 4});
   }
 
   /**
@@ -117,7 +122,7 @@ public class TestSessionCredentials {
   public void testGetSessionKeyReturnsFreshArrayEachCall()
       throws Exception {
     SessionCredentials creds = new SessionCredentials(
-        "id", "token", new byte[]{1, 2, 3}, "HMAC", EXPIRY);
+        "id", "token", new byte[] {1, 2, 3}, "HMAC", EXPIRY);
 
     byte[] a = creds.getSessionKey();
     byte[] b = creds.getSessionKey();
@@ -134,11 +139,11 @@ public class TestSessionCredentials {
   @Test
   public void testNullConstructorArgumentsAreRejected() {
     assertThatThrownBy(() -> new SessionCredentials(
-        null, "token", new byte[]{1}, "HMAC", EXPIRY))
+        null, "token", new byte[] {1}, "HMAC", EXPIRY))
         .isInstanceOf(NullPointerException.class);
 
     assertThatThrownBy(() -> new SessionCredentials(
-        "id", null, new byte[]{1}, "HMAC", EXPIRY))
+        "id", null, new byte[] {1}, "HMAC", EXPIRY))
         .isInstanceOf(NullPointerException.class);
 
     assertThatThrownBy(() -> new SessionCredentials(
@@ -146,11 +151,11 @@ public class TestSessionCredentials {
         .isInstanceOf(NullPointerException.class);
 
     assertThatThrownBy(() -> new SessionCredentials(
-        "id", "token", new byte[]{1}, null, EXPIRY))
+        "id", "token", new byte[] {1}, null, EXPIRY))
         .isInstanceOf(NullPointerException.class);
 
     assertThatThrownBy(() -> new SessionCredentials(
-        "id", "token", new byte[]{1}, "HMAC", null))
+        "id", "token", new byte[] {1}, "HMAC", null))
         .isInstanceOf(NullPointerException.class);
   }
 
