@@ -71,6 +71,7 @@ concurrency:
     ${{ inputs.branch }}
     ${{ inputs.os }}
     ${{ inputs.jobs }}
+    ${{ inputs.ipv6 }}
   cancel-in-progress: true
 
 env:
