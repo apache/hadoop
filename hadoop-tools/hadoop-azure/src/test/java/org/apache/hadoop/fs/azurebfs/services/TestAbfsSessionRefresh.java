@@ -47,7 +47,6 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
-import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
 import org.apache.hadoop.fs.azurebfs.constants.FSOperationType;
 import org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsDriverException;
@@ -118,8 +117,6 @@ public class TestAbfsSessionRefresh {
   public void setUp() {
     mocks = MockitoAnnotations.openMocks(this);
     when(client.getAccountName()).thenReturn(ACCOUNT_NAME);
-    when(client.getAbfsConfiguration()).thenReturn(configuration);
-    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
     when(configuration.getSessionRefreshThresholdSeconds())
         .thenReturn(REFRESH_THRESHOLD_SECONDS);
@@ -768,6 +765,27 @@ public class TestAbfsSessionRefresh {
         .isAfter(Instant.EPOCH);
   }
 
+  /** Verify that failure to construct the signer arms OAuth fallback. */
+  @Test
+  public void testInvalidSessionKeyArmsFallback() throws Exception {
+    final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
+    final MutableClock clock = new MutableClock(t0);
+    when(client.createSession(any())).thenReturn(new SessionCredentials(
+        "id-invalid-key", "token-invalid-key", new byte[0], AUTH_TYPE,
+        t0.plusSeconds(300)));
+
+    final AbfsSessionManager mgr = newManager(clock);
+    assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
+    assertThat(mgr.getCachedCredentialsForTesting()).isNull();
+    assertThat(mgr.getFallbackUntilForTesting())
+        .isEqualTo(t0.plusSeconds(FALLBACK_DURATION_SECONDS));
+
+    for (int i = 0; i < 5; i++) {
+      assertThat(mgr.getSessionCredentials(tracingContext)).isNull();
+    }
+    verify(client, times(1)).createSession(any());
+  }
+
   // =========================================================================
   // OAuth fallback window
   // =========================================================================
@@ -861,8 +879,8 @@ public class TestAbfsSessionRefresh {
   /**
    * Verify that when invalidation runs while a background refresh is in
    * flight, the manager reaches a stable state without deadlock. Invalidation
-   * must prevent publication of the in-flight refresh; the next request
-   * must create and cache a fresh session.
+   * must clear the old session without discarding the fresh session returned
+   * by the in-flight refresh. The next request must reuse that session.
    *
    * @throws Exception on failure of the mocked call chain.
    */
@@ -894,7 +912,9 @@ public class TestAbfsSessionRefresh {
     final MutableClock clock = new MutableClock(t0);
     final AbfsSessionManager mgr = newManager(clock);
 
-    final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
+    final SessionKeyCredentials original =
+        mgr.getSessionCredentials(tracingContext);
+    assertThat(original).isNotNull();
     clock.setTo(insideSkew);
     mgr.getSessionCredentials(tracingContext);
     try {
@@ -905,12 +925,12 @@ public class TestAbfsSessionRefresh {
       holdRefresh.release();
     }
     awaitRefreshSettled(mgr, callCount, 2);
-    assertThat(mgr.getCachedCredentialsForTesting()).isNull();
-    final SessionKeyCredentials afterRace = mgr.getSessionCredentials(tracingContext);
-    assertThat(afterRace).isNotNull();
-    assertThat(afterRace.getSessionToken()).isEqualTo("token-refreshed-3");
-    assertThat(mgr.getCachedCredentialsForTesting()).isSameAs(afterRace);
-    verify(client, times(3)).createSession(any());
+    final SessionKeyCredentials refreshed = mgr.getCachedCredentialsForTesting();
+    assertThat(refreshed).isNotNull().isNotSameAs(original);
+    assertThat(refreshed.getSessionToken()).isEqualTo("token-refreshed-2");
+    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(secondExpiry);
+    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(refreshed);
+    verify(client, times(2)).createSession(any());
   }
 
   /**

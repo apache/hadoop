@@ -35,12 +35,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
 import org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.ApiVersion;
-import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
 import org.apache.hadoop.fs.azurebfs.constants.FSOperationType;
 import org.apache.hadoop.fs.azurebfs.constants.SessionAuthenticationType;
 import org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations;
@@ -61,6 +61,7 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -218,6 +219,14 @@ public class TestAbfsBlobClientCreateSession {
     final AbfsRestOperation operation = capturedOperation.get();
     assertThat(operation).isNotNull();
     assertThat(credentials).isNotNull();
+
+    // The explicit opt-out must be set before executing Create Session.
+    final InOrder order = inOrder(operation);
+    order.verify(operation).setSessionAuthDisabledForOperation(true);
+    order.verify(operation).execute(tracingContext);
+
+    // The production signing path must bypass the manager entirely.
+    verify(sessionManager, never()).isEligible(any());
 
     // The real eligibility implementation must reject Create Session.
     assertThat(sessionManager.isEligible(operation)).isFalse();
@@ -575,7 +584,6 @@ public class TestAbfsBlobClientCreateSession {
     final URL baseUrl = new URL(CONTAINER_URL);
 
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
-    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.getSessionMaxRetryCount()).thenReturn(SESSION_MAX_RETRY_COUNT);
     // Keep the actual retry count but eliminate test sleeps.
     when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);

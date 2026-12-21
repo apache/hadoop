@@ -49,6 +49,7 @@ import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.SESSIO
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -101,7 +102,7 @@ public class TestAbfsRestOperationSessionAuth {
     }
   }
 
-  @Mock private AbfsClient client;
+  @Mock private AbfsBlobClient client;
   @Mock private AbfsConfiguration configuration;
   @Mock private AbfsHttpOperation httpOperation;
   @Mock private TracingContext tracingContext;
@@ -161,7 +162,7 @@ public class TestAbfsRestOperationSessionAuth {
     verify(client, never()).getAccessToken();
     verify(httpOperation, never()).setRequestProperty(
         eq(HttpHeaderConfigurations.AUTHORIZATION), anyString());
-    verify(sharedKeyCreds, never()).signRequest(any(), anyInt());
+    verify(sharedKeyCreds, never()).signRequest(any(), anyLong());
   }
 
   /**
@@ -210,7 +211,7 @@ public class TestAbfsRestOperationSessionAuth {
 
     verify(httpOperation, times(1)).setRequestProperty(
         HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
-    verify(sessionCreds, never()).signRequest(any(), anyInt());
+    verify(sessionCreds, never()).signRequest(any(), anyLong());
   }
 
   /**
@@ -280,7 +281,7 @@ public class TestAbfsRestOperationSessionAuth {
     verify(httpOperation, times(1)).setRequestProperty(
         HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
     verify(sessionManager, never()).getSessionCredentials(any());
-    verify(sessionCreds, never()).signRequest(any(), anyInt());
+    verify(sessionCreds, never()).signRequest(any(), anyLong());
   }
 
   /**
@@ -291,7 +292,8 @@ public class TestAbfsRestOperationSessionAuth {
   public void testDfsReadWithSessionAuthEnabledUsesOAuth() throws Exception {
     final AbfsDfsClient dfsClient = mock(AbfsDfsClient.class);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
-    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.DFS);
+    // The filesystem configuration must not override the actual DFS client.
+    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
     when(dfsClient.getAbfsConfiguration()).thenReturn(configuration);
     when(dfsClient.getAuthType()).thenReturn(AuthType.OAuth);
@@ -369,10 +371,10 @@ public class TestAbfsRestOperationSessionAuth {
     when(client.getAuthType()).thenReturn(AuthType.OAuth);
     when(client.isSessionAuthEnabled()).thenReturn(true);
     when(client.getAccessToken()).thenReturn(OAUTH_HEADER);
+
     when(client.getAbfsConfiguration()).thenReturn(configuration);
     when(configuration.getFsConfiguredServiceType())
         .thenReturn(AbfsServiceType.BLOB);
-
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
     when(configuration.getSessionFallbackDurationSeconds())
         .thenReturn(300);
@@ -381,22 +383,23 @@ public class TestAbfsRestOperationSessionAuth {
             "Create Session failed",
             new RuntimeException("boom")));
 
-    try (AbfsSessionManager realManager = new AbfsSessionManager(client, configuration)) {
+    try (AbfsSessionManager realManager =
+             new AbfsSessionManager(client, configuration)) {
+
       when(client.getSessionManager()).thenReturn(realManager);
       op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
-
       verify(client, times(1)).createSession(any());
       verify(client, times(1)).getAccessToken();
+
       verify(httpOperation, times(1)).setRequestProperty(
           HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
-      verify(sessionCreds, never()).signRequest(any(), anyInt());
-      Assertions.assertThat(realManager.getCachedCredentialsForTesting())
-          .isNull();
+
+      verify(sessionCreds, never()).signRequest(any(), anyLong());
+      Assertions.assertThat(realManager.getCachedCredentialsForTesting()).isNull();
       Assertions.assertThat(realManager.getFallbackUntilForTesting())
           .isAfter(Instant.EPOCH);
     }
   }
-
 
   /**
    * Verify that a Create Session failure on a cold cache does
@@ -411,8 +414,6 @@ public class TestAbfsRestOperationSessionAuth {
     when(client.getAbfsConfiguration()).thenReturn(configuration);
     when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
-    when(configuration.getSessionMaxRetryCount()).thenReturn(0);
-    when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);
     when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
     when(client.createSession(any()))
         .thenThrow(new AbfsRestOperationException(
@@ -464,8 +465,6 @@ public class TestAbfsRestOperationSessionAuth {
     when(client.getAbfsConfiguration()).thenReturn(configuration);
     when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
-    when(configuration.getSessionMaxRetryCount()).thenReturn(0);
-    when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);
     when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
 
     doAnswer(invocation -> {
@@ -590,7 +589,7 @@ public class TestAbfsRestOperationSessionAuth {
     verify(sharedKeyCreds, times(1)).signRequest(httpOperation, BYTES_TO_SIGN);
     verify(client, never()).getSessionManager();
     verify(client, never()).getAccessToken();
-    verify(sessionCreds, never()).signRequest(any(), anyInt());
+    verify(sessionCreds, never()).signRequest(any(), anyLong());
   }
 
   /**
@@ -611,8 +610,8 @@ public class TestAbfsRestOperationSessionAuth {
     verify(httpOperation, never()).setRequestProperty(
         eq(HttpHeaderConfigurations.AUTHORIZATION), anyString());
     verify(client, never()).getSessionManager();
-    verify(sessionCreds, never()).signRequest(any(), anyInt());
-    verify(sharedKeyCreds, never()).signRequest(any(), anyInt());
+    verify(sessionCreds, never()).signRequest(any(), anyLong());
+    verify(sharedKeyCreds, never()).signRequest(any(), anyLong());
   }
 
   /**
@@ -675,7 +674,7 @@ public class TestAbfsRestOperationSessionAuth {
   /**
    * Verify that {@code setSessionAuthDisabledForOperation(true)}
    * followed by {@code setSessionAuthDisabledForOperation(false)}
-   * restores the default eligibility path — the manager is again
+   * restores the default eligibility path  the manager is again
    * consulted for credentials.
    *
    * @throws Exception on failure of the mocked call chain.
@@ -693,13 +692,13 @@ public class TestAbfsRestOperationSessionAuth {
     op.setSessionAuthDisabledForOperation(false);
     op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
 
-    // Manager consulted → session credentials used.
+    // Manager consulted � session credentials used.
     verify(sessionCreds, times(1)).signRequest(httpOperation, BYTES_TO_SIGN);
   }
 
   /**
    * Verify that {@code setSessionAuthDisabledForOperation(true)} called
-   * twice in a row remains equivalent to a single call — the flag is
+   * twice in a row remains equivalent to a single call  the flag is
    * idempotent.
    *
    * @throws Exception on failure of the mocked call chain.
@@ -722,7 +721,7 @@ public class TestAbfsRestOperationSessionAuth {
   }
 
   // =========================================================================
-// 401 retry hook — invalidation on session-signed request failure
+// 401 retry hook  invalidation on session-signed request failure
 // =========================================================================
 
   /**
@@ -757,17 +756,23 @@ public class TestAbfsRestOperationSessionAuth {
     when(client.getSessionManager()).thenReturn(sessionManager);
     when(sessionManager.isEligible(op)).thenReturn(true);
     when(sessionManager.getSessionCredentials(tracingContext))
-        .thenReturn(sessionCreds);
+        .thenReturn(sessionCreds, freshSessionCreds);
 
     op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
 
-    op.handleSessionInvalidation401(
-       HttpURLConnection.HTTP_UNAUTHORIZED);
+    Assertions.assertThat(op.handleSessionInvalidation401(
+        HttpURLConnection.HTTP_UNAUTHORIZED)).isTrue();
+
+    // Sign the retry with fresh credentials before delivering another 401.
+    op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
+    verify(freshSessionCreds).signRequest(httpOperation, BYTES_TO_SIGN);
     boolean shouldRetry = op.handleSessionInvalidation401(
         HttpURLConnection.HTTP_UNAUTHORIZED);
 
     Assertions.assertThat(shouldRetry).isFalse();
     verify(sessionManager, times(1)).invalidateCurrentSession(sessionCreds);
+    verify(sessionManager, never()).invalidateCurrentSession(freshSessionCreds);
+    verify(sessionManager, times(1)).invalidateCurrentSession(any());
   }
 
   /** Verify that 401 on a non-session-signed request does not invalidate. */
@@ -920,6 +925,53 @@ public class TestAbfsRestOperationSessionAuth {
 
     Assertions.assertThat(restOp.getRetryCount()).isEqualTo(1);
     Assertions.assertThat(restOp.getResult()).isSameAs(secondAttempt);
+  }
+
+  /** A one-shot session retry is allowed after the ordinary budget is used. */
+  @Test
+  public void testSession401RetriesEvenWhenNormalRetryBudgetExhausted()
+      throws Exception {
+    final AbfsRestOperation restOp = createExecutableRestOperation();
+    final AbfsHttpOperation firstAttempt =
+        mockHttpOperation(HttpURLConnection.HTTP_UNAVAILABLE);
+    final AbfsHttpOperation secondAttempt =
+        mockHttpOperation(HttpURLConnection.HTTP_UNAUTHORIZED);
+    final AbfsHttpOperation thirdAttempt =
+        mockHttpOperation(HttpURLConnection.HTTP_OK);
+    doReturn(firstAttempt, secondAttempt, thirdAttempt)
+        .when(restOp).createHttpOperation();
+
+    // The helper configures maxIoRetries=1. The first 503 consumes it.
+    when(retryPolicy.getMaxRetryCount()).thenReturn(1);
+    when(retryPolicy.shouldRetry(0, HttpURLConnection.HTTP_UNAVAILABLE))
+        .thenReturn(true);
+    when(retryPolicy.shouldRetry(1, HttpURLConnection.HTTP_UNAUTHORIZED))
+        .thenReturn(false);
+    when(sessionManager.getSessionCredentials(any()))
+        .thenReturn(sessionCreds, sessionCreds, freshSessionCreds);
+
+    restOp.execute(tracingContext);
+
+    verify(restOp, times(3)).createHttpOperation();
+    verify(firstAttempt).processResponse(any(), anyInt(), anyInt());
+    verify(secondAttempt).processResponse(any(), anyInt(), anyInt());
+    verify(thirdAttempt).processResponse(any(), anyInt(), anyInt());
+    verify(sessionCreds).signRequest(firstAttempt, 0L);
+    verify(sessionCreds).signRequest(secondAttempt, 0L);
+    verify(freshSessionCreds).signRequest(thirdAttempt, 0L);
+    verify(sessionManager).invalidateCurrentSession(sessionCreds);
+    verify(sessionManager, times(1)).invalidateCurrentSession(any());
+    verify(retryPolicy).shouldRetry(0, HttpURLConnection.HTTP_UNAVAILABLE);
+    verify(retryPolicy, never()).shouldRetry(1, HttpURLConnection.HTTP_UNAUTHORIZED);
+    // Only the ordinary 503 retry consults the backoff policy.
+    verify(retryPolicy).getRetryInterval(1);
+    verify(retryPolicy, times(1)).getRetryInterval(anyInt());
+    verify(tracingContext).setRetryCount(2);
+    verify(tracingContext).constructHeader(eq(thirdAttempt),
+        eq(SESSION_INVALIDATION_ABBREVIATION), anyString());
+    Assertions.assertThat(restOp.getRetryCount()).isEqualTo(2);
+    Assertions.assertThat(restOp.getResult()).isSameAs(thirdAttempt);
+    verify(client, never()).getAccessToken();
   }
 
   /**
