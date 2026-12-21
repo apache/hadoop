@@ -80,43 +80,19 @@ jobs:
       java: 25
       os: debian_13
       jobs: '[ "build" ]'
+      save-build-artifacts: true
 
-  # Runs tests that cover IPv6 code paths under the ipv6-test Maven profile,
-  # which lets the test JVM use IPv6 (the default build pins it to IPv4).
-  # Runs on the runner host, not in a container, so IPv6 loopback (::1) is available.
-  ubuntu_24-java25-ipv6-test:
-    name: IPv6 tests (Java 25)
-    runs-on: ubuntu-24.04
+  debian-13-java25-test:
+    needs:
+      - debian-13-java25-build
     permissions:
-      contents: read
-    env:
-      MAVEN_ARGS: >-
-        --batch-mode --no-transfer-progress --settings .github/maven/google-mirror-settings.xml
-        -Dmaven.test.failure.ignore=false
-      MODULES: -pl :hadoop-common -pl :hadoop-hdfs-client -pl :hadoop-hdfs
-      # Tests known to pass on an IPv6 preferring JVM. Each class name matches only in the module
-      # that defines it. Most MiniDFSCluster tests do not pass yet: DataNodes bind 127.0.0.1 by
-      # default but register with the NameNode as ::1.
-      TESTS: TestDNS,TestMachineList,TestLoadBalancingKMSClientProvider,TestDatanodeID,TestDefaultNameNodePort,TestMiniDFSCluster#testBindHostIPv6Loopback,TestClientNameNodeAddress,TestDFSUtil,TestGetConf,TestDatanodeManager
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Setup JDK 25
-        uses: actions/setup-java@v6
-        with:
-          distribution: zulu
-          java-version: 25
-          cache: 'maven'
-      - name: Build
-        run: ./mvnw $MAVEN_ARGS $MODULES -am install -DskipTests
-      - name: Test
-        run: ./mvnw $MAVEN_ARGS $MODULES -Pipv6-test --fail-at-end test -Dtest="$TESTS" -Dsurefire.failIfNoSpecifiedTests=false
-      - name: Upload test logs
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ipv6-test-logs-java25
-          path: |
-            **/target/**/*.log
-            **/target/surefire-reports/**
+      # GitHub validates the reusable workflow's permissions even when
+      # the build-image job is skipped. See actions/runner#4151.
+      packages: write
+    uses: ./.github/workflows/tmpl_build_and_test.yml
+    with:
+      java: 25
+      os: debian_13
+      jobs: '[ "test" ]'
+      ipv6: true
+
