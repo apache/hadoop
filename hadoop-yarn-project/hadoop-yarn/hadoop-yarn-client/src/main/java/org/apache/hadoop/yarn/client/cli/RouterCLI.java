@@ -778,6 +778,10 @@ public class RouterCLI extends Configured implements Tool {
   protected int parseXml2PoliciesAndBatchSavePolicies(String policiesXml) {
     try {
       List<FederationQueueWeight> federationQueueWeightsList = parsePoliciesByXml(policiesXml);
+      if (federationQueueWeightsList.isEmpty()) {
+        System.out.println("No policies found in " + policiesXml + ".");
+        return EXIT_SUCCESS;
+      }
       MemoryPageUtils<FederationQueueWeight> memoryPageUtils = new MemoryPageUtils<>(20);
       federationQueueWeightsList.forEach(federationQueueWeight ->
           memoryPageUtils.addToMemory(federationQueueWeight));
@@ -792,6 +796,7 @@ public class RouterCLI extends Configured implements Tool {
             adminProtocol.batchSaveFederationQueuePolicies(request);
         System.out.println("page <" + (i + 1) + "> : " + response.getMessage());
       }
+      return EXIT_SUCCESS;
     } catch (Exception e) {
       LOG.error("BatchSaveFederationQueuePolicies error", e);
     }

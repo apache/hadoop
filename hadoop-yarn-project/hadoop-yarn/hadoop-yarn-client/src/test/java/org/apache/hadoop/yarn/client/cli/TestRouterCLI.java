@@ -36,21 +36,37 @@ import org.apache.hadoop.yarn.server.api.protocolrecords.GetSubClustersRequest;
 import org.apache.hadoop.yarn.server.api.protocolrecords.GetSubClustersResponse;
 import org.apache.hadoop.yarn.server.api.protocolrecords.DeleteFederationQueuePoliciesRequest;
 import org.apache.hadoop.yarn.server.api.protocolrecords.DeleteFederationQueuePoliciesResponse;
+import org.apache.hadoop.yarn.server.api.protocolrecords.BatchSaveFederationQueuePoliciesRequest;
+import org.apache.hadoop.yarn.server.api.protocolrecords.BatchSaveFederationQueuePoliciesResponse;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
+import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class TestRouterCLI {
@@ -285,6 +301,104 @@ public class TestRouterCLI {
     assertEquals("root.b", queueWeight2.getQueue());
     assertEquals("SC-1:0.8,SC-2:0.2", queueWeight2.getAmrmWeight());
     assertEquals("SC-1:0.6,SC-2:0.4", queueWeight2.getRouterWeight());
+  }
+
+  @Test
+  public void testBatchSavePolicies0() throws Exception {
+    checkBatchSavePolicies(0);
+  }
+
+  @Test
+  public void testBatchSavePolicies1() throws Exception {
+    checkBatchSavePolicies(1);
+  }
+
+  @Test
+  public void testBatchSavePolicies20() throws Exception {
+    checkBatchSavePolicies(20);
+  }
+
+  @Test
+  public void testBatchSavePolicies21() throws Exception {
+    checkBatchSavePolicies(21);
+  }
+
+  @Test
+  public void testBatchSavePolicies40() throws Exception {
+    checkBatchSavePolicies(40);
+  }
+
+  private void checkBatchSavePolicies(int policyCount) throws Exception {
+    FederationQueueWeight weight = FederationQueueWeight.newInstance(
+        "SC-1:1.0", "SC-1:1.0", "0.5", "root.a", "test");
+    RouterCLI cli = spy(rmAdminCLI);
+    doReturn(Collections.nCopies(policyCount, weight))
+        .when(cli).parsePoliciesByXml("policies.xml");
+    when(admin.batchSaveFederationQueuePolicies(any()))
+        .thenReturn(BatchSaveFederationQueuePoliciesResponse.newInstance(
+            "success"));
+
+    assertEquals(0, cli.parseXml2PoliciesAndBatchSavePolicies("policies.xml"));
+
+    ArgumentCaptor<BatchSaveFederationQueuePoliciesRequest> captor =
+        ArgumentCaptor.forClass(BatchSaveFederationQueuePoliciesRequest.class);
+    verify(admin, times((policyCount + 19) / 20))
+        .batchSaveFederationQueuePolicies(captor.capture());
+    int savedPolicies = 0;
+    for (BatchSaveFederationQueuePoliciesRequest request : captor.getAllValues()) {
+      List<FederationQueueWeight> weights = request.getFederationQueueWeights();
+      assertFalse(weights.isEmpty());
+      assertTrue(weights.size() <= 20);
+      savedPolicies += weights.size();
+    }
+    assertEquals(policyCount, savedPolicies);
+  }
+
+  @Test
+  public void testBatchSavePoliciesFailure() throws Exception {
+    String filePath = TestRouterCLI.class.getClassLoader()
+        .getResource("federation-weights.xml").getFile();
+    when(admin.batchSaveFederationQueuePolicies(any()))
+        .thenThrow(new YarnException("Cannot save policies"));
+
+    assertEquals(-1, rmAdminCLI.parseXml2PoliciesAndBatchSavePolicies(filePath));
+    verify(admin).batchSaveFederationQueuePolicies(any());
+  }
+
+  @Rule
+  public TemporaryFolder folder = new TemporaryFolder();
+
+  @Test
+  public void testBatchSavePoliciesWithNoPolicies() throws Exception {
+    checkEmptyImport("<federation-weights/>");
+  }
+
+  @Test
+  public void testBatchSavePoliciesWithBadRoot() throws Exception {
+    checkEmptyImport("<federation-weight><queue/></federation-weight>");
+  }
+
+  @Test
+  public void testBatchSavePoliciesWithBadQueue() throws Exception {
+    checkEmptyImport("<federation-weights><queues/></federation-weights>");
+  }
+
+  private void checkEmptyImport(String xml) throws Exception {
+    Path policyFile = folder.newFile("policies.xml").toPath();
+    Files.write(policyFile, xml.getBytes(StandardCharsets.UTF_8));
+    PrintStream originalOut = System.out;
+    ByteArrayOutputStream dataOut = new ByteArrayOutputStream();
+    try (PrintStream out = new PrintStream(dataOut, true,
+        StandardCharsets.UTF_8.name())) {
+      System.setOut(out);
+      assertEquals(0,
+          rmAdminCLI.parseXml2PoliciesAndBatchSavePolicies(policyFile.toString()));
+    } finally {
+      System.setOut(originalOut);
+    }
+    assertEquals("No policies found in " + policyFile + "."
+        + System.lineSeparator(), dataOut.toString(StandardCharsets.UTF_8.name()));
+    verify(admin, never()).batchSaveFederationQueuePolicies(any());
   }
 
   @Test

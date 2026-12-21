@@ -37,12 +37,15 @@ public class TestMemoryPageUtils {
     // If 1 page is followed by 5 pieces of data, we will get 2 pages.
     // Page 1 will contain 5 records and page 2 will contain 1 record.
     MemoryPageUtils<String> policies = new MemoryPageUtils<>(5);
+    assertEquals(0, policies.getPages());
     policies.addToMemory("policy-1");
     policies.addToMemory("policy-2");
     policies.addToMemory("policy-3");
     policies.addToMemory("policy-4");
     policies.addToMemory("policy-5");
+    assertEquals(1, policies.getPages());
     policies.addToMemory("policy-6");
+    assertEquals(2, policies.getPages());
 
     // Page 1 will return 5 records.
     List<String> firstPage = policies.readFromMemory(0);
