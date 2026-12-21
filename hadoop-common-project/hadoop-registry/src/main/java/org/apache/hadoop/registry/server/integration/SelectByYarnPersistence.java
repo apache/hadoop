@@ -54,7 +54,7 @@ public class SelectByYarnPersistence
   @Override
   public String toString() {
     return String.format(
-        "Select by ID %s and policy %s: {}",
+        "Select by ID %s and policy %s",
         id, targetPolicy);
   }
 }

@@ -339,8 +339,8 @@ public class RunJar {
   static File createWorkDirectory() throws IOException {
     File tmpDir = new File(System.getProperty("java.io.tmpdir"));
     ensureDirectory(tmpDir);
-
-    File workDir = Files.createTempDirectory(tmpDir.toPath(), "hadoop-unjar",
+    String prefix = "hadoop-unjar-" + ProcessHandle.current().pid() + "-";
+    File workDir = Files.createTempDirectory(tmpDir.toPath(), prefix,
         directoryPermissions()).toFile();
     ensureDirectory(workDir);
     return workDir;

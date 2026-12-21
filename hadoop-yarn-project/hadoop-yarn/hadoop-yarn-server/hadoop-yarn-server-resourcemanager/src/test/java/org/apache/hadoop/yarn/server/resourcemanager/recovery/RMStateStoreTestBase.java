@@ -251,6 +251,7 @@ public class RMStateStoreTestBase {
         "appattempt_1352994193343_0001_000001");
     ApplicationId appId1 = attemptId1.getApplicationId();
     storeApp(store, appId1, submitTime, startTime);
+    waitNotify(dispatcher);
     verifier.afterStoreApp(store, appId1);
 
     // create application token and client token key for attempt1
@@ -283,6 +284,7 @@ public class RMStateStoreTestBase {
         "appattempt_1352994193343_0002_000001");
     ApplicationId appIdRemoved = attemptIdRemoved.getApplicationId();
     storeApp(store, appIdRemoved, submitTime, startTime);
+    waitNotify(dispatcher);
     storeAttempt(store, attemptIdRemoved,
         "container_1352994193343_0002_01_000001", null, null, dispatcher);
     verifier.afterStoreAppAttempt(store, attemptIdRemoved);
@@ -310,6 +312,7 @@ public class RMStateStoreTestBase {
 
     // remove application directory recursively.
     storeApp(store, appIdRemoved, submitTime, startTime);
+    waitNotify(dispatcher);
     storeAttempt(store, attemptIdRemoved,
         "container_1352994193343_0002_01_000001", null, null, dispatcher);
     store.removeApplication(mockRemovedApp);
@@ -371,6 +374,7 @@ public class RMStateStoreTestBase {
             "appDiagnostics", 123, 1234, appState.getCallerContext());
     appState2.attempts.putAll(appState.attempts);
     store.updateApplicationState(appState2);
+    waitNotify(dispatcher);
 
     ApplicationAttemptStateData oldAttemptState = attemptState;
     ApplicationAttemptStateData newAttemptState =
@@ -383,7 +387,7 @@ public class RMStateStoreTestBase {
             FinalApplicationStatus.SUCCEEDED, 100,
             oldAttemptState.getFinishTime(), new HashMap<>(), new HashMap<>(),
             0);
-    store.updateApplicationAttemptState(newAttemptState);
+    updateAttempt(store, dispatcher, newAttemptState);
 
     // test updating the state of an app/attempt whose initial state was not
     // saved.
@@ -397,6 +401,7 @@ public class RMStateStoreTestBase {
             appState.getStartTime(), appState.getUser(), dummyContext,
             RMAppState.FINISHED, "appDiagnostics", 123, 1234, null);
     store.updateApplicationState(dummyApp);
+    waitNotify(dispatcher);
 
     ApplicationAttemptId dummyAttemptId =
         ApplicationAttemptId.newInstance(dummyAppId, 6);
@@ -409,7 +414,7 @@ public class RMStateStoreTestBase {
             FinalApplicationStatus.SUCCEEDED, 111,
             oldAttemptState.getFinishTime(), new HashMap<>(), new HashMap<>(),
             0);
-    store.updateApplicationAttemptState(dummyAttempt);
+    updateAttempt(store, dispatcher, dummyAttempt);
 
     // let things settle down
     Thread.sleep(1000);
@@ -645,6 +650,7 @@ public class RMStateStoreTestBase {
   public void testDeleteStore(RMStateStoreHelper stateStoreHelper)
       throws Exception {
     RMStateStore store = stateStoreHelper.getRMStateStore();
+    store.setRMDispatcher(new TestDispatcher());
     ArrayList<RMApp> appList = createAndStoreApps(stateStoreHelper, store, 5);
     store.deleteStore();
     // verify apps deleted
@@ -656,6 +662,7 @@ public class RMStateStoreTestBase {
   public void testRemoveApplication(RMStateStoreHelper stateStoreHelper)
       throws Exception {
     RMStateStore store = stateStoreHelper.getRMStateStore();
+    store.setRMDispatcher(new TestDispatcher());
     int noOfApps = 2;
     ArrayList<RMApp> appList =
         createAndStoreApps(stateStoreHelper, store, noOfApps);
@@ -676,6 +683,9 @@ public class RMStateStoreTestBase {
 
     ApplicationId appId = ApplicationId.newInstance(1383183339, 6);
     storeApp(store, appId, 123456, 564321);
+    // Consume APP_NEW_SAVED so that each storeAttempt below waits for its own
+    // attempt notification.
+    waitNotify(dispatcher);
 
     ApplicationAttemptId attemptId1 =
         ApplicationAttemptId.newInstance(appId, 1);

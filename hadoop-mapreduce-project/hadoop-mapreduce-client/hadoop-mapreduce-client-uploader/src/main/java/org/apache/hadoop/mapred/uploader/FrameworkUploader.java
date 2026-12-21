@@ -473,9 +473,9 @@ public class FrameworkUploader implements Runnable {
           return true;
         }
       } catch (NotLinkException ex) {
-        LOG.debug("Not a link", jar);
+        LOG.debug("Not a link: {}", jar);
       } catch (IOException ex) {
-        LOG.warn("Cannot read symbolic link on", jar);
+        LOG.warn("Cannot read symbolic link on {}", jar, ex);
       }
     }
     return false;

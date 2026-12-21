@@ -150,7 +150,8 @@ public class FederationRMAdminInterceptor extends AbstractRMAdminRequestIntercep
 
     long keepAliveTime = getConf().getTimeDuration(
         YarnConfiguration.ROUTER_USER_CLIENT_THREAD_POOL_KEEP_ALIVE_TIME,
-        YarnConfiguration.DEFAULT_ROUTER_USER_CLIENT_THREAD_POOL_KEEP_ALIVE_TIME, TimeUnit.SECONDS);
+        YarnConfiguration.DEFAULT_ROUTER_USER_CLIENT_THREAD_POOL_KEEP_ALIVE_TIME,
+        TimeUnit.SECONDS, TimeUnit.MILLISECONDS);
 
     BlockingQueue<Runnable> workQueue = new LinkedBlockingQueue<>();
     this.executorService = new ThreadPoolExecutor(numThreads, numThreads,
@@ -855,6 +856,14 @@ public class FederationRMAdminInterceptor extends AbstractRMAdminRequestIntercep
     return executorService;
   }
 
+  @Override
+  public void shutdown() {
+    if (executorService != null) {
+      executorService.shutdown();
+    }
+    super.shutdown();
+  }
+
   /**
    * In YARN Federation mode, We allow users to mark subClusters
    * With no heartbeat for a long time as SC_LOST state.
@@ -1138,6 +1147,7 @@ public class FederationRMAdminInterceptor extends AbstractRMAdminRequestIntercep
       return DeleteFederationApplicationResponse.newInstance(
           "applicationId = " + applicationId + " delete success.");
     } catch (Exception e) {
+      routerMetrics.incrDeleteFederationApplicationFailedRetrieved();
       RouterServerUtil.logAndThrowException(e,
           "Unable to deleteFederationApplication due to exception. " + e.getMessage());
     }
@@ -1226,6 +1236,7 @@ public class FederationRMAdminInterceptor extends AbstractRMAdminRequestIntercep
       return DeleteFederationQueuePoliciesResponse.newInstance(
          "queues = " + StringUtils.join(queues, ",") + " delete success.");
     } catch (Exception e) {
+      routerMetrics.incrDeleteFederationPoliciesByQueuesRetrieved();
       RouterServerUtil.logAndThrowException(e,
           "Unable to deleteFederationPoliciesByQueues due to exception. " + e.getMessage());
     }

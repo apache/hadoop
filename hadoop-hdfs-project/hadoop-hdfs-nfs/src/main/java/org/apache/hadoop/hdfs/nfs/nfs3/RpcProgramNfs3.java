@@ -1974,7 +1974,7 @@ public class RpcProgramNfs3 extends RpcProgram implements Nfs3Interface {
     FileHandle handle = request.getHandle();
     int namenodeId = handle.getNamenodeId();
     if (LOG.isDebugEnabled()) {
-      LOG.debug("NFS FSINFO fileHandle: {} client: {}", remoteAddress,
+      LOG.debug("NFS FSINFO fileHandle: {} client: {}",
           handle.dumpFileHandle(), remoteAddress);
     }
     DFSClient dfsClient =

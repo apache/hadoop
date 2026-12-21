@@ -35,28 +35,48 @@ on:
   workflow_dispatch:
 
 jobs:
-  default:
+  ubuntu_24-java17-build:
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
+    with:
+      java: 17
+      os: ubuntu_24
+      jobs: '[ "build" ]'
+      write-java-cache: true
+      save-build-artifacts: true
 
-  rockylinux-8-java21-build-only:
+  ubuntu_24-java17-test:
+    needs:
+      - ubuntu_24-java17-build
+    permissions:
+      # GitHub validates the reusable workflow's permissions even when
+      # the build-image job is skipped. See actions/runner#4151.
+      packages: write
+    uses: ./.github/workflows/tmpl_build_and_test.yml
+    with:
+      java: 17
+      os: ubuntu_24
+      jobs: '[ "test" ]'
+
+  rockylinux-8-java21-build:
+    needs:
+      - ubuntu_24-java17-build
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
     with:
       java: 21
       os: rockylinux_8
-      jobs: '[ "build-only" ]'
+      jobs: '[ "build" ]'
 
-  debian-13-java25-build-only:
+  debian-13-java25-build:
+    needs:
+      - ubuntu_24-java17-build
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
     with:
       java: 25
       os: debian_13
-      jobs: '[ "build-only" ]'
+      jobs: '[ "build" ]'

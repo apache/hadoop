@@ -25,17 +25,12 @@ import org.apache.hadoop.yarn.server.resourcemanager.monitor.invariants.MetricsI
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.BeforeAll;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-
-import javax.script.ScriptEngineManager;
-
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * This is a base class to ease the implementation of SLS-based tests.
@@ -55,12 +50,6 @@ public abstract class BaseSLSRunnerTest {
   protected SLSRunner sls;
   protected String ongoingInvariantFile;
   protected String exitInvariantFile;
-
-  @BeforeAll
-  public static void checkForJavaScript() {
-    assumeTrue(new ScriptEngineManager().getEngineByName("JavaScript") != null,
-        "JavaScript engine not available (JEP 372)");
-  }
 
   @BeforeEach
   public abstract void setup();

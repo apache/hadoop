@@ -207,8 +207,12 @@ public class TestRunJar {
     File workDir = null;
     try {
       workDir = RunJar.createWorkDirectory();
-
       assertNotNull(workDir, "Work directory should exist and not null");
+      String expectedPrefix =
+          "hadoop-unjar-" + ProcessHandle.current().pid() + "-";
+      assertTrue(workDir.getName().startsWith(expectedPrefix),
+          "Work directory name should start with the current process ID: "
+          + workDir.getName());
     } finally {
       if (workDir != null) {
         FileUtil.fullyDelete(workDir);

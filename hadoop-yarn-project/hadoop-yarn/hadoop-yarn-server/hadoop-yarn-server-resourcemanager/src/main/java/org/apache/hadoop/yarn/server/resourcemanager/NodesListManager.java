@@ -203,8 +203,11 @@ public class NodesListManager extends CompositeService implements
   }
 
   @Override
-  public void serviceStop() {
-    removalTimer.cancel();
+  public void serviceStop() throws Exception {
+    if (removalTimer != null) {
+      removalTimer.cancel();
+    }
+    super.serviceStop();
   }
 
   private void printConfiguredHosts(boolean graceful) {
