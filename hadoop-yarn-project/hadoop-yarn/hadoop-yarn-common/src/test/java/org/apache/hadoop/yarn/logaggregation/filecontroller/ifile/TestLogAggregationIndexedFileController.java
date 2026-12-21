@@ -75,6 +75,7 @@ import org.apache.hadoop.yarn.logaggregation.TestContainerLogsUtils;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileController;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileControllerContext;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileControllerFactory;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationWriterInitException;
 import org.apache.hadoop.yarn.util.Clock;
 import org.apache.hadoop.yarn.util.ControlledClock;
 
@@ -1218,12 +1219,18 @@ public class TestLogAggregationIndexedFileController
 
       // The rolling file is opened lazily, on the first log file to upload.
       fileFormat.initializeWriter(context);
-      assertThrows(IOException.class,
+      LogAggregationWriterInitException writeFailure = assertThrows(
+          LogAggregationWriterInitException.class,
           () -> writeOneLocalLog(fileFormat),
           "write must propagate the injected failure");
-      assertThrows(IOException.class,
+      assertTrue(writeFailure.getCause() instanceof IOException,
+          "write must wrap the injected failure as cause");
+      LogAggregationWriterInitException postWriteFailure = assertThrows(
+          LogAggregationWriterInitException.class,
           () -> fileFormat.postWrite(context),
           "postWrite must report the failed open");
+      assertTrue(postWriteFailure == writeFailure,
+          "postWrite must rethrow the recorded open failure");
       assertTrue(TrackingLocalFs.wasFailureInjected(),
           "Expected failure when creating the checksum file");
       assertTrue(TrackingLocalFs.CREATE_CALLS.get() >= 2,
@@ -1324,9 +1331,12 @@ public class TestLogAggregationIndexedFileController
 
       // The rolling file is opened lazily, on the first log file to upload.
       fileFormat.initializeWriter(context);
-      assertThrows(IOException.class,
+      LogAggregationWriterInitException flushFailure = assertThrows(
+          LogAggregationWriterInitException.class,
           () -> writeOneLocalLog(fileFormat),
           "write must propagate the injected flush failure");
+      assertTrue(flushFailure.getCause() instanceof IOException,
+          "write must wrap the injected flush failure as cause");
       assertTrue(TrackingLocalFs.wasFailureInjected(),
           "Expected failure on append-path aggregated-log flush");
 

@@ -57,6 +57,7 @@ import org.apache.hadoop.yarn.logaggregation.AggregatedLogFormat.LogValue;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationDFSException;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileController;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileControllerContext;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationWriterInitException;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.tfile.LogAggregationTFileController;
 import org.apache.hadoop.yarn.logaggregation.LogAggregationUtils;
 import org.apache.hadoop.yarn.server.api.ContainerLogAggregationPolicy;
@@ -287,7 +288,8 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
     return params;
   }
 
-  private void uploadLogsForContainers(boolean appFinished)
+  @VisibleForTesting
+  void uploadLogsForContainers(boolean appFinished)
       throws LogAggregationDFSException {
     if (this.logAggregationDisabled) {
       return;
@@ -401,6 +403,13 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
         renameTemporaryLogFileFailed = true;
         logAggregationSucceedInThisCycle = false;
       }
+    } catch (LogAggregationWriterInitException e) {
+      // The controller could not open its writer lazily: handle it like an
+      // initializeWriter failure and fail only the current cycle.
+      logAggregationSucceedInThisCycle = false;
+      LOG.error("Cannot create writer for app " + this.applicationId
+          + ". Skip log upload this time. ", e);
+      return;
     } finally {
       LogAggregationDFSException exc = null;
       try {
@@ -687,7 +696,8 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
 
     public Set<Path> doContainerLogAggregation(
         LogAggregationFileController logAggregationFileController,
-        boolean appFinished, boolean containerFinished) {
+        boolean appFinished, boolean containerFinished)
+        throws LogAggregationWriterInitException {
       LOG.info("Uploading logs for container " + containerId
           + ". Current good log dirs are "
           + StringUtils.join(",", dirsHandler.getLogDirsForRead()));
@@ -699,6 +709,8 @@ public class AppLogAggregatorImpl implements AppLogAggregator {
             containerFinished);
       try {
         logAggregationFileController.write(logKey, logValue);
+      } catch (LogAggregationWriterInitException e) {
+        throw e;
       } catch (Exception e) {
         LOG.error("Couldn't upload logs for " + containerId
             + ". Skipping this container.", e);

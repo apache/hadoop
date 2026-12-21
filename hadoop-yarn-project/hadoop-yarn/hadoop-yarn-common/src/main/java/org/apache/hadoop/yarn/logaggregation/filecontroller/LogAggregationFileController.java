@@ -219,7 +219,11 @@ public abstract class LogAggregationFileController {
    * Write the log content.
    * @param logKey the log key
    * @param logValue the log content
-   * @throws IOException if fails to write the logs
+   * @throws IOException if fails to write the logs. A controller that opens
+   *         its remote writer lazily throws
+   *         {@link LogAggregationWriterInitException} if that open fails;
+   *         callers should handle it like an {@link #initializeWriter}
+   *         failure and fail only the current cycle.
    */
   public abstract void write(LogKey logKey, LogValue logValue)
       throws IOException;
@@ -227,7 +231,9 @@ public abstract class LogAggregationFileController {
   /**
    * Operations needed after write the log content.
    * @param record the {@link LogAggregationFileControllerContext}
-   * @throws Exception if anything fails
+   * @throws Exception if anything fails. A
+   *         {@link LogAggregationWriterInitException} already thrown by
+   *         {@link #write} may be thrown again here.
    */
   public abstract void postWrite(LogAggregationFileControllerContext record)
       throws Exception;

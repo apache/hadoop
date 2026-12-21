@@ -86,6 +86,7 @@ import org.apache.hadoop.yarn.logaggregation.AggregatedLogFormat.LogValue;
 import org.apache.hadoop.yarn.logaggregation.ExtendedLogMetaRequest;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileController;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileControllerContext;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationWriterInitException;
 import org.apache.hadoop.yarn.util.Clock;
 import org.apache.hadoop.yarn.util.SystemClock;
 import org.apache.hadoop.yarn.util.Times;
@@ -163,7 +164,7 @@ public class LogAggregationIndexedFileController
     private boolean rollingOverwriteCheckSum;
     private long rollingLastCommittedLength;
     /** Failure from the deferred open of the rolling file, if any. */
-    private IOException rollingOpenFailure;
+    private LogAggregationWriterInitException rollingOpenFailure;
 
     WriteSession(byte[] uuid) {
       this.uuid = uuid;
@@ -446,8 +447,8 @@ public class LogAggregationIndexedFileController
       session.fsDataOStream = null;
       Throwable cause = (e instanceof PrivilegedActionException)
           ? ((PrivilegedActionException) e).getException() : e;
-      session.rollingOpenFailure = (cause instanceof IOException)
-          ? (IOException) cause : new IOException(cause.getMessage(), cause);
+      session.rollingOpenFailure = new LogAggregationWriterInitException(
+          cause.getMessage(), cause);
       throw session.rollingOpenFailure;
     }
   }

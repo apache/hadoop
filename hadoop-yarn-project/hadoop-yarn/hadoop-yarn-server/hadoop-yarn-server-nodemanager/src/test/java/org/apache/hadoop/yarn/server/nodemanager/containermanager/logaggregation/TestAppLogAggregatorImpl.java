@@ -35,9 +35,13 @@ import org.apache.hadoop.yarn.event.Event;
 import org.apache.hadoop.yarn.event.EventHandler;
 import org.apache.hadoop.yarn.logaggregation.AggregatedLogFormat.LogKey;
 import org.apache.hadoop.yarn.logaggregation.AggregatedLogFormat.LogValue;
+import org.apache.hadoop.yarn.api.records.LogAggregationStatus;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationDFSException;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileController;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationWriterInitException;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.tfile.LogAggregationTFileController;
 import org.apache.hadoop.yarn.server.api.ContainerLogContext;
+import org.apache.hadoop.yarn.server.api.protocolrecords.LogAggregationReport;
 import org.apache.hadoop.yarn.server.api.ContainerType;
 import org.apache.hadoop.yarn.server.nodemanager.Context;
 import org.apache.hadoop.yarn.server.nodemanager.DeletionService;
@@ -68,12 +72,16 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -282,7 +290,7 @@ public class TestAppLogAggregatorImpl {
       YarnConfiguration config, Context context,
       long recoveredLogInitedTimeMillis,
       DeletionService deletionServiceWithFilesToExpect,
-      LogAggregationTFileController tFileController)
+      LogAggregationFileController format)
       throws IOException {
 
     final Dispatcher dispatcher = createNullDispatcher();
@@ -301,7 +309,7 @@ public class TestAppLogAggregatorImpl {
     return new AppLogAggregatorInTest(dispatcher, deletionService,
         config, applicationId, ugi, nodeId, dirsService,
         remoteLogDirForApp, appAcls, logAggregationContext,
-        context, fakeLfs, recoveredLogInitedTimeMillis, tFileController);
+        context, fakeLfs, recoveredLogInitedTimeMillis, format);
   }
 
   /**
@@ -421,7 +429,7 @@ public class TestAppLogAggregatorImpl {
         Map<ApplicationAccessType, String> appAcls,
         LogAggregationContext logAggregationContext, Context context,
         FileContext lfs, long recoveredLogInitedTime,
-        LogAggregationTFileController format) throws IOException {
+        LogAggregationFileController format) throws IOException {
       super(dispatcher, deletionService, conf, appId, ugi, nodeId,
           dirsHandler, remoteNodeLogFileForApp, appAcls,
           logAggregationContext, context, lfs, -1, recoveredLogInitedTime,
@@ -479,5 +487,131 @@ public class TestAppLogAggregatorImpl {
       filesUploaded.add(file.getAbsolutePath());
     }
     verifyFilesUploaded(filesUploaded, Collections.emptySet());
+  }
+
+  /**
+   * A controller that fails to lazily open its writer in a non-final cycle
+   * must fail only that cycle: the final status is SUCCEEDED when the final
+   * cycle succeeds.
+   */
+  @Test
+  public void testWriterInitFailureInNonFinalCycleDoesNotFailFinalStatus()
+      throws Exception {
+    final ApplicationId appId = ApplicationId.newInstance(1357543L, 2);
+    final ContainerId containerId = ContainerId.newContainerId(
+        ApplicationAttemptId.newInstance(appId, 0), 0);
+    LogAggregationFileController format = mockControllerFailingFirstWrites(1);
+    NodeManager.NMContext context = createContextWithStatusTracker();
+    AppLogAggregatorInTest aggregator = createAppLogAggregator(appId,
+        LOCAL_LOG_DIR.getAbsolutePath(), new YarnConfiguration(), context,
+        1000L, mock(DeletionService.class), format);
+
+    startAggregation(aggregator, containerId);
+    aggregator.uploadLogsForContainers(false);
+    startAggregation(aggregator, containerId);
+    aggregator.uploadLogsForContainers(true);
+
+    List<LogAggregationReport> reports =
+        new ArrayList<>(context.getLogAggregationStatusForApps());
+    assertEquals(3, reports.size());
+    assertEquals(LogAggregationStatus.RUNNING_WITH_FAILURE,
+        reports.get(0).getLogAggregationStatus());
+    assertEquals("", reports.get(0).getDiagnosticMessage());
+    assertEquals(LogAggregationStatus.RUNNING,
+        reports.get(1).getLogAggregationStatus());
+    assertEquals(LogAggregationStatus.SUCCEEDED,
+        reports.get(2).getLogAggregationStatus());
+  }
+
+  /** A writer init failure in the final cycle fails the final status. */
+  @Test
+  public void testWriterInitFailureInFinalCycleFailsFinalStatus()
+      throws Exception {
+    final ApplicationId appId = ApplicationId.newInstance(1357543L, 3);
+    final ContainerId containerId = ContainerId.newContainerId(
+        ApplicationAttemptId.newInstance(appId, 0), 0);
+    LogAggregationFileController format = mockControllerFailingFirstWrites(1);
+    NodeManager.NMContext context = createContextWithStatusTracker();
+    AppLogAggregatorInTest aggregator = createAppLogAggregator(appId,
+        LOCAL_LOG_DIR.getAbsolutePath(), new YarnConfiguration(), context,
+        1000L, mock(DeletionService.class), format);
+
+    startAggregation(aggregator, containerId);
+    aggregator.uploadLogsForContainers(true);
+
+    List<LogAggregationReport> reports =
+        new ArrayList<>(context.getLogAggregationStatusForApps());
+    assertEquals(2, reports.size());
+    assertEquals(LogAggregationStatus.RUNNING_WITH_FAILURE,
+        reports.get(0).getLogAggregationStatus());
+    assertEquals(LogAggregationStatus.FAILED,
+        reports.get(1).getLogAggregationStatus());
+  }
+
+  /** After a writer init failure the remaining containers are skipped. */
+  @Test
+  public void testWriterInitFailureStopsContainerLoop() throws Exception {
+    final ApplicationId appId = ApplicationId.newInstance(1357543L, 4);
+    final ApplicationAttemptId attemptId =
+        ApplicationAttemptId.newInstance(appId, 0);
+    LogAggregationFileController format = mockControllerFailingFirstWrites(1);
+    NodeManager.NMContext context = createContextWithStatusTracker();
+    AppLogAggregatorInTest aggregator = createAppLogAggregator(appId,
+        LOCAL_LOG_DIR.getAbsolutePath(), new YarnConfiguration(), context,
+        1000L, mock(DeletionService.class), format);
+
+    startAggregation(aggregator, ContainerId.newContainerId(attemptId, 0));
+    startAggregation(aggregator, ContainerId.newContainerId(attemptId, 1));
+    aggregator.uploadLogsForContainers(false);
+
+    verify(format, times(1)).write(any(LogKey.class), any(LogValue.class));
+    verify(format).closeWriter();
+  }
+
+  private static NodeManager.NMContext createContextWithStatusTracker() {
+    NodeManager.NMContext context =
+        (NMContext) createContext(new YarnConfiguration());
+    context.setNMLogAggregationStatusTracker(
+        Mockito.mock(NMLogAggregationStatusTracker.class));
+    return context;
+  }
+
+  private static void startAggregation(AppLogAggregatorInTest aggregator,
+      ContainerId containerId) {
+    aggregator.startContainerLogAggregation(
+        new ContainerLogContext(containerId, ContainerType.TASK, 0));
+  }
+
+  /**
+   * Mock a controller behaving like the IFile controller: write() throws
+   * LogAggregationWriterInitException in the first failingCycles cycles
+   * (counted by initializeWriter()), and postWrite() rethrows it until the
+   * next initializeWriter().
+   */
+  private static LogAggregationFileController mockControllerFailingFirstWrites(
+      final int failingCycles) throws Exception {
+    LogAggregationFileController format =
+        mock(LogAggregationFileController.class);
+    final AtomicInteger cycle = new AtomicInteger();
+    final AtomicBoolean openFailed = new AtomicBoolean();
+    Mockito.doAnswer(invocation -> {
+      cycle.incrementAndGet();
+      openFailed.set(false);
+      return null;
+    }).when(format).initializeWriter(any());
+    Mockito.doAnswer(invocation -> {
+      if (cycle.get() <= failingCycles) {
+        openFailed.set(true);
+        throw new LogAggregationWriterInitException("cannot open");
+      }
+      return null;
+    }).when(format).write(any(LogKey.class), any(LogValue.class));
+    Mockito.doAnswer(invocation -> {
+      if (openFailed.get()) {
+        throw new LogAggregationWriterInitException("cannot open");
+      }
+      return null;
+    }).when(format).postWrite(any());
+    return format;
   }
 }
