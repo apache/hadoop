@@ -423,7 +423,6 @@ public abstract class AbfsHttpOperation implements AbfsPerfLoggable {
             && url.toString().contains(QUERY_PARAM_COMP + EQUAL + SESSION)) {
           // Create Session: capture the response body for client-side XML parsing.
           parseSessionResponse(stream);
-          this.bytesReceived = stream.available();
         } else {
           if (buffer != null) {
             while (totalBytesRead < length) {
@@ -540,17 +539,25 @@ public abstract class AbfsHttpOperation implements AbfsPerfLoggable {
   /**
    * Parse the Create Session response from the network stream and save
    * the response body into an in-memory buffer for later parsing.
+   *
+   * @param stream Create Session response stream.
+   * @throws IOException if reading the response fails.
    */
-  private void parseSessionResponse(final InputStream stream) throws IOException {
+  private void parseSessionResponse(final InputStream stream)
+      throws IOException {
     if (stream == null || sessionResultStream != null) {
       return;
     }
+
     try (ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
       byte[] tempBuffer = new byte[CLEAN_UP_BUFFER_SIZE];
       int bytesRead;
+
       while ((bytesRead = stream.read(tempBuffer, 0, CLEAN_UP_BUFFER_SIZE)) != -1) {
         buffer.write(tempBuffer, 0, bytesRead);
       }
+
+      this.bytesReceived = buffer.size();
       sessionResultStream = new ByteArrayInputStream(buffer.toByteArray());
     }
   }

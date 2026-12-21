@@ -69,6 +69,7 @@ import static org.apache.hadoop.util.Time.now;
 import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.HTTP_CONTINUE;
 import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.EGRESS_LIMIT_BREACH_ABBREVIATION;
 import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.INGRESS_LIMIT_BREACH_ABBREVIATION;
+import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.SESSION_INVALIDATION_ABBREVIATION;
 import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.TPS_LIMIT_BREACH_ABBREVIATION;
 
 /**
@@ -892,12 +893,12 @@ public class AbfsRestOperation {
     LOG.debug("Received 401 on a session-signed request; invalidating "
         + "cached session and retrying once.");
 
-    client.getSessionManager()
-        .invalidateCurrentSession(signedSessionCredentials);
+    client.getSessionManager().invalidateCurrentSession(signedSessionCredentials);
 
     retriedAfterSessionInvalidation = true;
     immediateSessionRetry = true;
     signedSessionCredentials = null;
+    failureReason = SESSION_INVALIDATION_ABBREVIATION;
 
     return true;
   }

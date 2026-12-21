@@ -2726,7 +2726,7 @@ public class AbfsBlobClient extends AbfsClient {
       if (stream == null) {
         throw new AbfsDriverException(ERR_CREATE_SESSION_PARSING, new IOException("Create Session response body is empty"));
       }
-      DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+      DocumentBuilderFactory factory = XMLUtils.newSecureDocumentBuilderFactory();
       Document document = factory.newDocumentBuilder().parse(stream);
       document.getDocumentElement().normalize();
 
