@@ -34,8 +34,10 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.registry.client.api.RegistryOperations;
 import org.apache.hadoop.registry.client.impl.FSRegistryOperationsService;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -156,8 +158,8 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
   @AfterEach
   @Override
   public void tearDown() {
-    interceptor.cleanupRegistry();
     interceptor.shutdown();
+    interceptor.cleanupRegistry();
     registry.stop();
     super.tearDown();
   }
@@ -207,6 +209,33 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
       throws YarnException {
     stateStore.deregisterSubCluster(SubClusterDeregisterRequest
         .newInstance(subClusterId, SubClusterState.SC_UNREGISTERED));
+  }
+
+  /**
+   * A mock RM that returns an allocate response only after the clock has moved
+   * past the millisecond the request arrived in. The AM heartbeat that leads to
+   * the request is recorded no later than that, so the sub-cluster response is
+   * always recorded strictly after the last AM heartbeat.
+   */
+  private static class NextMillisecondResponseRM
+      extends MockResourceManagerFacade {
+    NextMillisecondResponseRM(Configuration conf, int startContainerIndex) {
+      super(conf, startContainerIndex);
+    }
+
+    @Override
+    public AllocateResponse allocate(AllocateRequest request)
+        throws YarnException, IOException {
+      long requestTime = Time.monotonicNow();
+      AllocateResponse response = super.allocate(request);
+      try {
+        GenericTestUtils.waitFor(() -> Time.monotonicNow() > requestTime, 1,
+            10000);
+      } catch (TimeoutException | InterruptedException e) {
+        throw new IOException(e);
+      }
+      return response;
+    }
   }
 
   /**
@@ -809,6 +838,20 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
 
   @Test
   public void testSubClusterTimeOut() throws Exception {
+    // Use RMs that respond in a later millisecond than the AM heartbeat, so
+    // that a sub-cluster that has responded is not considered timed out while
+    // the AM is idle
+    interceptor.shutdown();
+    ConcurrentHashMap<String, MockResourceManagerFacade> secondaries =
+        new ConcurrentHashMap<>();
+    secondaries.put("SC-1",
+        new NextMillisecondResponseRM(new Configuration(getConf()), 10000));
+    interceptor = new TestableFederationInterceptor(
+        new NextMillisecondResponseRM(new YarnConfiguration(getConf()), 0),
+        secondaries);
+    interceptor.init(new AMRMProxyApplicationContextImpl(nmContext, getConf(),
+        attemptId, "test-user", null, null, null, registry));
+
     UserGroupInformation ugi =
         interceptor.getUGIWithToken(interceptor.getAttemptId());
     ugi.doAs((PrivilegedExceptionAction<Object>) () -> {
@@ -826,6 +869,8 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
       registerSubCluster(SubClusterId.newInstance("SC-1"));
 
       getContainersAndAssert(1, 1);
+      // Make sure the responses of both RMs to the last heartbeat are recorded
+      interceptor.drainAllAsyncQueue(true);
 
       AllocateResponse allocateResponse = interceptor.generateBaseAllocationResponse();
       assertEquals(2, allocateResponse.getNumClusterNodes());
@@ -922,6 +967,9 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
       // Release all containers
       releaseContainersAndAssert(
           registerResponse.getContainersFromPreviousAttempts());
+
+      // Wait for async token writes to finish before the cleanup is checked
+      waitForAsyncTokenWrites();
 
       // Finish the application
       FinishApplicationMasterRequest finishReq =
@@ -1259,6 +1307,11 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
 
       // Wait for async token writes to finish before the cleanup is checked
       waitForAsyncTokenWrites();
+
+      FinishApplicationMasterResponse finishResp =
+          interceptor.finishApplicationMaster(finishReq);
+      assertNotNull(finishResp);
+      assertTrue(finishResp.getIsUnregistered());
 
       // Check Registry Applications
       // At this time, the Application should not be cleaned up because the state is not SUCCESS.
