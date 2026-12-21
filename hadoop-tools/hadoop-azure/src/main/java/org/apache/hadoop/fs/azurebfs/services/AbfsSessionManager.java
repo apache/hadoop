@@ -520,7 +520,7 @@ public class AbfsSessionManager implements Closeable {
   /**
    * Schedules a proactive refresh of the cached session on the dedicated
    * refresh executor. The refresh is routed through
-   * {@link #startOrJoinCreation(TracingContext)} so that single-flight
+   * {@link #startOrJoinCreation so that single-flight
    * semantics are preserved.
    * <p>
    * At most one refresh is scheduled at a time. Requests that arrive
@@ -546,7 +546,7 @@ public class AbfsSessionManager implements Closeable {
 
       refreshExecutor.execute(() -> {
         try {
-          startOrJoinCreation(refreshTracingContext).join();
+          startOrJoinCreation(refreshTracingContext, true).join();
         } catch (Throwable t) {
           // Best-effort refresh. The cached credentials remain valid; the
           // next request will either serve them or block on a fresh
@@ -583,7 +583,7 @@ public class AbfsSessionManager implements Closeable {
         new TracingContext(tracingContext);
     createSessionTracingContext.setOperation(FSOperationType.CREATE_SESSION);
     final CompletableFuture<SessionKeyCredentials> future =
-        startOrJoinCreation(createSessionTracingContext);
+        startOrJoinCreation(createSessionTracingContext, false);
     try {
       return future.join();
     } catch (CompletionException ce) {
@@ -612,32 +612,45 @@ public class AbfsSessionManager implements Closeable {
    * than recursion, so heavy contention cannot exhaust the stack.
    *
    * @param tracingContext tracing context associated with the request.
+   *  @param proactiveRefresh whether creation was triggered by a
+   *      background refresh of a still-valid cached session.
    * @return the in-flight Create Session future; never {@code null}.
    */
   private CompletableFuture<SessionKeyCredentials> startOrJoinCreation(
-      final TracingContext tracingContext) {
+      final TracingContext tracingContext, final boolean proactiveRefresh) {
 
     while (true) {
-      final CompletableFuture<SessionKeyCredentials> existing =
-          inFlightRef.get();
+      final CompletableFuture<SessionKeyCredentials> existing = inFlightRef.get();
       if (existing != null && !existing.isDone()) {
         return existing;
       }
-
-      final CompletableFuture<SessionKeyCredentials> fresh =
-          new CompletableFuture<>();
+      final CompletableFuture<SessionKeyCredentials> fresh = new CompletableFuture<>();
       if (!inFlightRef.compareAndSet(existing, fresh)) {
         // Lost the race; re-read and either join or install again.
         continue;
       }
-
       try {
+        // Recheck fallback after acquiring the single-flight guard.
+        if (inFallback()) {
+          fresh.complete(null);
+          return fresh;
+        }
+        // Another caller may have already created or refreshed
+        // the session before this thread acquired the guard.
+        final CachedSession cached = sessionRef.get();
+        final Instant now = clock.instant();
+        if (cached != null && now.isBefore(cached.expiry)) {
+          if (!proactiveRefresh || !needsRefresh(now, cached.expiry)) {
+            fresh.complete(cached.credentials);
+            return fresh;
+          }
+        }
         fresh.complete(doCreateSession(tracingContext));
       } catch (Throwable t) {
         fresh.completeExceptionally(t);
       } finally {
-        // Clear the guard so the next expiry cycle can start a new
-        // create.
+        // Release the guard even when an existing session is reused
+        // or the manager is in OAuth fallback.
         inFlightRef.compareAndSet(fresh, null);
       }
       return fresh;

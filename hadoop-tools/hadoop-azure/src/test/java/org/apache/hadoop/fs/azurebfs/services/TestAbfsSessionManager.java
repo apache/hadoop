@@ -39,8 +39,8 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
+import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsDriverException;
-import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AzureBlobFileSystemException;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -84,18 +84,21 @@ public class TestAbfsSessionManager {
   public void setUp() {
     mocks = MockitoAnnotations.openMocks(this);
     when(client.getAccountName()).thenReturn(ACCOUNT_NAME);
+    when(client.getAbfsConfiguration()).thenReturn(configuration);
+    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
     when(configuration.getSessionRefreshThresholdSeconds())
         .thenReturn(REFRESH_THRESHOLD_SECONDS);
     when(configuration.getSessionFallbackDurationSeconds())
         .thenReturn(FALLBACK_DURATION_SECONDS);
-    when(configuration.getSessionMaxRetryCount()).thenReturn(0);
-    when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);
     manager = new AbfsSessionManager(client, configuration);
   }
 
   @AfterEach
   public void tearDown() throws Exception {
+    if (manager != null) {
+      manager.close();
+    }
     if (mocks != null) {
       mocks.close();
     }
@@ -130,33 +133,34 @@ public class TestAbfsSessionManager {
   /** First call fires exactly one Create Session. */
   @Test
   public void testColdCacheTriggersCreateSession() throws Exception {
-    when(client.createSession(tracingContext))
+    when(client.createSession(any()))
         .thenReturn(newSession(Instant.now().plusSeconds(300)));
 
     SessionKeyCredentials creds = manager.getSessionCredentials(tracingContext);
 
     assertThat(creds).isNotNull();
     assertThat(creds.getSessionToken()).isEqualTo(SESSION_TOKEN);
-    verify(client, times(1)).createSession(tracingContext);
+    verify(client, times(1)).createSession(any());
   }
 
   /** Warm cache returns the same instance without hitting the service. */
   @Test
   public void testWarmCacheReusesSession() throws Exception {
-    when(client.createSession(tracingContext))
+    when(client.createSession(any()))
         .thenReturn(newSession(Instant.now().plusSeconds(300)));
 
     SessionKeyCredentials first = manager.getSessionCredentials(tracingContext);
     SessionKeyCredentials second = manager.getSessionCredentials(tracingContext);
 
+    assertThat(first).isNotNull();
     assertThat(second).isSameAs(first);
-    verify(client, times(1)).createSession(tracingContext);
+    verify(client, times(1)).createSession(any());
   }
 
   /** After invalidation the next call must re-create. */
   @Test
   public void testInvalidateForcesFreshCreateOnNextCall() throws Exception {
-    when(client.createSession(tracingContext))
+    when(client.createSession(any()))
         .thenReturn(newSession(Instant.now().plusSeconds(300)),
             newSession(Instant.now().plusSeconds(300)));
 
@@ -164,13 +168,13 @@ public class TestAbfsSessionManager {
     manager.invalidateCurrentSession(sessionKeyCredentials);
     manager.getSessionCredentials(tracingContext);
 
-    verify(client, times(2)).createSession(tracingContext);
+    verify(client, times(2)).createSession(any());
   }
 
   /** Repeated invalidations are idempotent. */
   @Test
   public void testInvalidateIsIdempotent() throws Exception {
-    when(client.createSession(tracingContext))
+    when(client.createSession(any()))
         .thenReturn(newSession(Instant.now().plusSeconds(300)));
 
     SessionKeyCredentials sessionKeyCredentials = manager.getSessionCredentials(tracingContext);
@@ -178,30 +182,29 @@ public class TestAbfsSessionManager {
     manager.invalidateCurrentSession(sessionKeyCredentials);
     manager.invalidateCurrentSession(sessionKeyCredentials);
 
-    verify(client, times(1)).createSession(tracingContext);
+    verify(client, times(1)).createSession(any());
   }
 
   /** Invalidation on an empty cache is a silent no-op. */
   @Test
-  public void testInvalidateOnEmptyCacheIsNoOp()
-      throws AzureBlobFileSystemException {
-    SessionKeyCredentials sessionKeyCredentials = manager.getSessionCredentials(tracingContext);
-    manager.invalidateCurrentSession(sessionKeyCredentials);
-
+  public void testInvalidateOnEmptyCacheIsNoOp() throws Exception {
+    assertThat(manager.getCachedCredentialsForTesting()).isNull();
+    manager.invalidateCurrentSession(null);
+    assertThat(manager.getCachedCredentialsForTesting()).isNull();
     verify(client, never()).createSession(any());
   }
 
   /** Expired cached session triggers a fresh create. */
   @Test
   public void testExpiredSessionTriggersFreshCreate() throws Exception {
-    when(client.createSession(tracingContext))
+    when(client.createSession(any()))
         .thenReturn(newSession(Instant.now().minusSeconds(1)),
             newSession(Instant.now().plusSeconds(300)));
 
     manager.getSessionCredentials(tracingContext);
     manager.getSessionCredentials(tracingContext);
 
-    verify(client, times(2)).createSession(tracingContext);
+    verify(client, times(2)).createSession(any());
   }
 
   /**
@@ -214,13 +217,13 @@ public class TestAbfsSessionManager {
     final Exception cause = new RuntimeException("Create Session failed");
     doThrow(new AbfsDriverException(
         "Create Session failed", cause))
-        .when(client).createSession(tracingContext);
+        .when(client).createSession(any());
 
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
 
     assertThat(manager.getFallbackUntilForTesting()).isAfter(Instant.EPOCH);
-    verify(client, times(1)).createSession(tracingContext);
+    verify(client, times(1)).createSession(any());
   }
 
   /** Runtime failure degrades to null and arms the fallback window. */
@@ -228,11 +231,11 @@ public class TestAbfsSessionManager {
   public void testRuntimeExceptionDegradesToNullAndArmsFallback()
       throws Exception {
     doThrow(new IllegalStateException("unexpected"))
-        .when(client).createSession(tracingContext);
+        .when(client).createSession(any());
 
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
-    verify(client, times(1)).createSession(tracingContext);
+    verify(client, times(1)).createSession(any());
   }
 
   /**
@@ -242,12 +245,12 @@ public class TestAbfsSessionManager {
   public void testFallbackWindowSuppressesRetries()
       throws Exception {
     final Exception cause = new RuntimeException("fail");
-    doThrow(new AbfsDriverException("fail", cause)).when(client).createSession(tracingContext);
+    doThrow(new AbfsDriverException("fail", cause)).when(client).createSession(any());
     assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     for (int i = 0; i < 5; i++) {
       assertThat(manager.getSessionCredentials(tracingContext)).isNull();
     }
-    verify(client, times(1)).createSession(tracingContext);
+    verify(client, times(1)).createSession(any());
   }
 
   /**
@@ -678,7 +681,7 @@ public class TestAbfsSessionManager {
    * Verify that a zero refresh threshold does not cause the manager
    * to trigger a refresh on every request. With a threshold of zero,
    * only requests strictly at expiry would be inside the refresh
-   * window — normal cached reads must not spawn a refresh.
+   * window  normal cached reads must not spawn a refresh.
    *
    * @throws Exception on failure of the mocked call chain.
    */
@@ -697,7 +700,7 @@ public class TestAbfsSessionManager {
     mgr.getSessionCredentials(tracingContext);
     mgr.getSessionCredentials(tracingContext);
 
-    // With zero skew, refresh only triggers at/after expiry — cached
+    // With zero skew, refresh only triggers at/after expiry  cached
     // reads within the session lifetime issue exactly one create.
     verify(client, times(1)).createSession(any());
   }
@@ -710,7 +713,6 @@ public class TestAbfsSessionManager {
   public void testZeroFallbackDurationAllowsImmediateRetry()
       throws Exception {
     when(configuration.getSessionFallbackDurationSeconds()).thenReturn(0);
-    when(configuration.getSessionMaxRetryCount()).thenReturn(0);
     when(client.createSession(any()))
         .thenThrow(new AbfsDriverException(
             "boom", new RuntimeException("fail")))
@@ -726,8 +728,8 @@ public class TestAbfsSessionManager {
   }
 
   /**
-   * Verify that a very large refresh threshold — larger than the
-   * session's own lifetime — causes every request to be inside the
+   * Verify that a very large refresh threshold  larger than the
+   * session's own lifetime  causes every request to be inside the
    * refresh-skew window and triggers proactive refreshes.
    *
    * @throws Exception on failure of the mocked call chain.
@@ -806,7 +808,7 @@ public class TestAbfsSessionManager {
   }
 
   /**
-   * Verify that a disabled feature flag beats every other config —
+   * Verify that a disabled feature flag beats every other config 
    * eligible operation, valid client, healthy Create Session all get
    * ignored because the flag is off.
    */
@@ -830,8 +832,8 @@ public class TestAbfsSessionManager {
   }
 
   /**
-   * Verify that a huge refresh threshold — larger than the session
-   * lifetime — does not block the caller. Cached credentials are
+   * Verify that a huge refresh threshold  larger than the session
+   * lifetime  does not block the caller. Cached credentials are
    * served immediately on the calling thread while the background
    * refresh runs.
    */

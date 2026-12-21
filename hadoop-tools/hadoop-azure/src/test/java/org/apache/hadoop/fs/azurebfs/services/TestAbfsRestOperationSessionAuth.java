@@ -369,10 +369,11 @@ public class TestAbfsRestOperationSessionAuth {
     when(client.getAuthType()).thenReturn(AuthType.OAuth);
     when(client.isSessionAuthEnabled()).thenReturn(true);
     when(client.getAccessToken()).thenReturn(OAUTH_HEADER);
+    when(client.getAbfsConfiguration()).thenReturn(configuration);
+    when(configuration.getFsConfiguredServiceType())
+        .thenReturn(AbfsServiceType.BLOB);
 
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
-    when(configuration.getSessionMaxRetryCount()).thenReturn(0);
-    when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);
     when(configuration.getSessionFallbackDurationSeconds())
         .thenReturn(300);
     when(client.createSession(any()))
@@ -380,20 +381,22 @@ public class TestAbfsRestOperationSessionAuth {
             "Create Session failed",
             new RuntimeException("boom")));
 
-    try (AbfsSessionManager realManager =
-             new AbfsSessionManager(client, configuration)) {
-
+    try (AbfsSessionManager realManager = new AbfsSessionManager(client, configuration)) {
       when(client.getSessionManager()).thenReturn(realManager);
       op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
+
       verify(client, times(1)).createSession(any());
       verify(client, times(1)).getAccessToken();
-
       verify(httpOperation, times(1)).setRequestProperty(
           HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
-
       verify(sessionCreds, never()).signRequest(any(), anyInt());
+      Assertions.assertThat(realManager.getCachedCredentialsForTesting())
+          .isNull();
+      Assertions.assertThat(realManager.getFallbackUntilForTesting())
+          .isAfter(Instant.EPOCH);
     }
   }
+
 
   /**
    * Verify that a Create Session failure on a cold cache does

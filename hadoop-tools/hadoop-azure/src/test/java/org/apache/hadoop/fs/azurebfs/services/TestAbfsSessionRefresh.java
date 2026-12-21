@@ -860,9 +860,9 @@ public class TestAbfsSessionRefresh {
 
   /**
    * Verify that when invalidation runs while a background refresh is in
-   * flight, the manager reaches a stable state without deadlock. Either
-   * the refresh completes or the invalidation wins; both are valid, and
-   * the subsequent request must succeed cleanly.
+   * flight, the manager reaches a stable state without deadlock. Invalidation
+   * must prevent publication of the in-flight refresh; the next request
+   * must create and cache a fresh session.
    *
    * @throws Exception on failure of the mocked call chain.
    */
@@ -885,28 +885,32 @@ public class TestAbfsSessionRefresh {
         return newSession("token-original", firstExpiry);
       }
       refreshStarted.countDown();
-      holdRefresh.acquire();
+      if (n == 2) {
+        holdRefresh.acquire();
+      }
       return newSession("token-refreshed-" + n, secondExpiry);
     }).when(client).createSession(any());
 
     final MutableClock clock = new MutableClock(t0);
     final AbfsSessionManager mgr = newManager(clock);
 
-    mgr.getSessionCredentials(tracingContext);
+    final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
     clock.setTo(insideSkew);
     mgr.getSessionCredentials(tracingContext);
-
-    assertThat(refreshStarted.await(5, TimeUnit.SECONDS)).isTrue();
-    mgr.invalidateCurrentSession(mgr.getSessionCredentials(tracingContext));
-    holdRefresh.release(2);
-
-    // The invalidation raced an in-flight refresh, so the cache is
-    // cleared; the next request must mint cleanly rather than hang or
-    // surface a stale instance.
-    final SessionKeyCredentials afterRace =
-        mgr.getSessionCredentials(tracingContext);
+    try {
+      assertThat(refreshStarted.await(5, TimeUnit.SECONDS)).isTrue();
+      mgr.invalidateCurrentSession(original);
+      assertThat(mgr.getCachedCredentialsForTesting()).isNull();
+    } finally {
+      holdRefresh.release();
+    }
+    awaitRefreshSettled(mgr, callCount, 2);
+    assertThat(mgr.getCachedCredentialsForTesting()).isNull();
+    final SessionKeyCredentials afterRace = mgr.getSessionCredentials(tracingContext);
     assertThat(afterRace).isNotNull();
-    assertThat(afterRace.getSessionToken()).startsWith("token-");
+    assertThat(afterRace.getSessionToken()).isEqualTo("token-refreshed-3");
+    assertThat(mgr.getCachedCredentialsForTesting()).isSameAs(afterRace);
+    verify(client, times(3)).createSession(any());
   }
 
   /**
@@ -1064,11 +1068,10 @@ public class TestAbfsSessionRefresh {
     final String correlationId = "session-background";
     final String fileSystemId = UUID.randomUUID().toString();
     final TracingHeaderValidator callerValidator = new TracingHeaderValidator(
-        correlationId, fileSystemId, FSOperationType.READ, false, 2);
+        correlationId, fileSystemId, FSOperationType.READ, false, 0);
     final TracingContext caller = new TracingContext(correlationId,
         fileSystemId, FSOperationType.READ,
         TracingHeaderFormat.ALL_ID_FORMAT, callerValidator);
-    caller.setRetryCount(2);
     final Thread callerThread = Thread.currentThread();
     final AtomicReference<Thread> refreshThread = new AtomicReference<>();
     final AtomicReference<TracingContext> refreshContext = new AtomicReference<>();
@@ -1122,11 +1125,11 @@ public class TestAbfsSessionRefresh {
 
     // The original context and its listener must still describe the read.
     assertThat(caller.getOpType()).isEqualTo(FSOperationType.READ);
-    assertThat(caller.getRetryCount()).isEqualTo(2);
+    assertThat(caller.getRetryCount()).isZero();
     assertThat(caller.getHeader()).isEmpty();
     final AbfsHttpOperation readHttp = mock(AbfsHttpOperation.class);
     when(readHttp.getTracingContextSuffix()).thenReturn("");
-    caller.constructHeader(readHttp, "test", "EXP");
+    caller.constructHeader(readHttp, null, "EXP");
     verify(client, times(2)).createSession(any());
   }
 

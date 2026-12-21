@@ -74,10 +74,19 @@ public class TestAbfsHttpOperationSessionResponse {
     URL url = new URL(
         "https://acct.blob.core.windows.net/mycontainer"
             + "?restype=container&comp=session");
+
+    final byte[] responseBody =
+        CREATE_SESSION_XML.getBytes(StandardCharsets.UTF_8);
+
     FakeAbfsHttpOperation op = new FakeAbfsHttpOperation(
-        url, "POST", CREATE_SESSION_XML.getBytes(StandardCharsets.UTF_8));
+        url, "POST", responseBody);
 
     op.processResponse(null, 0, 0);
+
+    // Verify that the actual response bytes are recorded.
+    assertThat(op.getBytesReceived())
+        .as("Create Session bytes received must match the response body size")
+        .isEqualTo(responseBody.length);
 
     InputStream buffered = op.getSessionResultStream();
     assertThat(buffered)
@@ -176,10 +185,15 @@ public class TestAbfsHttpOperationSessionResponse {
     URL url = new URL(
         "https://acct.blob.core.windows.net/mycontainer"
             + "?restype=container&comp=session");
+
     FakeAbfsHttpOperation op = new FakeAbfsHttpOperation(
         url, "POST", new byte[0]);
 
     op.processResponse(null, 0, 0);
+
+    assertThat(op.getBytesReceived())
+        .as("Empty Create Session response must record zero bytes")
+        .isZero();
 
     InputStream buffered = op.getSessionResultStream();
     assertThat(buffered).isNotNull();

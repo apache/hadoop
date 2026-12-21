@@ -267,9 +267,6 @@ public class ITestAbfsNetworkStatistics extends AbstractAbfsIntegrationTest {
       expectedConnectionsMade = metricMap.get(CONNECTIONS_MADE.getStatName());
       expectedGetResponses = metricMap.get(CONNECTIONS_MADE.getStatName());
       expectedBytesReceived = metricMap.get(BYTES_RECEIVED.getStatName());
-      final long sessionRequestsAtStart = metricMap.get(CREATE_SESSION_REQUESTS.getStatName());
-      final long sessionResponsesAtStart = metricMap.get(CREATE_SESSION_RESPONSES.getStatName());
-      final long sessionBytesAtStart = metricMap.get(CREATE_SESSION_BYTES_RECEIVED.getStatName());
 
       // --------------------------------------------------------------------
       // Operation: Create AbfsInputStream
