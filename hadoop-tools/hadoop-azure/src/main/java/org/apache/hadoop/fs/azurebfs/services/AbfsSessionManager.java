@@ -31,7 +31,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -46,7 +45,6 @@ import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
 import org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants;
 import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
 import org.apache.hadoop.fs.azurebfs.constants.FSOperationType;
-import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsRestOperationException;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AzureBlobFileSystemException;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
 
@@ -61,12 +59,10 @@ import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
  * coordinates concurrent create requests so that only one Create Session
  * call is issued at any point in time.
  * <p>
- * Create Session is retried up to
- * {@code fs.azure.session.max.retry.count} times on recoverable failures
- * (5xx server errors, 408 request timeout, 429 rate limiting) before the
- * manager enters the OAuth-fallback window. Non-recoverable failures
- * (4xx client errors such as {@code FeatureNotEnabled}) enter fallback
- * immediately.
+ * Create Session retries are handled exclusively by
+ * {@link CreateSessionRetryPolicy} through {@link AbfsRestOperation}.
+ * The manager does not perform additional retries. When the REST operation
+ * fails, the manager considers entering the OAuth-fallback window.
  * <p>
  * When Create Session fails permanently, the manager enters a temporary
  * OAuth-fallback state during which
@@ -129,21 +125,6 @@ public class AbfsSessionManager implements Closeable {
    * {@code fs.azure.session.fallback.duration.seconds}.
    */
   private final Duration fallbackDuration;
-
-  /**
-   * Maximum number of retries after the initial Create Session attempt
-   * before the manager enters fallback. Corresponds to
-   * {@code fs.azure.session.max.retry.count}. A value of {@code 0}
-   * disables retries: exactly one attempt is made per Create Session
-   * cycle. Negative configured values are clamped to {@code 0}.
-   */
-  private final int maxRetryCount;
-
-  /**
-   * Delay between Create Session retry attempts. Corresponds to
-   * {@code fs.azure.session.retry.interval.seconds}.
-   */
-  private final Duration retryInterval;
 
   /**
    * Time source used for all expiry and fallback-window decisions.
@@ -267,10 +248,6 @@ public class AbfsSessionManager implements Closeable {
         configuration.getSessionRefreshThresholdSeconds());
     this.fallbackDuration = Duration.ofSeconds(
         configuration.getSessionFallbackDurationSeconds());
-    this.maxRetryCount = Math.max(0,
-        configuration.getSessionMaxRetryCount());
-    this.retryInterval = Duration.ofSeconds(
-        configuration.getSessionRetryIntervalSeconds());
     this.refreshExecutor = Executors.newSingleThreadExecutor(
         newDaemonThreadFactory());
   }
@@ -595,9 +572,8 @@ public class AbfsSessionManager implements Closeable {
    * Blocks the caller until the single-flight Create Session call
    * completes.
    * <p>
-   * An {@link AzureBlobFileSystemException} is propagated to the caller.
-   * Any other failure is logged and reported as {@code null}, so that the
-   * request falls back to OAuth rather than failing the user.
+   * Creation failures are logged and reported as {@code null} so that
+   * the request falls back to OAuth. Errors are propagated.
    *
    * @param tracingContext tracing context associated with the request.
    * @return session credentials, or {@code null} if creation failed with
@@ -607,8 +583,11 @@ public class AbfsSessionManager implements Closeable {
    */
   private SessionKeyCredentials awaitSessionCreation(
       final TracingContext tracingContext) {
+    final TracingContext createSessionTracingContext =
+        new TracingContext(tracingContext);
+    createSessionTracingContext.setOperation(FSOperationType.CREATE_SESSION);
     final CompletableFuture<SessionKeyCredentials> future =
-        startOrJoinCreation(tracingContext);
+        startOrJoinCreation(createSessionTracingContext);
     try {
       return future.join();
     } catch (CompletionException ce) {
@@ -670,7 +649,7 @@ public class AbfsSessionManager implements Closeable {
   }
 
   /**
-   * Issues the Create Session call with retry on recoverable failures,
+   * Issues the Create Session call using the REST-layer retry policy,
    * caches the returned credentials, and returns a
    * {@link SessionKeyCredentials} instance for request signing.
    * <p>
@@ -690,7 +669,7 @@ public class AbfsSessionManager implements Closeable {
     LOG.debug("Creating new Blob Storage session.");
 
     final SessionCredentials sessionResponse =
-        callCreateSessionWithRetry(tracingContext);
+        callCreateSession(tracingContext);
 
     final SessionKeyCredentials creds = new SessionKeyCredentials(
         client.getAccountName(),
@@ -717,100 +696,21 @@ public class AbfsSessionManager implements Closeable {
   }
 
   /**
-   * Executes {@code client.createSession(...)} with retry on recoverable
-   * failures. Mirrors the retry contract of the driver's OAuth token
-   * acquisition in {@code AzureADAuthenticator.getTokenCall}.
-   * <p>
-   * The total number of wire attempts is bounded by
-   * {@code maxRetryCount + 1}. Non-recoverable failures short-circuit the
-   * loop, and runtime exceptions propagate immediately without retry. Any
-   * final failure is passed to {@link #enterFallback(Throwable)}, which
-   * decides whether to arm the fallback window based on whether a
-   * still-valid cached session remains.
+   * Executes Create Session using the dedicated REST retry policy.
+   * The manager does not perform additional retries.
    *
-   * @param tracingContext tracing context propagated to each attempt.
-   * @return the successful Create Session response.
-   * @throws AzureBlobFileSystemException if all attempts fail or a
-   *     non-recoverable failure occurs.
+   * @param tracingContext tracing context associated with Create Session.
+   * @return successful Create Session response.
+   * @throws AzureBlobFileSystemException if session creation fails.
    */
-  private SessionCredentials callCreateSessionWithRetry(
+  private SessionCredentials callCreateSession(
       final TracingContext tracingContext)
       throws AzureBlobFileSystemException {
-
-    // maxRetryCount is clamped to >= 0 in the constructor, so at least one
-    // attempt always runs and the loop can never fall through with a null
-    // failure.
-    final int maxAttempts = maxRetryCount + 1;
-
-    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        return client.createSession(tracingContext);
-      } catch (AbfsRestOperationException ex) {
-        if (!isRecoverable(ex) || attempt == maxAttempts) {
-          LOG.debug("Create Session attempt {}/{} failed with status {}: "
-              + "giving up.", attempt, maxAttempts, ex.getStatusCode(), ex);
-          enterFallback(ex);
-          throw ex;
-        }
-        LOG.debug("Create Session attempt {}/{} failed with status {}: "
-            + "retrying.", attempt, maxAttempts, ex.getStatusCode(), ex);
-        sleepBetweenRetries();
-      } catch (AzureBlobFileSystemException ex) {
-        // Non-REST driver exception, for example an XML parse failure or a
-        // wrapped network I/O error. Treat as recoverable up to the retry
-        // budget.
-        if (attempt == maxAttempts) {
-          LOG.debug("Create Session attempt {}/{} failed: giving up.",
-              attempt, maxAttempts, ex);
-          enterFallback(ex);
-          throw ex;
-        }
-        LOG.debug("Create Session attempt {}/{} failed: retrying.",
-            attempt, maxAttempts, ex);
-        sleepBetweenRetries();
-      } catch (RuntimeException ex) {
-        // Unexpected: do not retry; consider fallback and propagate.
-        enterFallback(ex);
-        throw ex;
-      }
-    }
-
-    // Unreachable: the loop either returns on success or throws on the
-    // final attempt, but the compiler requires a terminal statement.
-    throw new IllegalStateException(
-        "Create Session retry loop exited without a result.");
-  }
-
-  /**
-   * Classifies an {@link AbfsRestOperationException} as recoverable or
-   * permanent.
-   * <p>
-   * 5xx server errors, 408 Request Timeout and 429 Too Many Requests are
-   * recoverable. 4xx client errors are treated as permanent for this
-   * request, for example {@code FeatureNotEnabled},
-   * {@code ContainerNotFound} and {@code InvalidQueryParameterValue}.
-   *
-   * @param ex the exception to classify.
-   * @return {@code true} if the failure is worth retrying; {@code false}
-   *     otherwise.
-   */
-  private static boolean isRecoverable(final AbfsRestOperationException ex) {
-    final int status = ex.getStatusCode();
-    return status >= 500 || status == 408 || status == 429;
-  }
-
-  /**
-   * Sleeps for {@link #retryInterval} between Create Session retry
-   * attempts. The interrupt flag is restored if the sleep is interrupted.
-   */
-  private void sleepBetweenRetries() {
-    if (retryInterval.isZero() || retryInterval.isNegative()) {
-      return;
-    }
     try {
-      TimeUnit.MILLISECONDS.sleep(retryInterval.toMillis());
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
+      return client.createSession(tracingContext);
+    } catch (AzureBlobFileSystemException | RuntimeException ex) {
+      enterFallback(ex);
+      throw ex;
     }
   }
 

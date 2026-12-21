@@ -20,12 +20,13 @@ package org.apache.hadoop.fs.azurebfs.services;
 
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.util.Collections;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.UUID;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -41,22 +42,28 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
+import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
+import org.apache.hadoop.fs.azurebfs.constants.FSOperationType;
+import org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsDriverException;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsRestOperationException;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
+import org.apache.hadoop.fs.azurebfs.utils.TracingHeaderFormat;
+import org.apache.hadoop.fs.azurebfs.utils.TracingHeaderValidator;
 import org.apache.hadoop.test.GenericTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
-import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -111,6 +118,8 @@ public class TestAbfsSessionRefresh {
   public void setUp() {
     mocks = MockitoAnnotations.openMocks(this);
     when(client.getAccountName()).thenReturn(ACCOUNT_NAME);
+    when(client.getAbfsConfiguration()).thenReturn(configuration);
+    when(configuration.getFsConfiguredServiceType()).thenReturn(AbfsServiceType.BLOB);
     when(configuration.isSessionAuthEnabled()).thenReturn(true);
     when(configuration.getSessionRefreshThresholdSeconds())
         .thenReturn(REFRESH_THRESHOLD_SECONDS);
@@ -663,9 +672,7 @@ public class TestAbfsSessionRefresh {
     when(configuration.getSessionRetryIntervalSeconds())
         .thenReturn(retryIntervalSeconds);
     when(client.getAbfsConfiguration()).thenReturn(configuration);
-    doAnswer(inv -> Enum.valueOf(
-        inv.getMethod().getReturnType().asSubclass(Enum.class), "OAuth"))
-        .when(client).getAuthType();
+    when(client.getAuthType()).thenReturn(AuthType.OAuth);
     when(client.getAccessToken()).thenReturn("Bearer test-token");
     when(client.isSessionAuthEnabled()).thenReturn(true);
     when(client.getIntercept())
@@ -1009,24 +1016,118 @@ public class TestAbfsSessionRefresh {
     verify(client, never()).createSession(any());
   }
 
-  /**
-   * Verify that the caller's tracing context is propagated to the Create
-   * Session call, so that a session-mint request can be correlated with
-   * the user request that triggered it.
-   *
-   * @throws Exception on failure of the mocked call chain.
-   */
+  /** Verify that foreground creation has its own Create Session context. */
   @Test
-  public void testTracingContextPropagatedToCreateSession()
+  public void testForegroundCreateSessionUsesDistinctTracingContext()
       throws Exception {
-    final Instant expiry = Instant.now().plusSeconds(3600);
-    when(client.createSession(any()))
-        .thenReturn(newSession("token-traced", expiry));
+    final String correlationId = "session-foreground";
+    final String fileSystemId = UUID.randomUUID().toString();
+    final TracingContext caller = new TracingContext(correlationId,
+        fileSystemId, FSOperationType.READ,
+        TracingHeaderFormat.ALL_ID_FORMAT, null);
+    caller.setRetryCount(2);
+    when(client.createSession(any())).thenReturn(
+        newSession("token-traced", Instant.now().plusSeconds(3600)));
 
     final AbfsSessionManager mgr = newManager();
-    mgr.getSessionCredentials(tracingContext);
+    assertThat(mgr.getSessionCredentials(caller)).isNotNull();
+    final ArgumentCaptor<TracingContext> captor =
+        ArgumentCaptor.forClass(TracingContext.class);
+    verify(client).createSession(captor.capture());
+    final TracingContext actual = captor.getValue();
+    assertThat(actual).isNotSameAs(caller);
+    assertThat(actual.getOpType()).isEqualTo(FSOperationType.CREATE_SESSION);
+    assertThat(actual.getRetryCount()).isZero();
+    assertThat(caller.getOpType()).isEqualTo(FSOperationType.READ);
+    assertThat(caller.getRetryCount()).isEqualTo(2);
 
-    verify(client, times(1)).createSession(same(tracingContext));
+    final AbfsHttpOperation http = mock(AbfsHttpOperation.class);
+    when(http.getTracingContextSuffix()).thenReturn("");
+    actual.constructHeader(http, null, "CSR");
+    final ArgumentCaptor<String> header = ArgumentCaptor.forClass(String.class);
+    verify(http).setRequestProperty(
+        eq(HttpHeaderConfigurations.X_MS_CLIENT_REQUEST_ID),
+        header.capture());
+    new TracingHeaderValidator(correlationId, fileSystemId,
+        FSOperationType.CREATE_SESSION, false, 0)
+        .callTracingHeaderValidator(header.getValue(),
+            TracingHeaderFormat.ALL_ID_FORMAT);
+    assertThat(caller.getHeader()).isEmpty();
+  }
+
+  /** Verify that asynchronous refresh owns its tracing context and header. */
+  @Test
+  public void testBackgroundRefreshUsesDistinctTracingContext()
+      throws Exception {
+    final Instant t0 = Instant.parse("2026-07-02T10:00:00Z");
+    final Instant expiry = t0.plusSeconds(300);
+    final String correlationId = "session-background";
+    final String fileSystemId = UUID.randomUUID().toString();
+    final TracingHeaderValidator callerValidator = new TracingHeaderValidator(
+        correlationId, fileSystemId, FSOperationType.READ, false, 2);
+    final TracingContext caller = new TracingContext(correlationId,
+        fileSystemId, FSOperationType.READ,
+        TracingHeaderFormat.ALL_ID_FORMAT, callerValidator);
+    caller.setRetryCount(2);
+    final Thread callerThread = Thread.currentThread();
+    final AtomicReference<Thread> refreshThread = new AtomicReference<>();
+    final AtomicReference<TracingContext> refreshContext = new AtomicReference<>();
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    final AtomicInteger calls = new AtomicInteger();
+    final CountDownLatch refreshDone = new CountDownLatch(1);
+    final AbfsHttpOperation http = mock(AbfsHttpOperation.class);
+    when(http.getTracingContextSuffix()).thenReturn("");
+
+    doAnswer(inv -> {
+      if (calls.incrementAndGet() == 1) {
+        return newSession("token-original", expiry);
+      }
+      try {
+        final TracingContext context = inv.getArgument(0);
+        refreshContext.set(context);
+        refreshThread.set(Thread.currentThread());
+        context.constructHeader(http, null, "CSR");
+        return newSession("token-refreshed", expiry.plusSeconds(300));
+      } catch (Throwable t) {
+        failure.set(t);
+        throw t;
+      } finally {
+        refreshDone.countDown();
+      }
+    }).when(client).createSession(any());
+
+    final MutableClock clock = new MutableClock(t0);
+    final AbfsSessionManager mgr = newManager(clock);
+    final SessionKeyCredentials original = mgr.getSessionCredentials(caller);
+    assertThat(original).isNotNull();
+    clock.setTo(expiry.minusSeconds(30));
+    assertThat(mgr.getSessionCredentials(caller)).isSameAs(original);
+    assertThat(refreshDone.await(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(failure.get()).isNull();
+    awaitRefreshSettled(mgr, calls, 2);
+
+    assertThat(refreshThread.get()).isNotNull().isNotSameAs(callerThread);
+    assertThat(refreshContext.get()).isNotNull().isNotSameAs(caller);
+    assertThat(refreshContext.get().getOpType())
+        .isEqualTo(FSOperationType.CREATE_SESSION);
+    assertThat(refreshContext.get().getRetryCount()).isZero();
+    final ArgumentCaptor<String> header = ArgumentCaptor.forClass(String.class);
+    verify(http).setRequestProperty(
+        eq(HttpHeaderConfigurations.X_MS_CLIENT_REQUEST_ID),
+        header.capture());
+    new TracingHeaderValidator(correlationId, fileSystemId,
+        FSOperationType.CREATE_SESSION, false, 0)
+        .callTracingHeaderValidator(header.getValue(),
+            TracingHeaderFormat.ALL_ID_FORMAT);
+
+    // The original context and its listener must still describe the read.
+    assertThat(caller.getOpType()).isEqualTo(FSOperationType.READ);
+    assertThat(caller.getRetryCount()).isEqualTo(2);
+    assertThat(caller.getHeader()).isEmpty();
+    final AbfsHttpOperation readHttp = mock(AbfsHttpOperation.class);
+    when(readHttp.getTracingContextSuffix()).thenReturn("");
+    caller.constructHeader(readHttp, "test", "EXP");
+    verify(client, times(2)).createSession(any());
   }
 
   // =========================================================================

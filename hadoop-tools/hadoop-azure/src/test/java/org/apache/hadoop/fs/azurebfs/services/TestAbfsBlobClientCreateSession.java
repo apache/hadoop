@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -33,22 +34,28 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import org.apache.hadoop.fs.azurebfs.AbfsConfiguration;
 import org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.ApiVersion;
 import org.apache.hadoop.fs.azurebfs.constants.AbfsServiceType;
+import org.apache.hadoop.fs.azurebfs.constants.FSOperationType;
+import org.apache.hadoop.fs.azurebfs.constants.SessionAuthenticationType;
 import org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsDriverException;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.AbfsRestOperationException;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
+import org.apache.hadoop.fs.azurebfs.utils.TracingHeaderFormat;
+import org.apache.hadoop.fs.azurebfs.utils.TracingHeaderValidator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
@@ -224,6 +231,33 @@ public class TestAbfsBlobClientCreateSession {
     verify(sessionManager, never()).getSessionCredentials(any());
     verify(operation, times(1)).createHttpOperation();
     assertThat(operation.getRetryCount()).isZero();
+  }
+
+  /** Validate the header actually written by the Create Session REST request. */
+  @Test
+  public void testCreateSessionTracingHeader() throws Exception {
+    final String correlationId = "session-wire-tracing";
+    final String fileSystemId = UUID.randomUUID().toString();
+    final TracingHeaderValidator validator = new TracingHeaderValidator(
+        correlationId, fileSystemId, FSOperationType.CREATE_SESSION, false, 0);
+    final TracingContext context = new TracingContext(correlationId,
+        fileSystemId, FSOperationType.CREATE_SESSION,
+        TracingHeaderFormat.ALL_ID_FORMAT, validator);
+    final AbfsHttpOperation response =
+        mockHttpOperation(HttpURLConnection.HTTP_CREATED);
+    when(response.getTracingContextSuffix()).thenReturn("");
+    when(response.getSessionResultStream())
+        .thenReturn(streamOf(validCreateSessionResponse()));
+    configureCreateSessionClient(response);
+
+    assertThat(client.createSession(context)).isNotNull();
+    final ArgumentCaptor<String> header = ArgumentCaptor.forClass(String.class);
+    verify(response).setRequestProperty(
+        eq(HttpHeaderConfigurations.X_MS_CLIENT_REQUEST_ID), header.capture());
+    validator.callTracingHeaderValidator(header.getValue(),
+        TracingHeaderFormat.ALL_ID_FORMAT);
+    assertThat(capturedOperation.get().getRetryCount()).isZero();
+    assertThat(context.getHeader()).isEmpty();
   }
 
   // =========================================================================
@@ -549,16 +583,8 @@ public class TestAbfsBlobClientCreateSession {
     when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
     when(configuration.getMaxIoRetries()).thenReturn(30);
 
-    // Select HMAC from the actual session authentication enum.
-    doAnswer(invocation -> {
-      for (Object constant :
-          invocation.getMethod().getReturnType().getEnumConstants()) {
-        if ("HMAC".equals(((Enum<?>) constant).name())) {
-          return constant;
-        }
-      }
-      throw new AssertionError("HMAC session authentication type not found");
-    }).when(configuration).getSessionAuthenticationType();
+    when(configuration.getSessionAuthenticationType())
+        .thenReturn(SessionAuthenticationType.HMAC);
 
     // Stub client dependencies without calling uninitialized
     // methods on the partial mock.
@@ -628,7 +654,10 @@ public class TestAbfsBlobClientCreateSession {
           configuration));
 
       doReturn(null).when(operation).getClientLatency();
-      doReturn(tracingContext).when(operation).createNewTracingContext(any());
+      // Preserve the actual tracing copy for real contexts; existing tests
+      // using a mock retain their original isolated tracing behavior.
+      doReturn(tracingContext).when(operation)
+          .createNewTracingContext(eq(tracingContext));
 
       // Each retry receives the next mocked HTTP operation.
       // Fail if the retry loop exceeds the supplied responses.
