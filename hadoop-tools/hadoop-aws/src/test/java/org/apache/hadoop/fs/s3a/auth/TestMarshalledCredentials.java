@@ -273,7 +273,7 @@ public class TestMarshalledCredentials extends HadoopTestBase {
     Assertions.assertThat(read)
         .matches(s -> !s.hasEncryptionContext())
         .hasFieldOrPropertyWithValue("encryptionAlgorithm", ENCRYPTION_ALGORITHM)
-        .hasFieldOrPropertyWithValue("getEncryptionKey", KEY);
+        .hasFieldOrPropertyWithValue("encryptionKey", KEY);
   }
 
   /**

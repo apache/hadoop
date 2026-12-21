@@ -192,6 +192,9 @@ public class TestViewFileSystemHdfs extends ViewFileSystemBaseTest {
 
   @Test
   public void testTrashRootsAfterEncryptionZoneDeletion() throws Exception {
+    // Other tests (e.g. testTrashRoot) may leave the user's home trash on
+    // fsTarget, which would break the exact trash root counts below.
+    fsTarget.delete(new Path(fsTarget.getHomeDirectory(), TRASH_PREFIX), true);
     try {
       final Path zone = new Path("/EZ");
       fsTarget.mkdirs(zone);
@@ -199,6 +202,10 @@ public class TestViewFileSystemHdfs extends ViewFileSystemBaseTest {
       fsTarget.mkdirs(zone1);
 
       DFSTestUtil.createKey("test_key", cluster, CONF);
+      // The client caches a JavaKeyStoreProvider that reads the keystore only
+      // once, so it may not see test_key; use the NameNode's provider instead.
+      cluster.getFileSystem(0).getClient().setKeyProvider(
+          cluster.getNameNode(0).getNamesystem().getProvider());
       HdfsAdmin hdfsAdmin = new HdfsAdmin(cluster.getURI(0), CONF);
       final EnumSet<CreateEncryptionZoneFlag> provisionTrash =
           EnumSet.of(CreateEncryptionZoneFlag.PROVISION_TRASH);

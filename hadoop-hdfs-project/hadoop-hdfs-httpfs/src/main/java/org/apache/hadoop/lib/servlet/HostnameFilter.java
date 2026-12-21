@@ -80,7 +80,7 @@ public class HostnameFilter implements Filter {
           hostname = "???";
         }
       } catch (UnknownHostException ex) {
-        log.warn("Request remote address could not be resolved, {0}", ex.toString(), ex);
+        log.warn("Request remote address could not be resolved, {}", ex.toString(), ex);
         hostname = "???";
       }
       HOSTNAME_TL.set(hostname);

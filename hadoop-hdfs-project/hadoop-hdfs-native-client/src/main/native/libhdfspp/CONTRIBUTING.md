@@ -19,6 +19,10 @@ limitations under the License.
 Libhdfs++ Coding Standards
 ==========================
 
+**Deprecated:** `libhdfspp` is deprecated as of Apache Hadoop 3.5.1 and will be
+removed in Apache Hadoop 3.6.0. Users should migrate to `libhdfs` (JNI-based),
+which is not affected.
+
 * Libhdfs++ Coding Standards
     * Introduction
     * Automated Formatting

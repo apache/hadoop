@@ -17,7 +17,10 @@
  */
 package org.apache.hadoop.yarn.api.records.timelineservice.writer;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.type.TypeFactory;
+import com.fasterxml.jackson.module.jaxb.JaxbAnnotationIntrospector;
 import org.apache.hadoop.yarn.api.records.timeline.TimelineHealth;
 
 import javax.ws.rs.Consumes;
@@ -41,7 +44,10 @@ import java.nio.charset.StandardCharsets;
 @Consumes(MediaType.APPLICATION_JSON)
 public class TimelineHealthWriter implements MessageBodyWriter<TimelineHealth> {
 
-  private ObjectMapper objectMapper = new ObjectMapper();
+  private final ObjectMapper objectMapper = new ObjectMapper()
+      .setAnnotationIntrospector(
+        new JaxbAnnotationIntrospector(TypeFactory.defaultInstance()))
+      .setSerializationInclusion(JsonInclude.Include.NON_NULL);
 
   @Override
   public boolean isWriteable(Class<?> type, Type genericType,

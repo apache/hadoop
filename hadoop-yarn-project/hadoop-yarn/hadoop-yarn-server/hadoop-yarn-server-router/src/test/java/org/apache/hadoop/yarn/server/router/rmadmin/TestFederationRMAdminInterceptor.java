@@ -74,6 +74,7 @@ import org.apache.hadoop.yarn.server.api.protocolrecords.DeleteFederationQueuePo
 import org.apache.hadoop.yarn.server.api.protocolrecords.DeleteFederationQueuePoliciesResponse;
 import org.apache.hadoop.yarn.server.federation.policies.dao.WeightedPolicyInfo;
 import org.apache.hadoop.yarn.server.federation.policies.manager.WeightedLocalityPolicyManager;
+import org.apache.hadoop.yarn.server.federation.store.FederationStateStore;
 import org.apache.hadoop.yarn.server.federation.store.impl.MemoryFederationStateStore;
 import org.apache.hadoop.yarn.server.federation.store.records.SubClusterId;
 import org.apache.hadoop.yarn.server.federation.store.records.SubClusterIdInfo;
@@ -81,6 +82,7 @@ import org.apache.hadoop.yarn.server.federation.store.records.SubClusterPolicyCo
 import org.apache.hadoop.yarn.server.federation.store.records.ApplicationHomeSubCluster;
 import org.apache.hadoop.yarn.server.federation.utils.FederationStateStoreFacade;
 import org.apache.hadoop.yarn.server.federation.utils.FederationStateStoreTestUtil;
+import org.apache.hadoop.yarn.server.router.RouterMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -99,10 +101,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.Random;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Extends the FederationRMAdminInterceptor and overrides methods to provide a
@@ -185,6 +193,25 @@ public class TestFederationRMAdminInterceptor extends BaseRouterRMAdminTest {
   public void tearDown() {
     interceptor.shutdown();
     super.tearDown();
+  }
+
+  @Test
+  public void testShutdownThreadPool() throws Exception {
+    ThreadPoolExecutor executor = interceptor.getExecutorService();
+    try {
+      executor.submit(() -> { }).get(5, TimeUnit.SECONDS);
+      interceptor.shutdown();
+      assertTrue(executor.isShutdown());
+      assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+      interceptor.shutdown();
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void testShutdownBeforeInit() {
+    new FederationRMAdminInterceptor().shutdown();
   }
 
   @Test
@@ -549,9 +576,14 @@ public class TestFederationRMAdminInterceptor extends BaseRouterRMAdminTest {
     labels.add("a");
     pMap.put(nodeId, labels);
 
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    long replaceLabelsBefore = metrics.getNumSucceededReplaceLabelsOnNodeRetrieved();
+    long removeLabelsBefore = metrics.getNumSucceededRemoveFromClusterNodeLabelsRetrieved();
     ReplaceLabelsOnNodeRequest request1 = ReplaceLabelsOnNodeRequest.newInstance(pMap, "SC-1");
     ReplaceLabelsOnNodeResponse response = interceptor.replaceLabelsOnNode(request1);
     assertNotNull(response);
+    assertEquals(replaceLabelsBefore + 1, metrics.getNumSucceededReplaceLabelsOnNodeRetrieved());
+    assertEquals(removeLabelsBefore, metrics.getNumSucceededRemoveFromClusterNodeLabelsRetrieved());
 
     // case2, test the non-exist subCluster.
     ReplaceLabelsOnNodeRequest request2 =
@@ -1017,12 +1049,19 @@ public class TestFederationRMAdminInterceptor extends BaseRouterRMAdminTest {
 
   @Test
   public void testDeleteFederationApplication() throws Exception {
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    int failures = metrics.getDeleteFederationApplicationFailedRetrieved();
+    long successes = metrics.getNumSucceededDeleteFederationApplicationFailedRetrieved();
     ApplicationId applicationId = ApplicationId.newInstance(10, 1);
     DeleteFederationApplicationRequest request1 =
         DeleteFederationApplicationRequest.newInstance(applicationId.toString());
     LambdaTestUtils.intercept(YarnException.class,
         "Application application_10_0001 does not exist.",
         () -> interceptor.deleteFederationApplication(request1));
+    assertEquals(failures + 1,
+        metrics.getDeleteFederationApplicationFailedRetrieved());
+    assertEquals(successes,
+        metrics.getNumSucceededDeleteFederationApplicationFailedRetrieved());
 
     ApplicationId applicationId2 = ApplicationId.newInstance(10, 2);
     SubClusterId homeSubCluster = SubClusterId.newInstance("SC-1");
@@ -1036,6 +1075,10 @@ public class TestFederationRMAdminInterceptor extends BaseRouterRMAdminTest {
     assertNotNull(deleteFederationApplicationResponse);
     assertEquals("applicationId = " + applicationId2 + " delete success.",
         deleteFederationApplicationResponse.getMessage());
+    assertEquals(failures + 1,
+        metrics.getDeleteFederationApplicationFailedRetrieved());
+    assertEquals(successes + 1,
+        metrics.getNumSucceededDeleteFederationApplicationFailedRetrieved());
   }
 
   @Test
@@ -1056,6 +1099,9 @@ public class TestFederationRMAdminInterceptor extends BaseRouterRMAdminTest {
 
   @Test
   public void testDeleteFederationPoliciesByQueues() throws IOException, YarnException {
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    int failures = metrics.getDeleteFederationPoliciesByQueuesRetrieved();
+    long successes = metrics.getNumSucceededDeleteFederationPoliciesByQueuesRetrieved();
     // subClusters
     List<String> subClusterLists = new ArrayList<>();
     subClusterLists.add("SC-1");
@@ -1092,5 +1138,30 @@ public class TestFederationRMAdminInterceptor extends BaseRouterRMAdminTest {
     assertNotNull(deleteResponse);
     String message = deleteResponse.getMessage();
     assertEquals("queues = root.c delete success.", message);
+    assertEquals(failures, metrics.getDeleteFederationPoliciesByQueuesRetrieved());
+    assertEquals(successes + 1,
+        metrics.getNumSucceededDeleteFederationPoliciesByQueuesRetrieved());
+  }
+
+  @Test
+  public void testDeleteFederationPoliciesFailureMetrics() throws Exception {
+    FederationStateStore failingStore = mock(FederationStateStore.class);
+    when(failingStore.deletePoliciesConfigurations(any()))
+        .thenThrow(new YarnException("Cannot delete policies"));
+    facade.reinitialize(failingStore, getConf());
+    RouterMetrics metrics = RouterMetrics.getMetrics();
+    int failures = metrics.getDeleteFederationPoliciesByQueuesRetrieved();
+    long successes = metrics.getNumSucceededDeleteFederationPoliciesByQueuesRetrieved();
+    DeleteFederationQueuePoliciesRequest request =
+        DeleteFederationQueuePoliciesRequest.newInstance(
+            Collections.singletonList("root.a"));
+
+    LambdaTestUtils.intercept(YarnException.class, "Cannot delete policies",
+        () -> interceptor.deleteFederationPoliciesByQueues(request));
+
+    assertEquals(failures + 1,
+        metrics.getDeleteFederationPoliciesByQueuesRetrieved());
+    assertEquals(successes,
+        metrics.getNumSucceededDeleteFederationPoliciesByQueuesRetrieved());
   }
 }

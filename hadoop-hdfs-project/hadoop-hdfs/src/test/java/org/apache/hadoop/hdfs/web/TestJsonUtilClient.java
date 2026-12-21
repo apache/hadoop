@@ -21,6 +21,8 @@ import org.apache.hadoop.fs.BlockLocation;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.util.JsonSerialization;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,7 +30,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TestJsonUtilClient {
   @Test
@@ -64,5 +68,20 @@ public class TestJsonUtilClient {
     assertEquals(1, deserializedBlockLocations.length);
     assertEquals(blockLocation.toString(),
         deserializedBlockLocations[0].toString());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"application/json",
+      "application/json;charset=UTF-8", "Application/JSON",
+      "application/*", "*/*"})
+  public void testJsonCompatible(String contentType) {
+    assertTrue(JsonUtilClient.isJsonCompatible(contentType));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"text/html", "text/plain", "application/xml",
+      "application", "*", "*/", ""})
+  public void testNotJsonCompatible(String contentType) {
+    assertFalse(JsonUtilClient.isJsonCompatible(contentType));
   }
 }

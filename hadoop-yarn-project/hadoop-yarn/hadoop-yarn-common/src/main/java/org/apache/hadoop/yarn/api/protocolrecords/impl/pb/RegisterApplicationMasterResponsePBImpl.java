@@ -163,7 +163,7 @@ public class RegisterApplicationMasterResponsePBImpl extends
   @Override
   public void setMaximumResourceCapability(Resource capability) {
     maybeInitBuilder();
-    if(maximumResourceCapability == null) {
+    if (capability == null) {
       builder.clearMaximumCapability();
     }
     this.maximumResourceCapability = capability;
@@ -538,7 +538,8 @@ public class RegisterApplicationMasterResponsePBImpl extends
 
   @Override
   public void setResourceTypes(List<ResourceTypeInfo> types) {
-    if (resourceTypeInfo == null) {
+    maybeInitBuilder();
+    if (types == null) {
       builder.clearResourceTypes();
     }
     this.resourceTypeInfo = types;

@@ -162,7 +162,7 @@ public class GetAttributesToNodesRequestPBImpl
   @Override
   public void setNodeAttributes(Set<NodeAttributeKey> attributes) {
     maybeInitBuilder();
-    if (nodeAttributes == null) {
+    if (attributes == null) {
       builder.clearNodeAttributes();
     }
     this.nodeAttributes = attributes;

@@ -25,6 +25,8 @@ import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import javax.ws.rs.client.Client;
+import javax.ws.rs.ext.MessageBodyReader;
+import javax.ws.rs.ext.MessageBodyWriter;
 import org.glassfish.jersey.client.ClientProperties;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
 import org.apache.hadoop.yarn.api.records.YarnApplicationState;
@@ -38,6 +40,9 @@ import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ResourceRequestI
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.AppAttemptInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ApplicationStatisticsInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.StatisticsItemInfo;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.ExcludeRootJSONProvider;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.IncludeRootJSONProvider;
+import org.apache.hadoop.yarn.server.resourcemanager.webapp.jsonprovider.JsonProviderFeature;
 import org.apache.hadoop.yarn.server.uam.UnmanagedApplicationManager;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -231,6 +236,7 @@ public class TestRouterWebServiceUtil {
 
     int value = 1000;
     setAppInfoRunning(am, value);
+    am.setReservedVCores(2);
 
     apps.add(am);
 
@@ -240,6 +246,7 @@ public class TestRouterWebServiceUtil {
     apps.add(uam1);
 
     setAppInfoRunning(uam1, value);
+    uam1.setReservedVCores(3);
 
     AppInfo uam2 = new AppInfo();
     uam2.setAppId(APPID2.toString());
@@ -247,6 +254,7 @@ public class TestRouterWebServiceUtil {
     apps.add(uam2);
 
     setAppInfoRunning(uam2, value);
+    uam2.setReservedVCores(5);
 
     // in this case the result does not change if we enable partial result
     AppsInfo result = RouterWebServiceUtil.mergeAppsInfo(apps.getApps(), false);
@@ -260,7 +268,7 @@ public class TestRouterWebServiceUtil {
     assertEquals(value * 3, app.getAllocatedMB());
     assertEquals(value * 3, app.getAllocatedVCores());
     assertEquals(value * 3, app.getReservedMB());
-    assertEquals(value * 3, app.getReservedVCores());
+    assertEquals(10, app.getReservedVCores());
     assertEquals(value * 3, app.getRunningContainers());
     assertEquals(value * 3, app.getMemorySeconds());
     assertEquals(value * 3, app.getVcoreSeconds());
@@ -735,6 +743,28 @@ public class TestRouterWebServiceUtil {
     assertEquals(30000, readTimeOut03);
     assertEquals(30000, connectTimeOut03);
     client03.close();
+
+    // Case4, the client reads and writes JSON as the RM web services do:
+    // the MOXy providers must be registered with the RM's priorities.
+    YarnConfiguration configuration4 = new YarnConfiguration();
+    Client client04 = RouterWebServiceUtil.createJerseyClient(configuration4);
+    assertTrue(client04.getConfiguration().isRegistered(IncludeRootJSONProvider.class),
+        "IncludeRootJSONProvider must be registered");
+    assertTrue(client04.getConfiguration().isRegistered(ExcludeRootJSONProvider.class),
+        "ExcludeRootJSONProvider must be registered");
+    assertEquals(Integer.valueOf(JsonProviderFeature.INCLUDE_ROOT_PRIORITY),
+        client04.getConfiguration().getContracts(IncludeRootJSONProvider.class)
+            .get(MessageBodyReader.class));
+    assertEquals(Integer.valueOf(JsonProviderFeature.INCLUDE_ROOT_PRIORITY),
+        client04.getConfiguration().getContracts(IncludeRootJSONProvider.class)
+            .get(MessageBodyWriter.class));
+    assertEquals(Integer.valueOf(JsonProviderFeature.EXCLUDE_ROOT_PRIORITY),
+        client04.getConfiguration().getContracts(ExcludeRootJSONProvider.class)
+            .get(MessageBodyReader.class));
+    assertEquals(Integer.valueOf(JsonProviderFeature.EXCLUDE_ROOT_PRIORITY),
+        client04.getConfiguration().getContracts(ExcludeRootJSONProvider.class)
+            .get(MessageBodyWriter.class));
+    client04.close();
   }
 
   @Test

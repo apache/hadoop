@@ -161,7 +161,7 @@ public class TestBlockTokenWithShortCircuitRead {
 
   private void checkSlotsAfterSSRWithTokenExpiration(
       ShortCircuitCache cache, DatanodeInfo datanode, FSDataInputStream in,
-      Token<BlockTokenIdentifier> myToken) throws IOException {
+      Token<BlockTokenIdentifier> myToken) throws Exception {
     // wait token expiration
     while (!SecurityTestUtil.isBlockTokenExpired(myToken)) {
       try {
@@ -179,7 +179,16 @@ public class TestBlockTokenWithShortCircuitRead {
 
   private void checkShmAndSlots(ShortCircuitCache cache,
       final DatanodeInfo datanode,
-      final int expectedSlotCnt) throws IOException {
+      final int expectedSlotCnt) throws Exception {
+    // Slots of closed replicas are freed asynchronously by the
+    // ShortCircuitCache releaser thread, so wait for them to go away.
+    GenericTestUtils.waitFor(() -> {
+      try {
+        return countSlots(cache, datanode) == expectedSlotCnt;
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }, 10, 10000);
     cache.getDfsClientShmManager().visit(new Visitor() {
       @Override
       public void visit(HashMap<DatanodeInfo, PerDatanodeVisitorInfo> info) {
@@ -198,5 +207,23 @@ public class TestBlockTokenWithShortCircuitRead {
         assertEquals(expectedSlotCnt, slotCnt);
       }
     });
+  }
+
+  private static int countSlots(ShortCircuitCache cache,
+      final DatanodeInfo datanode) throws IOException {
+    final int[] slotCnt = {0};
+    cache.getDfsClientShmManager().visit(info -> {
+      PerDatanodeVisitorInfo vinfo = info.get(datanode);
+      if (vinfo == null) {
+        return;
+      }
+      for (DfsClientShm shm : vinfo.notFull.values()) {
+        for (Iterator<Slot> iter = shm.slotIterator(); iter.hasNext();) {
+          iter.next();
+          slotCnt[0]++;
+        }
+      }
+    });
+    return slotCnt[0];
   }
 }

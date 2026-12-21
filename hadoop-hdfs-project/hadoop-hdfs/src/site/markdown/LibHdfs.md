@@ -22,6 +22,8 @@ Overview
 
 libhdfs is a JNI based C API for Hadoop's Distributed File System (HDFS). It provides C APIs to a subset of the HDFS APIs to manipulate HDFS files and the filesystem. libhdfs is part of the Hadoop distribution and comes pre-compiled in `$HADOOP_HDFS_HOME/lib/native/libhdfs.so` . libhdfs is compatible with Windows and can be built on Windows by running `mvn compile` within the `hadoop-hdfs-project/hadoop-hdfs` directory of the source tree.
 
+Note: `libhdfspp` (`libhdfs++`), the pure C++ HDFS client, is deprecated as of Apache Hadoop 3.5.1 and will be removed in 3.6.0. `libhdfs` (JNI-based) is not affected and remains the recommended C/C++ client.
+
 The APIs
 --------
 

@@ -20,35 +20,63 @@
 name: "Build"
 
 # Security: write privileges are safe since this is triggered
-# only by `push` (implying user has write access).
+# only by `push` or `workflow_dispatch` (both imply user has write access).
+#
+# fork_ci_status.yml mirrors this workflow's runs in a contributor's fork as
+# the "Build" check on their upstream PR. `workflow_dispatch` lets the
+# contributor rerun it on the PR branch without pushing a new commit. GitHub
+# only offers the dispatch once the fork's default branch contains this
+# version of the workflow, so the contributor must sync their fork's trunk
+# first. See .github/pr-build-check.md.
 on:
   push:
     branches:
       - "**"
+  workflow_dispatch:
 
 jobs:
-  default:
+  ubuntu_24-java17-build:
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
+    with:
+      java: 17
+      os: ubuntu_24
+      jobs: '[ "build" ]'
+      write-java-cache: true
+      save-build-artifacts: true
 
-  rockylinux-8-java21-build-only:
+  ubuntu_24-java17-test:
+    needs:
+      - ubuntu_24-java17-build
+    permissions:
+      # GitHub validates the reusable workflow's permissions even when
+      # the build-image job is skipped. See actions/runner#4151.
+      packages: write
+    uses: ./.github/workflows/tmpl_build_and_test.yml
+    with:
+      java: 17
+      os: ubuntu_24
+      jobs: '[ "test" ]'
+
+  rockylinux-8-java21-build:
+    needs:
+      - ubuntu_24-java17-build
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
     with:
       java: 21
       os: rockylinux_8
-      jobs: '[ "build-only" ]'
+      jobs: '[ "build" ]'
 
-  debian-13-java25-build-only:
+  debian-13-java25-build:
+    needs:
+      - ubuntu_24-java17-build
     permissions:
       packages: write
-    name: Run
     uses: ./.github/workflows/tmpl_build_and_test.yml
     with:
       java: 25
       os: debian_13
-      jobs: '[ "build-only" ]'
+      jobs: '[ "build" ]'

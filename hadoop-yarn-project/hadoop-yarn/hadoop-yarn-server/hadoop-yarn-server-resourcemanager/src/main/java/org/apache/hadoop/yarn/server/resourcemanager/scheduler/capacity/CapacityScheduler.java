@@ -34,6 +34,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.yarn.server.resourcemanager.RMCriticalThreadUncaughtExceptionHandler;
@@ -46,6 +47,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
+import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.classification.InterfaceAudience.LimitedPrivate;
 import org.apache.hadoop.classification.InterfaceStability.Evolving;
 import org.apache.hadoop.conf.Configurable;
@@ -550,16 +552,13 @@ public class CapacityScheduler extends
   static void schedule(CapacityScheduler cs) throws InterruptedException{
     // First randomize the start point
     int current = 0;
-    Collection<FiCaSchedulerNode> nodes = cs.nodeTracker.getAllNodes();
 
-    // If nodes size is 0 (when there are no node managers registered,
-    // we can return from here itself.
-    int nodeSize = nodes.size();
-    if(nodeSize == 0) {
-      return;
-    }
-
-    if (!cs.multiNodePlacementEnabled) {
+    if (!cs.isMultiNodePlacementEnabled()) {
+      Collection<FiCaSchedulerNode> nodes = cs.nodeTracker.getAllNodes();
+      int nodeSize = nodes.size();
+      if (nodeSize == 0) {
+        return;
+      }
       int start = random.nextInt(nodeSize);
 
       boolean printSkippedNodeLogging = isPrintSkippedNodeLogging(cs);
@@ -591,6 +590,9 @@ public class CapacityScheduler extends
         cs.printedVerboseLoggingForAsyncScheduling = true;
       }
     } else {
+      if (cs.nodeTracker.nodeCount() == 0) {
+        return;
+      }
       // Get all partitions
       List<String> partitions = cs.nodeTracker.getPartitions();
       int partitionSize = partitions.size();
@@ -3463,6 +3465,23 @@ public class CapacityScheduler extends
   @Override
   public boolean isConfigurationMutable() {
     return csConfProvider instanceof MutableConfigurationProvider;
+  }
+
+  /**
+   * Runs a read-only action under the scheduler read lock, so that it sees
+   * the queues, nodes and their state as one consistent snapshot.
+   * @param action the action, which must not take the scheduler write lock
+   * @param <T> type of the result
+   * @return the result of the action
+   */
+  @InterfaceAudience.Private
+  public <T> T callUnderReadLock(Supplier<T> action) {
+    readLock.lock();
+    try {
+      return action.get();
+    } finally {
+      readLock.unlock();
+    }
   }
 
   @Override

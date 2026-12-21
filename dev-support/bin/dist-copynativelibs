@@ -117,15 +117,6 @@ for i in "$@"; do
     --snappylibbundle=*)
       SNAPPYLIBBUNDLE=${i#*=}
     ;;
-    --zstdbinbundle=*)
-      ZSTDBINBUNDLE=${i#*=}
-    ;;
-     --zstdlib=*)
-      ZSTDLIB=${i#*=}
-    ;;
-    --zstdlibbundle=*)
-      ZSTDLIBBUNDLE=${i#*=}
-    ;;
 
   esac
 done
@@ -151,8 +142,6 @@ if [[ -d "${LIB_DIR}" ]]; then
 
   bundle_native_lib "${SNAPPYLIBBUNDLE}" "snappy.lib" "libsnappy." "${SNAPPYLIB}"
 
-  bundle_native_lib "${ZSTDLIBBUNDLE}" "zstd.lib" "libzstd." "${ZSTDLIB}"
-
   bundle_native_lib "${OPENSSLLIBBUNDLE}" "openssl.lib" "libcrypto." "${OPENSSLLIB}"
 
   bundle_native_lib "${ISALBUNDLE}" "isal.lib" "libisal." "${ISALLIB}"
@@ -172,8 +161,6 @@ if [[ -d "${BIN_DIR}" && $(ls -A "${BIN_DIR}") ]] ; then
     echo "Bundling bin files failed"
     exit 1
   fi
-
-  bundle_native_bin "${ZSTDBINBUNDLE}" "${ZSTDLIBBUNDLE}" "zstd.lib" "zstd" "${ZSTDLIB}"
 
   bundle_native_bin "${OPENSSLBINBUNDLE}" "${OPENSSLLIBBUNDLE}" "openssl.lib" "crypto" "${OPENSSLLIB}"
 

@@ -144,6 +144,9 @@ abstract class BlockReconstructionWork {
    * Add reconstruction task into a source datanode.
    *
    * @param numberReplicas replica details
+   * @return true if work was scheduled, in which case {@link #getTargets()}
+   *         must be nonempty and contain only targets assigned work; false if
+   *         none was scheduled
    */
   abstract boolean addTaskToDatanode(NumberReplicas numberReplicas);
 }

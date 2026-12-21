@@ -46,7 +46,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -315,12 +315,16 @@ public class TestBPOfferService {
   @Test
   public void testMissBlocksWhenReregister() throws Exception {
     BPOfferService bpos = setupBPOSForNNs(mockNN1, mockNN2);
-    bpos.start();
     int totalTestBlocks = 4000;
     Thread addNewBlockThread = null;
     final AtomicInteger count = new AtomicInteger(0);
     DataNodeFaultInjector prevDNFaultInjector = null;
-    Set<Long> blocks = new TreeSet<>();
+    // Written by the BPServiceActor thread, read by the test thread.
+    Set<Long> blocks = ConcurrentHashMap.newKeySet();
+    // Stub before the actors start: Mockito stubbing is not safe while other
+    // threads are calling the same mock.
+    countBlockReportItems(FAKE_BLOCK, mockNN1, blocks);
+    bpos.start();
     try {
       waitForBothActors(bpos);
       waitForInitialization(bpos);
@@ -336,7 +340,6 @@ public class TestBPOfferService {
         }
       });
 
-      countBlockReportItems(FAKE_BLOCK, mockNN1, blocks);
       addNewBlockThread = new Thread(() -> {
         for (int i = 0; i < totalTestBlocks; i++) {
           SimulatedFSDataset fsDataset = (SimulatedFSDataset) mockFSDataset;
@@ -537,6 +540,12 @@ public class TestBPOfferService {
     Mockito.doReturn(DataNodeMetrics.create(conf, "fake dn")).
       when(mockDn).getMetrics();
     final AtomicInteger count = new AtomicInteger();
+    final AtomicBoolean initDone = new AtomicBoolean(false);
+    // Do not re-stub mockDn from inside the answer: the other actor thread may
+    // be calling mockDn at the same time, and Mockito stubbing is not safe
+    // while other threads are calling the same mock.
+    Mockito.doAnswer(invocation -> initDone.get() ? mockFSDataset : null)
+        .when(mockDn).getFSDataset();
     Mockito.doAnswer(new Answer<Void>() {
       @Override
       public Void answer(InvocationOnMock invocation) throws Throwable {
@@ -544,7 +553,7 @@ public class TestBPOfferService {
           throw new IOException("faked initBlockPool exception");
         }
         // The initBlockPool is called again. Now mock init is done.
-        Mockito.doReturn(mockFSDataset).when(mockDn).getFSDataset();
+        initDone.set(true);
         return null;
       }
     }).when(mockDn).initBlockPool(Mockito.any(BPOfferService.class));
@@ -810,6 +819,12 @@ public class TestBPOfferService {
   @Test
   public void testReportBadBlockWhenStandbyNNTimesOut() throws Exception {
     BPOfferService bpos = setupBPOSForNNs(mockNN1, mockNN2);
+    // Stub before the actors start: Mockito stubbing is not safe while other
+    // threads are calling the same mock.
+    Mockito.doAnswer(new BPOfferServiceSynchronousCallAnswer(0))
+        .when(mockNN1).reportBadBlocks(Mockito.any());
+    Mockito.doAnswer(new BPOfferServiceSynchronousCallAnswer(1))
+        .when(mockNN2).reportBadBlocks(Mockito.any());
     bpos.start();
     try {
       waitForInitialization(bpos);
@@ -820,10 +835,6 @@ public class TestBPOfferService {
       bpos.triggerHeartbeatForTests();
       // Now mockNN1 is acting like active namenode and mockNN2 as Standby
       assertSame(mockNN1, bpos.getActiveNN());
-      Mockito.doAnswer(new BPOfferServiceSynchronousCallAnswer(0))
-         .when(mockNN1).reportBadBlocks(Mockito.any());
-      Mockito.doAnswer(new BPOfferServiceSynchronousCallAnswer(1))
-         .when(mockNN2).reportBadBlocks(Mockito.any());
       bpos.reportBadBlocks(FAKE_BLOCK, mockFSDataset.getVolume(FAKE_BLOCK)
           .getStorageID(), mockFSDataset.getVolume(FAKE_BLOCK)
           .getStorageType());
@@ -850,6 +861,14 @@ public class TestBPOfferService {
   @Test
   public void testTrySendErrorReportWhenStandbyNNTimesOut() throws Exception {
     BPOfferService bpos = setupBPOSForNNs(mockNN1, mockNN2);
+    // Stub before the actors start: Mockito stubbing is not safe while other
+    // threads are calling the same mock.
+    Mockito.doAnswer(new BPOfferServiceSynchronousCallAnswer(0))
+        .when(mockNN1).errorReport(Mockito.any(),
+        Mockito.anyInt(), Mockito.anyString());
+    Mockito.doAnswer(new BPOfferServiceSynchronousCallAnswer(1))
+        .when(mockNN2).errorReport(Mockito.any(),
+        Mockito.anyInt(), Mockito.anyString());
     bpos.start();
     try {
       waitForInitialization(bpos);
@@ -860,12 +879,6 @@ public class TestBPOfferService {
       bpos.triggerHeartbeatForTests();
       // Now mockNN1 is acting like active namenode and mockNN2 as Standby
       assertSame(mockNN1, bpos.getActiveNN());
-      Mockito.doAnswer(new BPOfferServiceSynchronousCallAnswer(0))
-          .when(mockNN1).errorReport(Mockito.any(),
-          Mockito.anyInt(), Mockito.anyString());
-      Mockito.doAnswer(new BPOfferServiceSynchronousCallAnswer(1))
-          .when(mockNN2).errorReport(Mockito.any(),
-          Mockito.anyInt(), Mockito.anyString());
       String errorString = "Can't send invalid block " + FAKE_BLOCK;
       bpos.trySendErrorReport(DatanodeProtocol.INVALID_BLOCK, errorString);
       bpos.trySendErrorReport(DatanodeProtocol.INVALID_BLOCK, errorString);
@@ -889,6 +902,17 @@ public class TestBPOfferService {
   public void testTrySendErrorReportWhenNNThrowsIOException() 
       throws Exception {
     BPOfferService bpos = setupBPOSForNNs(mockNN1, mockNN2);
+    // Throw an IOException when this function is first called which will
+    // in turn add that errorReport back to the bpThreadQueue and let it
+    // process the next time.
+    // Stub before the actors start: Mockito stubbing is not safe while other
+    // threads are calling the same mock.
+    Mockito.doThrow(new IOException("Throw IOException in the first call."))
+        .doAnswer((Answer<Void>) invocation -> {
+          secondCallTime = Time.now();
+          return null;
+        }).when(mockNN1).errorReport(Mockito.any(DatanodeRegistration.class),
+        Mockito.anyInt(), Mockito.anyString());
     bpos.start();
     try {
       waitForInitialization(bpos);
@@ -899,15 +923,6 @@ public class TestBPOfferService {
       bpos.triggerHeartbeatForTests();
       // Now mockNN1 is acting like active namenode and mockNN2 as Standby
       assertSame(mockNN1, bpos.getActiveNN());
-      // Throw an IOException when this function is first called which will
-      // in turn add that errorReport back to the bpThreadQueue and let it
-      // process the next time.
-      Mockito.doThrow(new IOException("Throw IOException in the first call."))
-          .doAnswer((Answer<Void>) invocation -> {
-            secondCallTime = Time.now();
-            return null;
-          }).when(mockNN1).errorReport(Mockito.any(DatanodeRegistration.class),
-          Mockito.anyInt(), Mockito.anyString());
       String errorString = "Can't send invalid block " + FAKE_BLOCK;
       bpos.trySendErrorReport(DatanodeProtocol.INVALID_BLOCK, errorString);
       GenericTestUtils.waitFor(() -> secondCallTime != 0, 100, 20000);
@@ -929,6 +944,19 @@ public class TestBPOfferService {
   public void testReportBadBlocksWhenNNThrowsStandbyException()
       throws Exception {
     BPOfferService bpos = setupBPOSForNNs(mockNN1, mockNN2);
+    // Stub before the actors start: Mockito stubbing is not safe while other
+    // threads are calling the same mock.
+    // Return nothing when active Active Namenode calls reportBadBlocks
+    Mockito.doNothing().when(mockNN1).reportBadBlocks
+        (Mockito.any(LocatedBlock[].class));
+
+    RemoteException re = new RemoteException(StandbyException.class.
+        getName(), "Operation category WRITE is not supported in state "
+        + "standby", RpcErrorCodeProto.ERROR_APPLICATION);
+    // Return StandbyException wrapped in RemoteException when Standby NN
+    // calls reportBadBlocks
+    Mockito.doThrow(re).when(mockNN2).reportBadBlocks
+        (Mockito.any(LocatedBlock[].class));
     bpos.start();
     try {
       waitForInitialization(bpos);
@@ -939,17 +967,6 @@ public class TestBPOfferService {
       bpos.triggerHeartbeatForTests();
       // Now mockNN1 is acting like active namenode and mockNN2 as Standby
       assertSame(mockNN1, bpos.getActiveNN());
-      // Return nothing when active Active Namenode calls reportBadBlocks
-      Mockito.doNothing().when(mockNN1).reportBadBlocks
-          (Mockito.any(LocatedBlock[].class));
-
-      RemoteException re = new RemoteException(StandbyException.class.
-          getName(), "Operation category WRITE is not supported in state "
-          + "standby", RpcErrorCodeProto.ERROR_APPLICATION);
-      // Return StandbyException wrapped in RemoteException when Standby NN
-      // calls reportBadBlocks
-      Mockito.doThrow(re).when(mockNN2).reportBadBlocks
-          (Mockito.any(LocatedBlock[].class));
 
       bpos.reportBadBlocks(FAKE_BLOCK, mockFSDataset.getVolume(FAKE_BLOCK)
           .getStorageID(), mockFSDataset.getVolume(FAKE_BLOCK)
@@ -977,6 +994,30 @@ public class TestBPOfferService {
   @Test
   public void testIBRClearanceForStandbyOnReRegister() throws Exception {
     final BPOfferService bpos = setupBPOSForNNs(mockNN1, mockNN2);
+    // Stub before the actors start: Mockito stubbing is not safe while other
+    // threads are calling the same mock.
+    // Return nothing when active Active Namenode gets IBRs
+    Mockito.doNothing().when(mockNN1).blockReceivedAndDeleted(
+        Mockito.any(DatanodeRegistration.class), Mockito.anyString(), Mockito
+            .any(StorageReceivedDeletedBlocks[].class));
+
+    final IOException re = new IOException(
+        "Standby NN is currently not able to process IBR");
+
+    final AtomicBoolean ibrReported = new AtomicBoolean(false);
+    // throw exception for standby when first IBR is receieved
+    Mockito.doAnswer(new Answer<Void>() {
+      @Override
+      public Void answer(InvocationOnMock invocation) throws Throwable {
+        ibrReported.set(true);
+        throw re;
+      }
+    }).when(mockNN2).blockReceivedAndDeleted(
+        Mockito.any(DatanodeRegistration.class), Mockito.anyString(), Mockito
+            .any(StorageReceivedDeletedBlocks[].class));
+
+    DatanodeStorage storage = Mockito.mock(DatanodeStorage.class);
+    Mockito.doReturn(storage).when(mockFSDataset).getStorage("storage0");
     bpos.start();
     try {
       waitForInitialization(bpos);
@@ -987,28 +1028,6 @@ public class TestBPOfferService {
       bpos.triggerHeartbeatForTests();
       // Now mockNN1 is acting like active namenode and mockNN2 as Standby
       assertSame(mockNN1, bpos.getActiveNN());
-      // Return nothing when active Active Namenode gets IBRs
-      Mockito.doNothing().when(mockNN1).blockReceivedAndDeleted(
-          Mockito.any(DatanodeRegistration.class), Mockito.anyString(), Mockito
-              .any(StorageReceivedDeletedBlocks[].class));
-
-      final IOException re = new IOException(
-          "Standby NN is currently not able to process IBR");
-
-      final AtomicBoolean ibrReported = new AtomicBoolean(false);
-      // throw exception for standby when first IBR is receieved
-      Mockito.doAnswer(new Answer<Void>() {
-        @Override
-        public Void answer(InvocationOnMock invocation) throws Throwable {
-          ibrReported.set(true);
-          throw re;
-        }
-      }).when(mockNN2).blockReceivedAndDeleted(
-          Mockito.any(DatanodeRegistration.class), Mockito.anyString(), Mockito
-              .any(StorageReceivedDeletedBlocks[].class));
-
-      DatanodeStorage storage = Mockito.mock(DatanodeStorage.class);
-      Mockito.doReturn(storage).when(mockFSDataset).getStorage("storage0");
       // Add IBRs
       bpos.notifyNamenodeReceivedBlock(FAKE_BLOCK, null, "storage0", false);
       // Send heartbeat so that the BpServiceActor can send IBR to
@@ -1068,12 +1087,12 @@ public class TestBPOfferService {
 
     assertNull(bpos.getActiveNN());
 
-    // Change mock so getNamespaceInfo() will include HAServiceState
-    Mockito.doReturn(new NamespaceInfo(1, FAKE_CLUSTERID, FAKE_BPID, 0,
-        HAServiceState.ACTIVE)).when(mockNN1).versionRequest();
+    // A NamespaceInfo that includes HAServiceState. Build it directly rather
+    // than re-stubbing mockNN1, which the running actors may be calling.
+    nsInfo = new NamespaceInfo(1, FAKE_CLUSTERID, FAKE_BPID, 0,
+        HAServiceState.ACTIVE);
 
     // Update the bpos NamespaceInfo
-    nsInfo = mockNN1.versionRequest();
     bpos.verifyAndSetNamespaceInfo(actor, nsInfo);
 
     assertNotNull(bpos.getActiveNN());
@@ -1085,6 +1104,12 @@ public class TestBPOfferService {
   public void testRefreshNameNodes() throws Exception {
 
     BPOfferService bpos = setupBPOSForNNs(mockDn, mockNN1, mockNN2);
+    // The standby added by refreshNNList() below. Stub before the actors
+    // start: Mockito stubbing is not safe while other threads are calling
+    // the same mock, and the actors call mockDn all the time.
+    DatanodeProtocolClientSideTranslatorPB mockNN3 = setupNNMock(2);
+    Mockito.doReturn(mockNN3).when(mockDn)
+        .connectToNN(Mockito.eq(new InetSocketAddress(2)));
 
     bpos.start();
     try {
@@ -1113,10 +1138,6 @@ public class TestBPOfferService {
       assertEquals(FAKE_BLOCK.getLocalBlock(), ret[0].getBlock());
 
       // add new standby
-      DatanodeProtocolClientSideTranslatorPB mockNN3 = setupNNMock(2);
-      Mockito.doReturn(mockNN3).when(mockDn)
-          .connectToNN(Mockito.eq(new InetSocketAddress(2)));
-
       ArrayList<InetSocketAddress> addrs = new ArrayList<>();
       ArrayList<InetSocketAddress> lifelineAddrs = new ArrayList<>(
           addrs.size());

@@ -31,9 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests for {@link IncrementalBlockReportManager}'s OOM protection: the
- * pending-block-count cap enforced via
- * {@link IncrementalBlockReportManager#clearIBRsIfNeeded()}.
+ * Unit tests for pending block accounting and queue overflow.
  */
 public class TestIncrementalBlockReportManager {
 
@@ -93,8 +91,7 @@ public class TestIncrementalBlockReportManager {
   }
 
   /**
-   * When the pending block count reaches the configured cap,
-   * {@code clearIBRsIfNeeded()} must clear the queue and report that it did.
+   * Reaching the cap clears the queue and requests a full block report.
    */
   @Test
   public void testClearOnSizeCap() {
@@ -104,17 +101,15 @@ public class TestIncrementalBlockReportManager {
 
     // Below the cap: nothing should be cleared.
     addBlocks(ibr, storage, 0, (int) cap - 1);
-    assertFalse(ibr.clearIBRsIfNeeded(),
-        "Queue below cap must not be cleared");
     assertEquals(cap - 1, ibr.getPendingBlockCount());
+    assertFalse(ibr.takeFullBlockReportRequest());
 
-    // Reach the cap: the queue must be cleared.
+    // Reach the cap while adding blocks, without the service actor running.
     addBlocks(ibr, storage, 1000, 1);
-    assertEquals(cap, ibr.getPendingBlockCount());
-    assertTrue(ibr.clearIBRsIfNeeded(),
-        "Queue at cap must be cleared");
     assertEquals(0, ibr.getPendingBlockCount(),
         "Queue must be empty after clearing");
+    assertTrue(ibr.takeFullBlockReportRequest());
+    assertFalse(ibr.takeFullBlockReportRequest());
   }
 
   /**
@@ -126,8 +121,7 @@ public class TestIncrementalBlockReportManager {
     IncrementalBlockReportManager ibr =
         new IncrementalBlockReportManager(0, 0, mockMetrics);
     addBlocks(ibr, storage, 0, 5000);
-    assertFalse(ibr.clearIBRsIfNeeded(),
-        "With the cap disabled the queue must never be cleared");
     assertEquals(5000, ibr.getPendingBlockCount());
+    assertFalse(ibr.takeFullBlockReportRequest());
   }
 }

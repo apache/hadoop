@@ -19,6 +19,9 @@
 /**
 \mainpage libhdfs++
 
+@deprecated libhdfspp is deprecated as of Apache Hadoop 3.5.1 and will be
+removed in Apache Hadoop 3.6.0. Users should migrate to libhdfs (JNI-based).
+
 libhdfs++ is a modern implementation of HDFS client in C++11. It is
 optimized for the Massive Parallel Processing (MPP) applications that
 access thousands of files concurrently in HDFS.

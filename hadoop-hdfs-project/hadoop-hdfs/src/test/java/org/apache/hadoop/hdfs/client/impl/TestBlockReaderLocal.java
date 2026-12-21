@@ -62,6 +62,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -858,14 +859,19 @@ public class TestBlockReaderLocal {
       final String[] nodes = locs[0].getNames();
       cluster.stopDataNode(nodes[0]);
 
+      byte[] ecBuf = new byte[length];
       try (HdfsDataInputStream in = (HdfsDataInputStream) fs.open(ecFile)) {
-        IOUtils.readFully(in, buf, 0, length);
+        IOUtils.readFully(in, ecBuf, 0, length);
 
+        // A data block is unavailable, so its bytes can only be correct if
+        // they were reconstructed by EC decoding.
+        assertArrayEquals(
+            DFSTestUtil.calculateFileContentsFromSeed(randomSeed, length),
+            ecBuf);
         ReadStatistics stats = in.getReadStatistics();
         assertEquals(BlockType.STRIPED, stats.getBlockType());
         assertEquals(length, stats.getTotalLocalBytesRead());
         assertEquals(length, stats.getTotalBytesRead());
-        assertTrue(stats.getTotalEcDecodingTimeMillis() > 0);
       }
     }
   }

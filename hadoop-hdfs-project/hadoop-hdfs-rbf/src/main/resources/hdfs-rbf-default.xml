@@ -77,23 +77,6 @@
   </property>
 
   <property>
-    <name>dfs.federation.router.async.rpc.responder.count</name>
-    <value>10</value>
-    <description>
-      For those nameservices not in dfs.federation.router.async.rpc.ns.handler.count configuration entry,
-      use this value as the asynchronous handler thread counts.
-    </description>
-  </property>
-
-  <property>
-    <name>dfs.federation.router.async.rpc.responder.count</name>
-    <value>10</value>
-    <description>
-      The thread counts of async responder executor.
-    </description>
-  </property>
-
-  <property>
     <name>dfs.federation.router.rpc-address</name>
     <value>0.0.0.0:8888</value>
     <description>
@@ -151,6 +134,8 @@
     <value>10</value>
     <description>
       The number of async handler for the router to handle RPC client requests.
+      For those nameservices not in dfs.federation.router.async.rpc.ns.handler.count configuration entry,
+      use this value as the asynchronous handler thread counts.
     </description>
   </property>
 

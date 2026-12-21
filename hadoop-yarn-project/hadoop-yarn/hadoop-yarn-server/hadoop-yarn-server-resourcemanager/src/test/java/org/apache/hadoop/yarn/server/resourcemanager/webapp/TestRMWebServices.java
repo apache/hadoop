@@ -90,6 +90,7 @@ import org.apache.hadoop.yarn.server.resourcemanager.scheduler.QueueMetrics;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.ResourceScheduler;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.CapacityScheduler;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.CapacitySchedulerConfigGeneratorForTest;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.CapacitySchedulerConfiguration;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.TestCapacitySchedulerConfigValidator;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.conf.MutableCSConfigurationProvider;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.fair.FairScheduler;
@@ -397,6 +398,24 @@ public class TestRMWebServices extends JerseyTestBase {
         response.getMediaType().toString());
     JSONObject json = response.readEntity(JSONObject.class);
     verifyClusterMetricsJSON(json);
+  }
+
+  @Test
+  public void testClusterMetricsUtilizedMemory() throws Exception {
+    WebTarget r = targetWithJsonObject();
+    ClusterMetrics clusterMetrics = ClusterMetrics.getMetrics();
+    long previousUtilizedMB = clusterMetrics.getUtilizedMB();
+    long utilizedMB = 2048;
+    clusterMetrics.incrUtilizedMB(utilizedMB);
+    try (Response response = r.path("ws").path("v1").path("cluster")
+        .path("metrics").request(MediaType.APPLICATION_JSON).get(Response.class)) {
+      assertResponseStatusCode(Response.Status.OK, response.getStatusInfo());
+      JSONObject metrics = response.readEntity(JSONObject.class)
+          .getJSONObject("clusterMetrics");
+      assertEquals(previousUtilizedMB + utilizedMB, metrics.getLong("utilizedMB"));
+    } finally {
+      clusterMetrics.decrUtilizedMB(utilizedMB);
+    }
   }
 
   @Test
@@ -1055,6 +1074,8 @@ public class TestRMWebServices extends JerseyTestBase {
 
     when(configurationProvider.getConfiguration()).thenReturn(config);
     when(scheduler.getConf()).thenReturn(config);
+    when(scheduler.getConfiguration())
+            .thenReturn(new CapacitySchedulerConfiguration(config, false));
     when(configurationProvider
             .applyChanges(any(), any())).thenCallRealMethod();
     return scheduler;

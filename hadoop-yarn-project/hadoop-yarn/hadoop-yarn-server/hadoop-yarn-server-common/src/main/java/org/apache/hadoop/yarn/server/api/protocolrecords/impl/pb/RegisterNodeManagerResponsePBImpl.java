@@ -195,7 +195,7 @@ public class RegisterNodeManagerResponsePBImpl
   public void setRMVersion(String rmVersion) {
     maybeInitBuilder();
     if (rmVersion == null) {
-      builder.clearRmIdentifier();
+      builder.clearRmVersion();
       return;
     }
     builder.setRmVersion(rmVersion);
