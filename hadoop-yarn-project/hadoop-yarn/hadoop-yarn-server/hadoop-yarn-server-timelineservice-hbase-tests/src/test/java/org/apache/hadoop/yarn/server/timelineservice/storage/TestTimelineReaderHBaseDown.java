@@ -276,7 +276,7 @@ public class TestTimelineReaderHBaseDown {
     config.setLong(TIMELINE_SERVICE_READER_STORAGE_MONITOR_INTERVAL_MS, 5000);
     Path tmpDir = new Path(config.get("hadoop.tmp.dir", "target/build/test"), "httpfs");
     config.set(HttpServer2.HTTP_TEMP_DIR_KEY, tmpDir.toString());
-    // An abort must fail the test, not halt Maven's JVM (forkCount 0).
+    // Keep an abort from halting Maven's JVM (forkCount 0); the test asserts on it.
     config.set("hbase.regionserver.abort.timeout.task",
         NoOpAbortTimeoutTask.class.getName());
   }

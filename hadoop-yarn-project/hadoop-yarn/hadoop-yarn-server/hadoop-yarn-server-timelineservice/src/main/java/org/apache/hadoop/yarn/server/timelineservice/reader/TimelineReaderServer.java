@@ -149,7 +149,7 @@ public class TimelineReaderServer extends CompositeService {
     try {
       stopTimelineReaderWebApp();
     } catch (Exception webAppFailure) {
-      // Still stop the child services; report the web app failure first.
+      // Still stop the child services; attach the first child failure to this one.
       try {
         super.serviceStop();
       } catch (Exception childFailure) {

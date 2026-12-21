@@ -98,7 +98,7 @@ public class TestTimelineReaderServer {
             child.getName() + " was left running by the failed stop");
       }
     } finally {
-      // stop() would rethrow the simulated failure.
+      // stop() would rethrow the simulated failure and hide an earlier one.
       ServiceOperations.stopQuietly(server);
     }
   }
@@ -152,6 +152,7 @@ public class TestTimelineReaderServer {
             child.getName() + " was left running by the failed stop");
       }
     } finally {
+      // stop() would rethrow the simulated failure and hide an earlier one.
       ServiceOperations.stopQuietly(server);
     }
   }
