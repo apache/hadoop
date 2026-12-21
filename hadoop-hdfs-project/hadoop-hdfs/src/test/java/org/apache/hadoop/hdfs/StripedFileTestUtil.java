@@ -273,7 +273,7 @@ public class StripedFileTestUtil {
     do {
       success = true;
       count++;
-      LocatedBlocks lbs = fs.getClient().getLocatedBlocks(src, 0);
+      LocatedBlocks lbs = fs.getClient().getLocatedBlocks(src, 0, Long.MAX_VALUE);
       for (LocatedBlock lb : lbs.getLocatedBlocks()) {
         short expected = (short) (getRealTotalBlockNum((int) lb.getBlockSize(),
             ecPolicy) - numDeadDNs);
@@ -294,7 +294,7 @@ public class StripedFileTestUtil {
       }
     } while (!success && count < ATTEMPTS);
 
-    if (count == ATTEMPTS) {
+    if (!success) {
       throw new TimeoutException("Timed out waiting for " + src +
           " to have all the internalBlocks");
     }

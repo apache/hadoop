@@ -48,6 +48,7 @@ import org.junit.jupiter.api.AfterAll;
 import static org.apache.hadoop.hdfs.server.datanode.SimulatedFSDataset.CONFIG_PROPERTY_NONDFSUSED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -62,6 +63,7 @@ import static org.mockito.Mockito.when;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.security.PrivilegedExceptionAction;
@@ -77,6 +79,7 @@ import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -99,6 +102,7 @@ import org.apache.hadoop.hdfs.MiniDFSCluster;
 import org.apache.hadoop.hdfs.NameNodeProxies;
 import org.apache.hadoop.hdfs.StripedFileTestUtil;
 import org.apache.hadoop.hdfs.protocol.Block;
+import org.apache.hadoop.hdfs.protocol.BlockListAsLongs;
 import org.apache.hadoop.hdfs.protocol.ClientProtocol;
 import org.apache.hadoop.hdfs.protocol.DatanodeID;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
@@ -214,6 +218,8 @@ public class TestBalancer {
   private final int dataBlocks = ecPolicy.getNumDataUnits();
   private final int parityBlocks = ecPolicy.getNumParityUnits();
   private final int groupSize = dataBlocks + parityBlocks;
+  /** Datanode report taken when the balancer exits without moving blocks. */
+  private DatanodeInfo[] datanodeReportOnNoMove;
   private final int cellSize = ecPolicy.getCellSize();
   private final int stripesPerBlock = 4;
   private final int defaultBlockSize = cellSize * stripesPerBlock;
@@ -610,8 +616,12 @@ public class TestBalancer {
           break;
         }
       }
-      assertEquals(expectedExcludedSourceNodes, actualExcludedSourceNodeCount);
-      assertEquals(expectedExcludedTargetNodes, actualExcludedTargetNodeCount);
+      // The loop above stops at the first unbalanced node, so the counts are
+      // complete only when every node was checked.
+      if (balanced) {
+        assertEquals(expectedExcludedSourceNodes, actualExcludedSourceNodeCount);
+        assertEquals(expectedExcludedTargetNodes, actualExcludedTargetNodeCount);
+      }
     } while (!balanced);
   }
 
@@ -908,6 +918,10 @@ public class TestBalancer {
       } else if (run == ExitStatus.NO_MOVE_BLOCK.getExitCode()
           || run == ExitStatus.NO_MOVE_PROGRESS.getExitCode()) {
         LOG.error("Exit status returned: " + run);
+        // doTest shuts down the cluster before the caller can check where the
+        // blocks were moved, so keep a datanode report for it.
+        cluster.triggerHeartbeats();
+        datanodeReportOnNoMove = client.getDatanodeReport(DatanodeReportType.ALL);
         throw new Exception(String.valueOf(run));
       } else {
         assertEquals(ExitStatus.SUCCESS.getExitCode(), run);
@@ -1904,13 +1918,8 @@ public class TestBalancer {
       BalancerParameters p = BalancerParameters.DEFAULT;
       runBalancer(conf, totalUsedSpace, totalCapacity, p, 0);
 
-      // namenode will ask datanode to delete replicas in heartbeat response
-      cluster.triggerHeartbeats();
-      // namenode will update block locations according to the report
-      cluster.triggerDeletionReports();
-
       // verify locations of striped blocks
-      locatedBlocks = client.getBlockLocations(fileName, 0, fileLen);
+      locatedBlocks = waitForStripedBlockLocations(fileLen);
       StripedFileTestUtil.verifyLocatedStripedBlocks(locatedBlocks, groupSize);
 
       // Test handling NPE with striped blocks
@@ -2001,6 +2010,9 @@ public class TestBalancer {
         }
       }
       assertEquals(1, excludedList.size());
+      String excludedDatanode = excludedList.iterator().next();
+      Set<Long> blocksOnExcludedDatanode = getBlockIds(excludedDatanode);
+      assertFalse(blocksOnExcludedDatanode.isEmpty());
       BalancerParameters.Builder pBuilder = new BalancerParameters.Builder();
       pBuilder.setExcludedNodes(excludedList);
 
@@ -2034,12 +2046,63 @@ public class TestBalancer {
       }, 3000, 60000);
 
       // verify locations of striped blocks
-      locatedBlocks = client.getBlockLocations(fileName, 0, fileLen);
+      locatedBlocks = waitForStripedBlockLocations(fileLen);
       StripedFileTestUtil.verifyLocatedStripedBlocks(locatedBlocks, groupSize);
+
+      // the balancer must not move blocks from or to the excluded datanode
+      assertEquals(blocksOnExcludedDatanode, getBlockIds(excludedDatanode));
 
     } finally {
       cluster.shutdown();
     }
+  }
+
+  /**
+   * Wait until every block group of the file has exactly groupSize locations.
+   * Moved replicas are added before the NameNode processes the deletion
+   * reports of their sources, so a block group can briefly have more.
+   */
+  private LocatedBlocks waitForStripedBlockLocations(long fileLen)
+      throws Exception {
+    final AtomicReference<LocatedBlocks> located = new AtomicReference<>();
+    GenericTestUtils.waitFor(() -> {
+      try {
+        // namenode will ask datanode to delete replicas in heartbeat response
+        cluster.triggerHeartbeats();
+        // namenode will update block locations according to the report
+        cluster.triggerDeletionReports();
+        LocatedBlocks lbs = client.getBlockLocations(fileName, 0, fileLen);
+        located.set(lbs);
+        for (LocatedBlock lb : lbs.getLocatedBlocks()) {
+          if (lb.getLocations().length != groupSize) {
+            return false;
+          }
+        }
+        return true;
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }, 500, 60000);
+    return located.get();
+  }
+
+  /** Returns the IDs of the replicas stored on the given datanode. */
+  private Set<Long> getBlockIds(String xferAddr) {
+    String bpid = cluster.getNamesystem().getBlockPoolId();
+    List<DataNode> datanodes = cluster.getDataNodes();
+    for (int i = 0; i < datanodes.size(); i++) {
+      if (datanodes.get(i).getDatanodeId().getXferAddr().equals(xferAddr)) {
+        Set<Long> ids = new HashSet<>();
+        for (BlockListAsLongs report
+            : cluster.getBlockReport(bpid, i).values()) {
+          for (BlockListAsLongs.BlockReportReplica replica : report) {
+            ids.add(replica.getBlockId());
+          }
+        }
+        return ids;
+      }
+    }
+    throw new IllegalArgumentException("No datanode " + xferAddr);
   }
 
   private void testNullStripedBlocks(Configuration conf) throws IOException {
@@ -2168,6 +2231,26 @@ public class TestBalancer {
   }
 
   /**
+   * NO_MOVE_PROGRESS is also returned if no block was moved at all, so check
+   * that the allowed targets received blocks and the other new node did not.
+   */
+  private void assertBlocksMovedOnlyTo(Set<String> targets,
+      String excludedTarget) {
+    assertNotNull(datanodeReportOnNoMove);
+    int checked = 0;
+    for (DatanodeInfo dn : datanodeReportOnNoMove) {
+      if (targets.contains(dn.getHostName())) {
+        assertTrue(dn.getDfsUsed() > 0, dn + " did not receive blocks");
+        checked++;
+      } else if (dn.getHostName().equals(excludedTarget)) {
+        assertEquals(0, dn.getDfsUsed(), dn + " received blocks");
+        checked++;
+      }
+    }
+    assertEquals(targets.size() + 1, checked);
+  }
+
+  /**
    * Test balancer with excluded target nodes.
    * One of three added nodes is excluded in the target nodes list.
    * Balancer should only move blocks to the two included nodes.
@@ -2191,6 +2274,8 @@ public class TestBalancer {
     });
 
     assertNoMoveBlockOrNoMoveProgress(exception);
+    assertBlocksMovedOnlyTo(
+        new HashSet<>(Arrays.asList("datanodeX", "datanodeY")), "datanodeZ");
   }
 
   /**
@@ -2218,6 +2303,7 @@ public class TestBalancer {
     });
 
     assertNoMoveBlockOrNoMoveProgress(exception);
+    assertBlocksMovedOnlyTo(includeTargetNodes, "datanodeX");
   }
 
   /**
