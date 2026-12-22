@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.BindException;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
@@ -622,9 +623,13 @@ public class NetUtils {
       throw new UnknownHostException(endpoint.toString());
     } catch (UnsupportedAddressTypeException uate) {
       // Unchecked and message-less, so name the endpoint the socket cannot use.
-      SocketException se = new SocketException("Cannot connect to " + endpoint
-          + ": address type not supported by this socket. A common cause is an"
-          + " IPv6 address used from a JVM with java.net.preferIPv4Stack=true.");
+      String msg = "Cannot connect to " + endpoint + ": address type not supported by this socket.";
+      if (endpoint instanceof InetSocketAddress
+          && ((InetSocketAddress) endpoint).getAddress() instanceof Inet6Address) {
+        msg += " A common cause is an IPv6 address used from a JVM with"
+            + " java.net.preferIPv4Stack=true.";
+      }
+      SocketException se = new SocketException(msg);
       se.initCause(uate);
       throw se;
     }
