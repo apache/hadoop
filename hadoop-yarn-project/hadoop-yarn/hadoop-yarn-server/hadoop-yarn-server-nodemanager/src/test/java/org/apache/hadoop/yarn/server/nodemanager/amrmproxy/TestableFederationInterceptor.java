@@ -287,40 +287,50 @@ public class TestableFederationInterceptor extends FederationInterceptor {
    */
   protected class TestableAMRequestHandlerThread
       extends AMHeartbeatRequestHandler {
-    // Heartbeats whose callback has not completed yet
-    private final AtomicInteger pendingCallbacks = new AtomicInteger(0);
+    // Heartbeats that are not completed yet, i.e. neither their callback has
+    // completed nor their allocate call to the RM has failed
+    private final AtomicInteger pendingHeartbeats;
 
     public TestableAMRequestHandlerThread(Configuration conf,
         ApplicationId applicationId, AMRMClientRelayer rmProxyRelayer) {
-      super(conf, applicationId, rmProxyRelayer);
+      this(conf, applicationId, rmProxyRelayer, new AtomicInteger(0));
+    }
+
+    private TestableAMRequestHandlerThread(Configuration conf,
+        ApplicationId applicationId, AMRMClientRelayer rmProxyRelayer,
+        AtomicInteger pendingHeartbeats) {
+      super(conf, applicationId, new FailureCountingRelayer(rmProxyRelayer,
+          applicationId, pendingHeartbeats));
+      this.pendingHeartbeats = pendingHeartbeats;
     }
 
     @Override
     public void allocateAsync(AllocateRequest request,
         AsyncCallback<AllocateResponse> callback) throws YarnException {
-      pendingCallbacks.incrementAndGet();
+      pendingHeartbeats.incrementAndGet();
       super.allocateAsync(request, response -> {
         try {
           callback.callback(response);
         } finally {
-          pendingCallbacks.decrementAndGet();
+          pendingHeartbeats.decrementAndGet();
         }
       });
     }
 
     /**
-     * The handler thread takes a request from the queue before it clears
-     * isThreadWaiting, so the base drain can return while that request is
-     * still being processed. Also wait for the callbacks of all heartbeats.
+     * The base drain can return while the handler thread is still processing
+     * a request it has just taken from the queue, and it has no timeout. Wait
+     * until all heartbeats are completed instead, with a timeout.
      */
     @Override
     public void drainHeartbeatThread() {
-      super.drainHeartbeatThread();
       try {
-        GenericTestUtils.waitFor(() -> pendingCallbacks.get() == 0, 10, 60000);
+        GenericTestUtils.waitFor(() -> pendingHeartbeats.get() == 0, 10,
+            60000);
       } catch (TimeoutException | InterruptedException e) {
         throw new IllegalStateException(
-            "Timed out waiting for heartbeat callbacks", e);
+            "Timed out waiting for " + pendingHeartbeats.get() +
+                " heartbeats to complete", e);
       }
     }
 
@@ -333,6 +343,38 @@ public class TestableFederationInterceptor extends FederationInterceptor {
               return null;
             });
       } catch (Exception e) {
+      }
+    }
+  }
+
+  /**
+   * Forwards allocate calls to the given relayer, and counts a heartbeat as
+   * completed if its allocate call fails, because the handler thread then does
+   * not invoke its callback.
+   */
+  private static class FailureCountingRelayer extends AMRMClientRelayer {
+    private final AMRMClientRelayer relayer;
+    private final AtomicInteger pendingHeartbeats;
+
+    FailureCountingRelayer(AMRMClientRelayer relayer, ApplicationId appId,
+        AtomicInteger pendingHeartbeats) {
+      super(relayer, appId, null);
+      this.relayer = relayer;
+      this.pendingHeartbeats = pendingHeartbeats;
+    }
+
+    @Override
+    public AllocateResponse allocate(AllocateRequest request)
+        throws YarnException, IOException {
+      boolean succeeded = false;
+      try {
+        AllocateResponse response = relayer.allocate(request);
+        succeeded = true;
+        return response;
+      } finally {
+        if (!succeeded) {
+          pendingHeartbeats.decrementAndGet();
+        }
       }
     }
   }

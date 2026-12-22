@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
@@ -249,7 +250,7 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
    */
   private void waitForUAMRegistrations() throws Exception {
     for (Future<?> future : interceptor.getUamRegisterFutures().values()) {
-      future.get();
+      future.get(60, TimeUnit.SECONDS);
     }
   }
 
