@@ -812,6 +812,16 @@
                         <exclude>org/objenesis/*.class</exclude>
                       </excludes>
                     </filter>
+                    <!-- Hadoop does not use these services. They would register relocated classes with
+                         the application's XJC and BlockHound, and Jersey's test framework is incomplete here. -->
+                    <filter>
+                      <artifact>*:*</artifact>
+                      <excludes>
+                        <exclude>META-INF/services/com.sun.tools.xjc.Plugin</exclude>
+                        <exclude>META-INF/services/reactor.blockhound.integration.BlockHoundIntegration</exclude>
+                        <exclude>META-INF/services/org.glassfish.jersey.test.spi.TestContainerFactory</exclude>
+                      </excludes>
+                    </filter>
                     <!-- Additional filters to exclude unexpected contents -->
                     <filter>
                       <artifact>*:*</artifact>

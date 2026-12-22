@@ -129,6 +129,13 @@
                         <exclude>org/apache/hadoop/yarn/client/api/package-info.class</exclude>
                       </excludes>
                     </filter>
+                    <!-- Compiler options recorded when hadoop-annotations was built. -->
+                    <filter>
+                      <artifact>org.apache.hadoop:hadoop-annotations</artifact>
+                      <excludes>
+                        <exclude>META-INF/jpms.args</exclude>
+                      </excludes>
+                    </filter>
                   </filters>
                   <relocations>
                     <relocation>

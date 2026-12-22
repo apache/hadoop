@@ -304,6 +304,15 @@
                         <exclude>META-INF/versions/18/*</exclude>
                         <exclude>META-INF/versions/18/**/*</exclude>
                         <exclude>META-INF/services/java.net.spi.InetAddressResolverProvider</exclude>
+                        <!-- Java 9 removed this service interface. -->
+                        <exclude>META-INF/services/sun.net.spi.nameservice.NameServiceDescriptor</exclude>
+                      </excludes>
+                    </filter>
+                    <!-- These ProGuard rules name classes in their original packages. -->
+                    <filter>
+                      <artifact>*:*</artifact>
+                      <excludes>
+                        <exclude>META-INF/proguard/**</exclude>
                       </excludes>
                     </filter>
                     <filter>
