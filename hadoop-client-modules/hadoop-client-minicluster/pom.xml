@@ -738,6 +738,8 @@
                       <exclude>jakarta.activation:jakarta.activation-api</exclude>
                       <!-- Hadoop needs only the Activation API. -->
                       <exclude>com.sun.activation:jakarta.activation</exclude>
+                      <!-- org.glassfish:javax.json supplies both the JSON-P API and its implementation. -->
+                      <exclude>jakarta.json:jakarta.json-api</exclude>
                     </excludes>
                   </artifactSet>
                   <filters>
@@ -746,13 +748,6 @@
                       <artifact>com.github.ben-manes.caffeine:caffeine</artifact>
                       <excludes>
                         <exclude>META-INF/jandex.idx</exclude>
-                      </excludes>
-                    </filter>
-                    <!-- jakarta.json-api supplies the JSON-P API classes. -->
-                    <filter>
-                      <artifact>org.glassfish:javax.json</artifact>
-                      <excludes>
-                        <exclude>javax/json/**</exclude>
                       </excludes>
                     </filter>
                     <!-- Some of our dependencies include source, so remove it. -->
