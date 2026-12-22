@@ -3252,14 +3252,25 @@ public class BlockManager implements BlockStatsMXBean {
       b = new BlockToMarkCorrupt(oldBlock, block,
           "length does not match " + oldNumBytes
           + " : " + block.getNumBytes(), Reason.SIZE_MISMATCH);
+    } else {
+      return;
     }
 
-    List<DatanodeStorageInfo> recovered = newStorages == null
-        ? Collections.emptyList() : Arrays.asList(newStorages);
     for (DatanodeStorageInfo storage : getStorages(block)) {
-      if (recovered.contains(storage)) {
-        clearReplicaMismatches(block, storage.getDatanodeDescriptor());
-      } else {
+      boolean isCorrupt = true;
+      if (newStorages != null) {
+        for (DatanodeStorageInfo newStorage : newStorages) {
+          if (newStorage!= null && storage.equals(newStorage)) {
+            isCorrupt = false;
+            corruptReplicas.removeFromCorruptReplicasMap(block, storage.getDatanodeDescriptor(),
+                Reason.GENSTAMP_MISMATCH);
+            corruptReplicas.removeFromCorruptReplicasMap(block, storage.getDatanodeDescriptor(),
+                Reason.SIZE_MISMATCH);
+            break;
+          }
+        }
+      }
+      if (isCorrupt) {
         if (blockLog.isDebugEnabled()) {
           blockLog.debug("BLOCK* markBlockReplicasAsCorrupt: mark block replica" +
               " {} on {} as corrupt because the dn is not in the new committed " +
@@ -3268,13 +3279,6 @@ public class BlockManager implements BlockStatsMXBean {
         markBlockAsCorrupt(b, storage, storage.getDatanodeDescriptor());
       }
     }
-  }
-
-  private void clearReplicaMismatches(BlockInfo block, DatanodeDescriptor node) {
-    corruptReplicas.removeFromCorruptReplicasMap(block, node,
-        Reason.GENSTAMP_MISMATCH);
-    corruptReplicas.removeFromCorruptReplicasMap(block, node,
-        Reason.SIZE_MISMATCH);
   }
 
   /**
@@ -3819,15 +3823,15 @@ public class BlockManager implements BlockStatsMXBean {
     // add block to the datanode
     AddBlockResult result = storageInfo.addBlock(storedBlock, reportedBlock);
 
-    // A validated final report supersedes stale mismatch records regardless of
-    // whether the replica moved to another storage on the same DataNode.
     final boolean validatedFinalized =
         reportedState == ReplicaState.FINALIZED
             && storedBlock.isCompleteOrCommitted();
-    if (result != AddBlockResult.ADDED && validatedFinalized
-        && corruptReplicas.size() > 0
+    if (validatedFinalized && result != AddBlockResult.ADDED
         && corruptReplicas.isReplicaCorrupt(storedBlock, node)) {
-      clearReplicaMismatches(storedBlock, node);
+      corruptReplicas.removeFromCorruptReplicasMap(storedBlock, node,
+          Reason.GENSTAMP_MISMATCH);
+      corruptReplicas.removeFromCorruptReplicasMap(storedBlock, node,
+          Reason.SIZE_MISMATCH);
     }
 
     int curReplicaDelta;
@@ -3844,10 +3848,11 @@ public class BlockManager implements BlockStatsMXBean {
           "{} on node {} storageId {}, reportedBlock is {}", reportedBlock,
           storageInfo.getStorageType(), node, storageInfo.getStorageID(), reportedBlock);
     } else {
-      if (!validatedFinalized) {
-        corruptReplicas.removeFromCorruptReplicasMap(storedBlock, node,
-            Reason.GENSTAMP_MISMATCH);
-      }
+      // if the same block is added again and the replica was corrupt
+      // previously because of a wrong gen stamp, remove it from the
+      // corrupt block list.
+      corruptReplicas.removeFromCorruptReplicasMap(block, node,
+          Reason.GENSTAMP_MISMATCH);
       curReplicaDelta = 0;
       if (blockLog.isDebugEnabled()) {
         blockLog.debug("BLOCK* addStoredBlock: Redundant addStoredBlock request"
