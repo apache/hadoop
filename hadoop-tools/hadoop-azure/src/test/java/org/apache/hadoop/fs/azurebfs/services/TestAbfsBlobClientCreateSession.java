@@ -230,7 +230,9 @@ public class TestAbfsBlobClientCreateSession {
     verify(client, times(1)).getAccessToken();
 
     // Create Session must never recursively acquire a session.
-    verify(sessionManager, never()).getSessionCredentials(any());
+    verify(sessionManager, never()).getSessionCredentials(
+        nullable(TracingContext.class));
+
     verify(operation, times(1)).createHttpOperation();
     assertThat(operation.getRetryCount()).isZero();
   }
