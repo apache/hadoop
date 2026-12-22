@@ -19,10 +19,20 @@ package org.apache.hadoop.http;
 
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.FileNotFoundException;
+import java.io.OutputStream;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.jar.Attributes;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 
 /**
  * Test webapp loading
@@ -30,6 +40,9 @@ import java.io.FileNotFoundException;
 public class TestHttpServerWebapps extends HttpServerFunctionalTest {
   private static final Logger LOG =
       LoggerFactory.getLogger(TestHttpServerWebapps.class);
+
+  @TempDir
+  private Path tempDir;
 
   /**
    * Test that the test server is loadable on the classpath
@@ -60,6 +73,46 @@ public class TestHttpServerWebapps extends HttpServerFunctionalTest {
       fail("Expected an exception, got " + serverDescription);
     } catch (FileNotFoundException expected) {
       LOG.debug("Expected exception " + expected, expected);
+    }
+  }
+
+  @Test
+  public void testWebAppsPathInJar() throws Exception {
+    assertWebAppsPathInJar(false);
+  }
+
+  @Test
+  public void testWebAppsPathInMultiReleaseJar() throws Exception {
+    assertWebAppsPathInJar(true);
+  }
+
+  @Test
+  public void testWebAppsPathInSourceTree() throws Exception {
+    Path webApps = tempDir.resolve("webapps");
+    Files.createDirectories(webApps.resolve("test"));
+    String parent = HttpServer2.getWebAppsPath("test", webApps.toFile(),
+        getClass().getClassLoader());
+    assertEquals(tempDir.toFile().toURI().toURL() + "webapps", parent);
+  }
+
+  private void assertWebAppsPathInJar(boolean multiRelease) throws Exception {
+    Manifest manifest = new Manifest();
+    manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+    if (multiRelease) {
+      manifest.getMainAttributes().put(Attributes.Name.MULTI_RELEASE, "true");
+    }
+    Path jar = tempDir.resolve(multiRelease ? "multi-release.jar" : "single-release.jar");
+    try (OutputStream os = Files.newOutputStream(jar);
+         JarOutputStream out = new JarOutputStream(os, manifest)) {
+      out.putNextEntry(new JarEntry("webapps/"));
+      out.putNextEntry(new JarEntry("webapps/test/"));
+      out.putNextEntry(new JarEntry("webapps/test/index.html"));
+    }
+    URL jarUrl = jar.toUri().toURL();
+    try (URLClassLoader loader = new URLClassLoader(new URL[] {jarUrl}, null)) {
+      String parent = HttpServer2.getWebAppsPath("test",
+          tempDir.resolve("webapps").toFile(), loader);
+      assertEquals("jar:" + jarUrl + "!/webapps", parent);
     }
   }
 
