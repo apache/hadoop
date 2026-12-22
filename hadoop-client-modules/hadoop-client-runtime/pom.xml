@@ -66,6 +66,13 @@
       <artifactId>snappy-java</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- Shaded-client users need JLine only for YarnClient.shellToContainer. -->
+    <dependency>
+      <groupId>org.jline</groupId>
+      <artifactId>jline</artifactId>
+      <scope>runtime</scope>
+      <optional>true</optional>
+    </dependency>
     <!-- This comes from our parent pom. If we don't expressly change it here to get included,
          downstream will get warnings at compile time. -->
     <dependency>
@@ -157,6 +164,8 @@
                       <exclude>org.bouncycastle:*</exclude>
                       <!-- Leave snappy that includes native methods which cannot be relocated. -->
                       <exclude>org.xerial.snappy:*</exclude>
+                      <!-- JLine's terminal provider descriptors name its original classes. -->
+                      <exclude>org.jline:jline</exclude>
                       <!-- leave out kotlin classes -->
                       <exclude>org.jetbrains.kotlin:*</exclude>
                     </excludes>
@@ -275,9 +284,20 @@
                         <exclude>org/xml/sax/**/*</exclude>
                         <exclude>org/bouncycastle/*</exclude>
                         <exclude>org/bouncycastle/**/*</exclude>
+                        <!-- Exclude leveldbjni -->
+                        <exclude>org/fusesource/leveldbjni/*</exclude>
+                        <exclude>org/fusesource/leveldbjni/**/*</exclude>
+                        <exclude>org/iq80/leveldb/*</exclude>
+                        <exclude>org/iq80/leveldb/**/*</exclude>
+                        <!-- Exclude HSQLDB, the default JDBC class of the YARN Federation SQL state store -->
+                        <exclude>org/hsqldb/*</exclude>
+                        <exclude>org/hsqldb/**/*</exclude>
                         <!-- Exclude snappy-java -->
                         <exclude>org/xerial/snappy/*</exclude>
                         <exclude>org/xerial/snappy/**/*</exclude>
+                        <!-- Exclude JLine -->
+                        <exclude>org/jline/*</exclude>
+                        <exclude>org/jline/**/*</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
@@ -298,6 +318,9 @@
                         <exclude>com/sun/management/**/*</exclude>
                         <exclude>com/ibm/security/*</exclude>
                         <exclude>com/ibm/security/**/*</exclude>
+                        <!-- Exclude JNA -->
+                        <exclude>com/sun/jna/*</exclude>
+                        <exclude>com/sun/jna/**/*</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
