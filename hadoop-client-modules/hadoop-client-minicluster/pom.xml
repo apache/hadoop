@@ -934,6 +934,10 @@
                     <relocation>
                       <pattern>org/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.org.</shadedPattern>
+                      <!-- Checked before the excludes, so names outside the prefix skip them. -->
+                      <includes>
+                        <include>org/**</include>
+                      </includes>
                       <excludes>
                         <exclude>org/apache/hadoop/*</exclude>
                         <exclude>org/apache/hadoop/**/*</exclude>
@@ -978,6 +982,9 @@
                     <relocation>
                       <pattern>com/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.com.</shadedPattern>
+                      <includes>
+                        <include>com/**</include>
+                      </includes>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                         <!-- Preserve package names used by JDK implementations. -->
@@ -1006,6 +1013,9 @@
                     <relocation>
                       <pattern>io/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.io.</shadedPattern>
+                      <includes>
+                        <include>io/**</include>
+                      </includes>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                         <!-- Exclude config keys for Hadoop that look like package names -->
@@ -1025,6 +1035,9 @@
                     <relocation>
                       <pattern>net/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.net.</shadedPattern>
+                      <includes>
+                        <include>net/**</include>
+                      </includes>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                         <!-- Exclude config keys for Hadoop that look like package names -->
