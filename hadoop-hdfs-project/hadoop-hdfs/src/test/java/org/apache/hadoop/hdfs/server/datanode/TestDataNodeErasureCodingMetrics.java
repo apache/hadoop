@@ -214,8 +214,9 @@ public class TestDataNodeErasureCodingMetrics {
         .getComputedDatanodeWork(cluster.getNamesystem().getBlockManager()));
     cluster.triggerHeartbeats();
     StripedFileTestUtil.waitBlockGroupsReported(fs, fileName);
-    // The reconstructor updates its metrics after the reconstructed block has
-    // been finalized and reported, and EcReconstructionBytesWritten last.
+    // The reconstructor does not wait for packet acks, so its metrics may be
+    // updated after the reconstructed block is reported.
+    // EcReconstructionBytesWritten is updated last.
     GenericTestUtils.waitFor(
         () -> getLongMetricWithoutCheck("EcReconstructionBytesWritten") > 0,
         100, 10000);
