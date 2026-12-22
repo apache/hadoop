@@ -22,11 +22,15 @@ import java.io.IOException;
 import java.security.PrivilegedExceptionAction;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.token.Token;
+import org.apache.hadoop.test.GenericTestUtils;
+import org.apache.hadoop.yarn.api.protocolrecords.AllocateRequest;
+import org.apache.hadoop.yarn.api.protocolrecords.AllocateResponse;
 import org.apache.hadoop.yarn.api.records.ApplicationAttemptId;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
 import org.apache.hadoop.yarn.api.records.ApplicationSubmissionContext;
@@ -38,6 +42,7 @@ import org.apache.hadoop.yarn.server.AMRMClientRelayer;
 import org.apache.hadoop.yarn.server.MockResourceManagerFacade;
 import org.apache.hadoop.yarn.server.uam.UnmanagedAMPoolManager;
 import org.apache.hadoop.yarn.server.uam.UnmanagedApplicationManager;
+import org.apache.hadoop.yarn.util.AsyncCallback;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -282,9 +287,41 @@ public class TestableFederationInterceptor extends FederationInterceptor {
    */
   protected class TestableAMRequestHandlerThread
       extends AMHeartbeatRequestHandler {
+    // Heartbeats whose callback has not completed yet
+    private final AtomicInteger pendingCallbacks = new AtomicInteger(0);
+
     public TestableAMRequestHandlerThread(Configuration conf,
         ApplicationId applicationId, AMRMClientRelayer rmProxyRelayer) {
       super(conf, applicationId, rmProxyRelayer);
+    }
+
+    @Override
+    public void allocateAsync(AllocateRequest request,
+        AsyncCallback<AllocateResponse> callback) throws YarnException {
+      pendingCallbacks.incrementAndGet();
+      super.allocateAsync(request, response -> {
+        try {
+          callback.callback(response);
+        } finally {
+          pendingCallbacks.decrementAndGet();
+        }
+      });
+    }
+
+    /**
+     * The handler thread takes a request from the queue before it clears
+     * isThreadWaiting, so the base drain can return while that request is
+     * still being processed. Also wait for the callbacks of all heartbeats.
+     */
+    @Override
+    public void drainHeartbeatThread() {
+      super.drainHeartbeatThread();
+      try {
+        GenericTestUtils.waitFor(() -> pendingCallbacks.get() == 0, 10, 60000);
+      } catch (TimeoutException | InterruptedException e) {
+        throw new IllegalStateException(
+            "Timed out waiting for heartbeat callbacks", e);
+      }
     }
 
     @Override
