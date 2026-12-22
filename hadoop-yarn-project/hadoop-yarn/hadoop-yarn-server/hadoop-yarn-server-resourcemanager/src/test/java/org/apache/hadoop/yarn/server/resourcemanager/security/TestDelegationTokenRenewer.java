@@ -1171,6 +1171,12 @@ public class TestDelegationTokenRenewer {
       }
     }, 1000, 20000);
 
+    // The new token is renewed before it is added to the system credentials
+    // that the RM sends to NMs, so wait for the latter.
+    GenericTestUtils.waitFor(() -> rm.getRMContext()
+        .getSystemCredentialsForApps().containsKey(app.getApplicationId()),
+        100, 10000);
+
     // check nm can retrieve the token
     final MockNM nm1 =
         new MockNM("127.0.0.1:1234", 15120, rm.getResourceTrackerService());
@@ -1821,12 +1827,10 @@ public class TestDelegationTokenRenewer {
 
     AtomicBoolean renewDelay = new AtomicBoolean(true);
 
-    // -1 is because of thread allocated to pool tracker runnable tasks
-    AtomicInteger threadCounter = new AtomicInteger(-1);
     // Delayed renewToken calls interrupted by the renewer thread timeout.
     AtomicInteger timedOutRenewals = new AtomicInteger(0);
     DelegationTokenRenewer renewer = createNewDelegationTokenRenewerForTimeout(
-        yarnConf, threadCounter, renewDelay, timedOutRenewals);
+        yarnConf, new AtomicInteger(), renewDelay, timedOutRenewals);
 
     rm = new TestSecurityMockRM(yarnConf) {
       @Override

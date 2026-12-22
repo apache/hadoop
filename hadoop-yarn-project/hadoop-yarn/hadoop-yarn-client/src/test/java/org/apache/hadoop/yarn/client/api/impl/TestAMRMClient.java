@@ -581,7 +581,7 @@ public class TestAMRMClient extends BaseAMRMClientTest{
           // assign this container, use it and release it
           amClient.releaseAssignedContainer(container.getId());
         }
-        if(allocatedContainerCount < containersRequestedAny) {
+        if (allocatedContainerCount < 2) {
           // let NM heartbeat to RM and trigger allocations
           triggerSchedulingWithNMHeartBeat();
         }
