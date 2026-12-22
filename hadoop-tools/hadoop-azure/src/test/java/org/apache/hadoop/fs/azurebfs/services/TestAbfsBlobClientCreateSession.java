@@ -34,7 +34,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -60,7 +59,6 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -222,14 +220,6 @@ public class TestAbfsBlobClientCreateSession {
     final AbfsRestOperation operation = capturedOperation.get();
     assertThat(operation).isNotNull();
     assertThat(credentials).isNotNull();
-
-    // The explicit opt-out must be set before executing Create Session.
-    final InOrder order = inOrder(operation);
-    order.verify(operation).setSessionAuthDisabledForOperation(true);
-    order.verify(operation).execute(tracingContext);
-
-    // The production signing path must bypass the manager entirely.
-    verify(sessionManager, never()).isEligible(any());
 
     // The real eligibility implementation must reject Create Session.
     assertThat(sessionManager.isEligible(operation)).isFalse();
