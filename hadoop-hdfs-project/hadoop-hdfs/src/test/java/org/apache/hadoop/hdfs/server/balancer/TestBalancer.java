@@ -114,6 +114,7 @@ import org.apache.hadoop.hdfs.protocol.LocatedBlocks;
 import org.apache.hadoop.hdfs.server.balancer.Balancer.Cli;
 import org.apache.hadoop.hdfs.server.balancer.Balancer.Result;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil;
+import org.apache.hadoop.hdfs.server.common.HdfsServerConstants;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.StartupOption;
 import org.apache.hadoop.hdfs.server.datanode.DataNode;
 import org.apache.hadoop.hdfs.server.datanode.SimulatedFSDataset;
@@ -218,7 +219,10 @@ public class TestBalancer {
   private final int dataBlocks = ecPolicy.getNumDataUnits();
   private final int parityBlocks = ecPolicy.getNumParityUnits();
   private final int groupSize = dataBlocks + parityBlocks;
-  /** Datanode report taken when the balancer exits without moving blocks. */
+  /**
+   * Datanode report taken when the balancer exits with NO_MOVE_BLOCK or
+   * NO_MOVE_PROGRESS.
+   */
   private DatanodeInfo[] datanodeReportOnNoMove;
   private final int cellSize = ecPolicy.getCellSize();
   private final int stripesPerBlock = 4;
@@ -2011,7 +2015,8 @@ public class TestBalancer {
       }
       assertEquals(1, excludedList.size());
       String excludedDatanode = excludedList.iterator().next();
-      Set<Long> blocksOnExcludedDatanode = getBlockIds(excludedDatanode);
+      Set<Long> blocksOnExcludedDatanode =
+          getFileBlockIds(excludedDatanode);
       assertFalse(blocksOnExcludedDatanode.isEmpty());
       BalancerParameters.Builder pBuilder = new BalancerParameters.Builder();
       pBuilder.setExcludedNodes(excludedList);
@@ -2050,7 +2055,8 @@ public class TestBalancer {
       StripedFileTestUtil.verifyLocatedStripedBlocks(locatedBlocks, groupSize);
 
       // the balancer must not move blocks from or to the excluded datanode
-      assertEquals(blocksOnExcludedDatanode, getBlockIds(excludedDatanode));
+      assertEquals(blocksOnExcludedDatanode,
+          getFileBlockIds(excludedDatanode));
 
     } finally {
       cluster.shutdown();
@@ -2086,8 +2092,18 @@ public class TestBalancer {
     return located.get();
   }
 
-  /** Returns the IDs of the replicas stored on the given datanode. */
-  private Set<Long> getBlockIds(String xferAddr) {
+  /**
+   * Returns the IDs of the internal blocks of fileName stored on the given
+   * datanode. Other replicas, such as those of the balancer ID file, are
+   * ignored: the datanode may still hold them after the file is deleted.
+   */
+  private Set<Long> getFileBlockIds(String xferAddr) throws IOException {
+    Set<Long> blockGroupIds = new HashSet<>();
+    for (LocatedBlock lb
+        : client.getBlockLocations(fileName, 0, Long.MAX_VALUE)
+            .getLocatedBlocks()) {
+      blockGroupIds.add(lb.getBlock().getBlockId());
+    }
     String bpid = cluster.getNamesystem().getBlockPoolId();
     List<DataNode> datanodes = cluster.getDataNodes();
     for (int i = 0; i < datanodes.size(); i++) {
@@ -2096,7 +2112,11 @@ public class TestBalancer {
         for (BlockListAsLongs report
             : cluster.getBlockReport(bpid, i).values()) {
           for (BlockListAsLongs.BlockReportReplica replica : report) {
-            ids.add(replica.getBlockId());
+            long id = replica.getBlockId();
+            if (blockGroupIds.contains(
+                id & ~HdfsServerConstants.BLOCK_GROUP_INDEX_MASK)) {
+              ids.add(id);
+            }
           }
         }
         return ids;
