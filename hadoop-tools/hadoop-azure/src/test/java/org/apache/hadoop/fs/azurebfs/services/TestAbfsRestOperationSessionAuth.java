@@ -1022,6 +1022,7 @@ public class TestAbfsRestOperationSessionAuth {
    */
   private AbfsHttpOperation mockHttpOperation(final int statusCode) {
     final AbfsHttpOperation operation = mock(AbfsHttpOperation.class);
+    when(operation.getMethod()).thenReturn("GET");
     when(operation.getStatusCode()).thenReturn(statusCode);
     when(operation.getRequestProperties()).thenReturn(Collections.emptyMap());
     when(operation.getStorageErrorCode()).thenReturn("");

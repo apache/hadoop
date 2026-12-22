@@ -31,17 +31,16 @@ import org.apache.hadoop.fs.azurebfs.contracts.annotations.ConfigurationValidati
 import org.apache.hadoop.fs.azurebfs.contracts.annotations.ConfigurationValidationAnnotations.StringConfigurationValidatorAnnotation;
 import org.apache.hadoop.fs.azurebfs.contracts.annotations.ConfigurationValidationAnnotations.LongConfigurationValidatorAnnotation;
 import org.apache.hadoop.fs.azurebfs.contracts.annotations.ConfigurationValidationAnnotations.Base64StringConfigurationValidatorAnnotation;
+import org.apache.hadoop.fs.azurebfs.contracts.exceptions.InvalidConfigurationValueException;
 import org.apache.hadoop.fs.azurebfs.contracts.exceptions.KeyProviderException;
 import org.apache.hadoop.fs.azurebfs.utils.Base64;
+import org.apache.hadoop.security.ssl.DelegatingSSLSocketFactory;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 import static org.apache.hadoop.fs.azurebfs.constants.ConfigurationKeys.FS_AZURE_SSL_CHANNEL_MODE_KEY;
 import static org.apache.hadoop.fs.azurebfs.constants.FileSystemConfigurations.*;
 import static org.assertj.core.api.Assertions.assertThat;
-
-import org.apache.hadoop.fs.azurebfs.contracts.exceptions.InvalidConfigurationValueException;
-import org.apache.hadoop.security.ssl.DelegatingSSLSocketFactory;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Assertions;
 
 /**
  * Test ConfigurationServiceFieldsValidation.
@@ -59,6 +58,26 @@ public class TestAbfsConfigurationFieldsValidation {
 
   private static final int TEST_INT = 1234565;
   private static final int TEST_LONG = 4194304;
+
+  // Expected session authentication defaults.
+  private static final int EXPECTED_SESSION_REFRESH_THRESHOLD = 60;
+  private static final int EXPECTED_SESSION_FALLBACK_DURATION = 300;
+  private static final int EXPECTED_SESSION_MAX_RETRY_COUNT = 3;
+  private static final int EXPECTED_SESSION_RETRY_INTERVAL = 30;
+
+  // Expected session authentication validation bounds.
+  private static final int EXPECTED_MAX_REFRESH_THRESHOLD = 300;
+  private static final int EXPECTED_MAX_FALLBACK_DURATION = 3600;
+  private static final int EXPECTED_MAX_SESSION_RETRY_COUNT = 10;
+  private static final int EXPECTED_MAX_RETRY_INTERVAL = 600;
+
+  // Custom values used to verify configuration overrides.
+  private static final int CUSTOM_REFRESH_THRESHOLD = 120;
+  private static final int CUSTOM_FALLBACK_DURATION = 600;
+  private static final int CUSTOM_SESSION_RETRY_COUNT = 5;
+  private static final int CUSTOM_RETRY_INTERVAL = 10;
+
+  private static final String MALFORMED_CONFIG_VALUE = "invalid";
 
   private final String accountName;
   private final String encodedString;
@@ -163,7 +182,6 @@ public class TestAbfsConfigurationFieldsValidation {
 
   @Test
   public void testConfigBlockSizeInitialized() throws Exception {
-    // test the block size annotated field has been initialized in the constructor
     assertThat(abfsConfiguration.getAzureBlockSize())
             .describedAs("Default value of max azure block size should be initialized")
             .isEqualTo(MAX_AZURE_BLOCK_SIZE);
@@ -234,19 +252,19 @@ public class TestAbfsConfigurationFieldsValidation {
 
     assertThat(localAbfsConfiguration.getSessionRefreshThresholdSeconds())
         .describedAs("Default session refresh threshold should be initialized")
-        .isEqualTo(60);
+        .isEqualTo(EXPECTED_SESSION_REFRESH_THRESHOLD);
 
     assertThat(localAbfsConfiguration.getSessionFallbackDurationSeconds())
         .describedAs("Default session fallback duration should be initialized")
-        .isEqualTo(300);
+        .isEqualTo(EXPECTED_SESSION_FALLBACK_DURATION);
 
     assertThat(localAbfsConfiguration.getSessionMaxRetryCount())
         .describedAs("Default session retry count should be initialized")
-        .isEqualTo(3);
+        .isEqualTo(EXPECTED_SESSION_MAX_RETRY_COUNT);
 
     assertThat(localAbfsConfiguration.getSessionRetryIntervalSeconds())
         .describedAs("Default session retry interval should be initialized")
-        .isEqualTo(30);
+        .isEqualTo(EXPECTED_SESSION_RETRY_INTERVAL);
   }
 
   /**
@@ -318,7 +336,14 @@ public class TestAbfsConfigurationFieldsValidation {
   @Test
   public void testSessionRefreshThresholdBoundaries()
       throws Exception {
-    int[] validValues = {0, 1, 60, 299, 300};
+    int[] validValues = {
+        0,
+        1,
+        EXPECTED_SESSION_REFRESH_THRESHOLD,
+        EXPECTED_MAX_REFRESH_THRESHOLD - 1,
+        EXPECTED_MAX_REFRESH_THRESHOLD
+    };
+
     for (int value : validValues) {
       Configuration configuration = new Configuration(false);
       configuration.setInt(
@@ -339,7 +364,14 @@ public class TestAbfsConfigurationFieldsValidation {
   @Test
   public void testSessionFallbackDurationBoundaries()
       throws Exception {
-    int[] validValues = {0, 1, 300, 3599, 3600};
+    int[] validValues = {
+        0,
+        1,
+        EXPECTED_SESSION_FALLBACK_DURATION,
+        EXPECTED_MAX_FALLBACK_DURATION - 1,
+        EXPECTED_MAX_FALLBACK_DURATION
+    };
+
     for (int value : validValues) {
       Configuration configuration = new Configuration(false);
       configuration.setInt(
@@ -360,7 +392,14 @@ public class TestAbfsConfigurationFieldsValidation {
   @Test
   public void testSessionMaxRetryCountBoundaries()
       throws Exception {
-    int[] validValues = {0, 1, 3, 9, 10};
+    int[] validValues = {
+        0,
+        1,
+        EXPECTED_SESSION_MAX_RETRY_COUNT,
+        EXPECTED_MAX_SESSION_RETRY_COUNT - 1,
+        EXPECTED_MAX_SESSION_RETRY_COUNT
+    };
+
     for (int value : validValues) {
       Configuration configuration = new Configuration(false);
       configuration.setInt(
@@ -381,7 +420,14 @@ public class TestAbfsConfigurationFieldsValidation {
   @Test
   public void testSessionRetryIntervalBoundaries()
       throws Exception {
-    int[] validValues = {0, 1, 30, 599, 600};
+    int[] validValues = {
+        0,
+        1,
+        EXPECTED_SESSION_RETRY_INTERVAL,
+        EXPECTED_MAX_RETRY_INTERVAL - 1,
+        EXPECTED_MAX_RETRY_INTERVAL
+    };
+
     for (int value : validValues) {
       Configuration configuration = new Configuration(false);
       configuration.setInt(
@@ -410,15 +456,15 @@ public class TestAbfsConfigurationFieldsValidation {
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.getSessionRefreshThresholdSeconds())
         .describedAs("Negative refresh threshold should be clamped")
-        .isEqualTo(0);
+        .isZero();
     configuration.setInt(
         ConfigurationKeys.FS_AZURE_SESSION_REFRESH_THRESHOLD_SECONDS,
-        301);
+        EXPECTED_MAX_REFRESH_THRESHOLD + 1);
     localAbfsConfiguration =
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.getSessionRefreshThresholdSeconds())
         .describedAs("Refresh threshold above maximum should be clamped")
-        .isEqualTo(300);
+        .isEqualTo(EXPECTED_MAX_REFRESH_THRESHOLD);
   }
 
   /**
@@ -436,15 +482,15 @@ public class TestAbfsConfigurationFieldsValidation {
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.getSessionFallbackDurationSeconds())
         .describedAs("Negative fallback duration should be clamped")
-        .isEqualTo(0);
+        .isZero();
     configuration.setInt(
         ConfigurationKeys.FS_AZURE_SESSION_FALLBACK_DURATION_SECONDS,
-        3601);
+        EXPECTED_MAX_FALLBACK_DURATION + 1);
     localAbfsConfiguration =
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.getSessionFallbackDurationSeconds())
         .describedAs("Fallback duration above maximum should be clamped")
-        .isEqualTo(3600);
+        .isEqualTo(EXPECTED_MAX_FALLBACK_DURATION);
   }
 
   /**
@@ -462,15 +508,15 @@ public class TestAbfsConfigurationFieldsValidation {
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.getSessionMaxRetryCount())
         .describedAs("Negative retry count should be clamped")
-        .isEqualTo(0);
+        .isZero();
     configuration.setInt(
         ConfigurationKeys.FS_AZURE_SESSION_MAX_RETRY_COUNT,
-        11);
+        EXPECTED_MAX_SESSION_RETRY_COUNT + 1);
     localAbfsConfiguration =
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.getSessionMaxRetryCount())
         .describedAs("Retry count above maximum should be clamped")
-        .isEqualTo(10);
+        .isEqualTo(EXPECTED_MAX_SESSION_RETRY_COUNT);
   }
 
   /**
@@ -482,21 +528,21 @@ public class TestAbfsConfigurationFieldsValidation {
       throws Exception {
     Configuration configuration = new Configuration(false);
     configuration.setInt(
-        ConfigurationKeys.FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS, -1);
-
+        ConfigurationKeys.FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS,
+        -1);
     AbfsConfiguration localAbfsConfiguration =
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.getSessionRetryIntervalSeconds())
         .describedAs("Negative retry interval should be clamped")
-        .isEqualTo(0);
+        .isZero();
     configuration.setInt(
         ConfigurationKeys.FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS,
-        601);
+        EXPECTED_MAX_RETRY_INTERVAL + 1);
     localAbfsConfiguration =
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.getSessionRetryIntervalSeconds())
         .describedAs("Retry interval above maximum should be clamped")
-        .isEqualTo(600);
+        .isEqualTo(EXPECTED_MAX_RETRY_INTERVAL);
   }
 
   /**
@@ -504,35 +550,33 @@ public class TestAbfsConfigurationFieldsValidation {
    * values fall back to their defaults.
    */
   @Test
-  public void testMalformedSessionConfigurationValues()
-      throws Exception {
-    Configuration configuration = new Configuration(false);
-    configuration.set(
+  public void testMalformedSessionConfigurationValues() {
+    final String[] configurationKeys = {
         ConfigurationKeys.FS_AZURE_SESSION_REFRESH_THRESHOLD_SECONDS,
-        "invalid");
-    configuration.set(
         ConfigurationKeys.FS_AZURE_SESSION_FALLBACK_DURATION_SECONDS,
-        "invalid");
-    configuration.set(
         ConfigurationKeys.FS_AZURE_SESSION_MAX_RETRY_COUNT,
-        "invalid");
-    configuration.set(
-        ConfigurationKeys.FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS,
-        "invalid");
-    AbfsConfiguration localAbfsConfiguration =
-        new AbfsConfiguration(configuration, accountName);
-    assertThat(localAbfsConfiguration.getSessionRefreshThresholdSeconds())
-        .describedAs("Malformed refresh threshold should use default")
-        .isEqualTo(60);
-    assertThat(localAbfsConfiguration.getSessionFallbackDurationSeconds())
-        .describedAs("Malformed fallback duration should use default")
-        .isEqualTo(300);
-    assertThat(localAbfsConfiguration.getSessionMaxRetryCount())
-        .describedAs("Malformed retry count should use default")
-        .isEqualTo(3);
-    assertThat(localAbfsConfiguration.getSessionRetryIntervalSeconds())
-        .describedAs("Malformed retry interval should use default")
-        .isEqualTo(30);
+        ConfigurationKeys.FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS
+    };
+
+    for (String key : configurationKeys) {
+      final Configuration configuration = new Configuration(false);
+
+      configuration.set(key, MALFORMED_CONFIG_VALUE);
+
+      final InvalidConfigurationValueException exception =
+          Assertions.assertThrows(
+              InvalidConfigurationValueException.class,
+              () -> new AbfsConfiguration(configuration, accountName),
+              "Malformed configuration must be rejected for " + key);
+
+      assertThat(exception.getMessage())
+          .describedAs("Exception must identify the invalid configuration")
+          .contains(key);
+
+      assertThat(exception.getCause())
+          .describedAs("Malformed numeric value must fail integer parsing")
+          .isInstanceOf(NumberFormatException.class);
+    }
   }
 
   /**
@@ -551,16 +595,16 @@ public class TestAbfsConfigurationFieldsValidation {
         "HMAC");
     configuration.setInt(
         ConfigurationKeys.FS_AZURE_SESSION_REFRESH_THRESHOLD_SECONDS,
-        120);
+        CUSTOM_REFRESH_THRESHOLD);
     configuration.setInt(
         ConfigurationKeys.FS_AZURE_SESSION_FALLBACK_DURATION_SECONDS,
-        600);
+        CUSTOM_FALLBACK_DURATION);
     configuration.setInt(
         ConfigurationKeys.FS_AZURE_SESSION_MAX_RETRY_COUNT,
-        5);
+        CUSTOM_SESSION_RETRY_COUNT);
     configuration.setInt(
         ConfigurationKeys.FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS,
-        10);
+        CUSTOM_RETRY_INTERVAL);
     AbfsConfiguration localAbfsConfiguration =
         new AbfsConfiguration(configuration, accountName);
     assertThat(localAbfsConfiguration.isSessionAuthEnabled())
@@ -568,13 +612,13 @@ public class TestAbfsConfigurationFieldsValidation {
     assertThat(localAbfsConfiguration.getSessionAuthenticationType())
         .isEqualTo(SessionAuthenticationType.HMAC);
     assertThat(localAbfsConfiguration.getSessionRefreshThresholdSeconds())
-        .isEqualTo(120);
+        .isEqualTo(CUSTOM_REFRESH_THRESHOLD);
     assertThat(localAbfsConfiguration.getSessionFallbackDurationSeconds())
-        .isEqualTo(600);
+        .isEqualTo(CUSTOM_FALLBACK_DURATION);
     assertThat(localAbfsConfiguration.getSessionMaxRetryCount())
-        .isEqualTo(5);
+        .isEqualTo(CUSTOM_SESSION_RETRY_COUNT);
     assertThat(localAbfsConfiguration.getSessionRetryIntervalSeconds())
-        .isEqualTo(10);
+        .isEqualTo(CUSTOM_RETRY_INTERVAL);
   }
 
   public static AbfsConfiguration updateRetryConfigs(AbfsConfiguration abfsConfig,

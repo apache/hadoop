@@ -32,6 +32,7 @@ import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.HTTP_TOO
 public class CreateSessionRetryPolicy extends AbfsRetryPolicy {
 
   private static final String RETRY_POLICY_ABBREVIATION = "CSR";
+  private static final int HTTP_SERVER_ERROR_UPPER_BOUND = 600;
 
   private final long retryInterval;
 
@@ -66,7 +67,7 @@ public class CreateSessionRetryPolicy extends AbfsRetryPolicy {
         || statusCode == HttpURLConnection.HTTP_CLIENT_TIMEOUT
         || statusCode == HTTP_TOO_MANY_REQUESTS
         || (statusCode >= HttpURLConnection.HTTP_INTERNAL_ERROR
-        && statusCode < 600));
+        && statusCode < HTTP_SERVER_ERROR_UPPER_BOUND));
   }
 
   /**

@@ -27,7 +27,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -237,7 +236,7 @@ public class TestAbfsHttpOperationSessionResponse {
       // The fixed-result base constructor is invoked because it does not
       // require network primitives. Status is set to 200 so parseResponse
       // takes the success path (buffered body routing).
-      super(url, method, 200);
+      super(url, method, HTTP_OK);
       this.url = url;
       this.rawStream = new ByteArrayInputStream(body);
     }

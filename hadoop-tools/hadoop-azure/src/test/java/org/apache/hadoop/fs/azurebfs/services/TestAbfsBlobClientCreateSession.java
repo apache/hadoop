@@ -27,7 +27,6 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
@@ -90,6 +89,9 @@ public class TestAbfsBlobClientCreateSession {
   private static final String CONTAINER_URL =
       "https://acct.blob.core.windows.net/mycontainer";
   private static final int SESSION_MAX_RETRY_COUNT = 3;
+  private static final int SESSION_REFRESH_THRESHOLD_SECONDS = 60;
+  private static final int SESSION_FALLBACK_DURATION_SECONDS = 300;
+  private static final int NORMAL_MAX_IO_RETRIES = 30;
 
   @Mock private AbfsRestOperation restOp;
   @Mock private AbfsHttpOperation httpResult;
@@ -588,9 +590,11 @@ public class TestAbfsBlobClientCreateSession {
     when(configuration.getSessionMaxRetryCount()).thenReturn(SESSION_MAX_RETRY_COUNT);
     // Keep the actual retry count but eliminate test sleeps.
     when(configuration.getSessionRetryIntervalSeconds()).thenReturn(0);
-    when(configuration.getSessionRefreshThresholdSeconds()).thenReturn(60);
-    when(configuration.getSessionFallbackDurationSeconds()).thenReturn(300);
-    when(configuration.getMaxIoRetries()).thenReturn(30);
+    when(configuration.getSessionRefreshThresholdSeconds())
+        .thenReturn(SESSION_REFRESH_THRESHOLD_SECONDS);
+    when(configuration.getSessionFallbackDurationSeconds())
+        .thenReturn(SESSION_FALLBACK_DURATION_SECONDS);
+    when(configuration.getMaxIoRetries()).thenReturn(NORMAL_MAX_IO_RETRIES);
 
     when(configuration.getSessionAuthenticationType())
         .thenReturn(SessionAuthenticationType.HMAC);
@@ -703,6 +707,7 @@ public class TestAbfsBlobClientCreateSession {
    */
   private AbfsHttpOperation mockHttpOperation(final int statusCode) {
     final AbfsHttpOperation operation = mock(AbfsHttpOperation.class);
+    when(operation.getMethod()).thenReturn("POST");
     when(operation.getStatusCode()).thenReturn(statusCode);
     when(operation.getRequestProperties()).thenReturn(Collections.emptyMap());
     when(operation.getStorageErrorCode()).thenReturn("");
