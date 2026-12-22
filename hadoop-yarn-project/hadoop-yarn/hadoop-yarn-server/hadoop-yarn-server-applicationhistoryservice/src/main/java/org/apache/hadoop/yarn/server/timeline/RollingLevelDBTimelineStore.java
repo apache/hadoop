@@ -1499,7 +1499,7 @@ public class RollingLevelDBTimelineStore extends AbstractService implements
   }
 
   @VisibleForTesting
-  long evictOldStartTimes(long minStartTime) throws IOException {
+    public long evictOldStartTimes(long minStartTime) throws IOException {
     LOG.info("Searching for start times to evict earlier than " + minStartTime);
 
     long batchSize = 0;
@@ -1562,7 +1562,7 @@ public class RollingLevelDBTimelineStore extends AbstractService implements
    * @throws IOException if there is an error accessing the database
    */
   @VisibleForTesting
-  long evictOldDomains(long minTimestamp) throws IOException {
+  public long evictOldDomains(long minTimestamp) throws IOException {
     LOG.info("Searching for domain entries to evict earlier than " + minTimestamp);
 
     long batchSize = 0;
@@ -1622,7 +1622,7 @@ public class RollingLevelDBTimelineStore extends AbstractService implements
    * @throws IOException if there is an error accessing the database
    */
   @VisibleForTesting
-  long evictOldOwners(long minTimestamp) throws IOException {
+  public long evictOldOwners(long minTimestamp) throws IOException {
     LOG.info("Searching for owner entries to evict earlier than " + minTimestamp);
 
     long batchSize = 0;
