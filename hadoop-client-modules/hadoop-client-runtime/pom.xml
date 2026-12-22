@@ -118,16 +118,15 @@
       <artifactId>jsr305</artifactId>
       <scope>runtime</scope>
     </dependency>
-    <!-- Java 11 removed these javax APIs from the JDK. Hadoop classes carry JAXB annotations,
-         so the APIs keep their original names. -->
+    <!-- Java 11 removed the javax.xml.bind and javax.activation APIs from the JDK. Hadoop classes
+         carry JAXB annotations, so the APIs keep their original names. jaxb-api brings in
+         javax.activation-api.
+         Do not use jakarta.xml.bind-api 2.3.x here: it has the same classes, but Maven would
+         select it over the 3.0+ version that an application using jakarta.xml.bind needs. -->
     <dependency>
-      <groupId>jakarta.xml.bind</groupId>
-      <artifactId>jakarta.xml.bind-api</artifactId>
-      <scope>runtime</scope>
-    </dependency>
-    <dependency>
-      <groupId>jakarta.activation</groupId>
-      <artifactId>jakarta.activation-api</artifactId>
+      <groupId>javax.xml.bind</groupId>
+      <artifactId>jaxb-api</artifactId>
+      <version>2.3.1</version>
       <scope>runtime</scope>
     </dependency>
     <!-- Move log4j to optional, since it is needed for some pieces folks might not use:
@@ -185,6 +184,9 @@
                       <!-- Keep JSR-305 annotations under their original names. -->
                       <exclude>com.google.code.findbugs:jsr305</exclude>
                       <!-- Keep the JAXB and Activation APIs under their original names. -->
+                      <exclude>javax.xml.bind:jaxb-api</exclude>
+                      <exclude>javax.activation:javax.activation-api</exclude>
+                      <!-- hadoop-client brings in the same classes under these coordinates. -->
                       <exclude>jakarta.xml.bind:jakarta.xml.bind-api</exclude>
                       <exclude>jakarta.activation:jakarta.activation-api</exclude>
                       <exclude>io.netty:*</exclude>

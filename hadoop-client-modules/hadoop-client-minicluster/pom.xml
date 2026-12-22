@@ -731,6 +731,8 @@
                       <exclude>javax.inject:javax.inject</exclude>
                       <exclude>jakarta.annotation:jakarta.annotation-api</exclude>
                       <!-- hadoop-client-runtime supplies the JAXB and Activation APIs. -->
+                      <exclude>javax.xml.bind:jaxb-api</exclude>
+                      <exclude>javax.activation:javax.activation-api</exclude>
                       <exclude>jakarta.xml.bind:jakarta.xml.bind-api</exclude>
                       <exclude>jakarta.activation:jakarta.activation-api</exclude>
                       <!-- Hadoop needs only the Activation API. -->
