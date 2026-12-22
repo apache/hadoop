@@ -118,6 +118,13 @@
       <artifactId>jsr305</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- The version that Guava uses. -->
+    <dependency>
+      <groupId>org.jspecify</groupId>
+      <artifactId>jspecify</artifactId>
+      <version>1.0.0</version>
+      <scope>runtime</scope>
+    </dependency>
     <!-- Java 11 removed the javax.xml.bind and javax.activation APIs from the JDK. Hadoop classes
          carry JAXB annotations, so the APIs keep their original names. jaxb-api brings in
          javax.activation-api.
@@ -181,8 +188,9 @@
                       <exclude>commons-logging:commons-logging</exclude>
                       <!-- Leave reload4j unshaded so downstream users can configure logging. -->
                       <exclude>ch.qos.reload4j:reload4j</exclude>
-                      <!-- Keep JSR-305 annotations under their original names. -->
+                      <!-- Keep JSR-305 and JSpecify annotations under their original names. -->
                       <exclude>com.google.code.findbugs:jsr305</exclude>
+                      <exclude>org.jspecify:jspecify</exclude>
                       <!-- Keep the JAXB and Activation APIs under their original names. -->
                       <exclude>javax.xml.bind:jaxb-api</exclude>
                       <exclude>javax.activation:javax.activation-api</exclude>
@@ -361,6 +369,9 @@
                         <!-- Exclude snappy-java -->
                         <exclude>org/xerial/snappy/*</exclude>
                         <exclude>org/xerial/snappy/**/*</exclude>
+                        <!-- Keep JSpecify annotations, the successor to JSR-305, under their original names. -->
+                        <exclude>org/jspecify/*</exclude>
+                        <exclude>org/jspecify/**/*</exclude>
                         <!-- Exclude JLine -->
                         <exclude>org/jline/*</exclude>
                         <exclude>org/jline/**/*</exclude>

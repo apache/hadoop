@@ -709,6 +709,7 @@
                       <exclude>org.slf4j:slf4j-api</exclude>
                       <exclude>commons-logging:commons-logging</exclude>
                       <exclude>com.google.code.findbugs:jsr305</exclude>
+                      <exclude>org.jspecify:jspecify</exclude>
                       <exclude>ch.qos.reload4j:reload4j</exclude>
                       <exclude>org.eclipse.jetty.websocket:websocket-common</exclude>
                       <exclude>org.eclipse.jetty.websocket:websocket-api</exclude>
@@ -977,6 +978,9 @@
                         <!-- Exclude snappy-java -->
                         <exclude>org/xerial/snappy/*</exclude>
                         <exclude>org/xerial/snappy/**/*</exclude>
+                        <!-- Keep JSpecify annotations, the successor to JSR-305, under their original names. -->
+                        <exclude>org/jspecify/*</exclude>
+                        <exclude>org/jspecify/**/*</exclude>
                         <!-- Exclude JLine -->
                         <exclude>org/jline/*</exclude>
                         <exclude>org/jline/**/*</exclude>
