@@ -51,6 +51,20 @@
       <artifactId>zstd-jni</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- Only the NodeManager's NEC device plugin uses JNA, to access libudev. -->
+    <dependency>
+      <groupId>net.java.dev.jna</groupId>
+      <artifactId>jna</artifactId>
+      <scope>runtime</scope>
+      <optional>true</optional>
+    </dependency>
+    <!-- LevelDB-backed stores, such as NodeManager recovery and the timeline store, use leveldbjni. -->
+    <dependency>
+      <groupId>${leveldbjni.group}</groupId>
+      <artifactId>leveldbjni-all</artifactId>
+      <scope>runtime</scope>
+      <optional>true</optional>
+    </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-client-runtime</artifactId>
@@ -88,6 +102,11 @@
       <artifactId>hadoop-minicluster</artifactId>
       <optional>true</optional>
       <exclusions>
+        <!-- Tests using SQL Server supply their own JDBC driver. -->
+        <exclusion>
+          <groupId>com.microsoft.sqlserver</groupId>
+          <artifactId>mssql-jdbc</artifactId>
+        </exclusion>
         <!-- exclude everything that comes in via the shaded runtime and api  TODO remove once we have a filter for "is in these artifacts" -->
         <!-- Skip jersey, since we need it again here. -->
         <exclusion>
@@ -715,6 +734,10 @@
                       <!-- Leave snappy/zstd-jni that includes native methods which cannot be relocated. -->
                       <exclude>org.xerial.snappy:*</exclude>
                       <exclude>com.github.luben:zstd-jni</exclude>
+                      <!-- JLine's terminal provider descriptors and the JNA and leveldbjni native libraries name their original classes. -->
+                      <exclude>org.jline:jline</exclude>
+                      <exclude>net.java.dev.jna:jna</exclude>
+                      <exclude>${leveldbjni.group}:leveldbjni-all</exclude>
                       <exclude>org.glassfish.jersey:*</exclude>
                     </excludes>
                   </artifactSet>
@@ -826,6 +849,15 @@
                         <exclude>.keep</exclude>
                       </excludes>
                     </filter>
+                    <!-- Relocated Netty only loads native libraries named with the shaded prefix,
+                         so drop the bundled ones and their native-image metadata. -->
+                    <filter>
+                      <artifact>io.netty:*</artifact>
+                      <excludes>
+                        <exclude>META-INF/native/**</exclude>
+                        <exclude>META-INF/native-image/**</exclude>
+                      </excludes>
+                    </filter>
 
                     <!-- remove .xsd from ehcache -->
                     <filter>
@@ -886,16 +918,7 @@
                     </filter>
                   </filters>
 
-                  <!-- relocate classes from mssql-jdbc -->
                   <relocations>
-                    <relocation>
-                      <pattern>microsoft/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.microsoft.</shadedPattern>
-                      <excludes>
-                        <exclude>**/pom.xml</exclude>
-                      </excludes>
-                    </relocation>
-
                     <relocation>
                       <pattern>org/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.org.</shadedPattern>
@@ -923,9 +946,20 @@
                         <exclude>org/xml/sax/**/*</exclude>
                         <exclude>org/bouncycastle/*</exclude>
                         <exclude>org/bouncycastle/**/*</exclude>
+                        <!-- Exclude leveldbjni -->
+                        <exclude>org/fusesource/leveldbjni/*</exclude>
+                        <exclude>org/fusesource/leveldbjni/**/*</exclude>
+                        <exclude>org/iq80/leveldb/*</exclude>
+                        <exclude>org/iq80/leveldb/**/*</exclude>
+                        <!-- Exclude HSQLDB, the default JDBC class of the YARN Federation SQL state store -->
+                        <exclude>org/hsqldb/*</exclude>
+                        <exclude>org/hsqldb/**/*</exclude>
                         <!-- Exclude snappy-java -->
                         <exclude>org/xerial/snappy/*</exclude>
                         <exclude>org/xerial/snappy/**/*</exclude>
+                        <!-- Exclude JLine -->
+                        <exclude>org/jline/*</exclude>
+                        <exclude>org/jline/**/*</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
@@ -956,6 +990,9 @@
                         <!-- Exclude zstd-jni -->
                         <exclude>com/github/luben/zstd/*</exclude>
                         <exclude>com/github/luben/zstd/**/*</exclude>
+                        <!-- Exclude JNA -->
+                        <exclude>com/sun/jna/*</exclude>
+                        <exclude>com/sun/jna/**/*</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
