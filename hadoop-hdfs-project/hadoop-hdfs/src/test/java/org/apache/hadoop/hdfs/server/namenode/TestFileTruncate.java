@@ -28,7 +28,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.apache.hadoop.fs.CommonPathCapabilities;
@@ -197,7 +199,7 @@ public class TestFileTruncate {
 
   /** Truncate the same file multiple times until its size is zero. */
   @Test
-  public void testSnapshotTruncateThenDeleteSnapshot() throws IOException {
+  public void testSnapshotTruncateThenDeleteSnapshot() throws Exception {
     Path dir = new Path("/testSnapshotTruncateThenDeleteSnapshot");
     fs.mkdirs(dir);
     fs.allowSnapshot(dir);
@@ -223,7 +225,7 @@ public class TestFileTruncate {
       checkBlockRecovery(p);
     }
     checkFullFile(p, newLength, data);
-    assertBlockNotPresent(lastBlock);
+    waitForBlockNotPresent(lastBlock);
     fs.delete(dir, true);
   }
 
@@ -1260,20 +1262,37 @@ public class TestFileTruncate {
     assertEquals(1, cluster.getNamesystem().getFSDirectory().getBlockManager().getTotalBlocks(),
         "block num should 1");
 
-    final boolean isReady = fs.truncate(p, 2);
-    assertFalse(isReady, "should be copy-on-truncate");
-    assertEquals(2, cluster.getNamesystem().getFSDirectory().getBlockManager().getTotalBlocks(),
-        "block num should 2");
-    fs.delete(p, true);
-    BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(
-        cluster.getNamesystem().getBlockManager());
-    // The scrubber may not have removed the polled blocks yet.
+    // Hold block recovery until the file is deleted: once recovery completes,
+    // the old block is removed and only one block is left.
+    final CountDownLatch recoveryLatch = new CountDownLatch(1);
+    final DataNodeFaultInjector originInjector = DataNodeFaultInjector.get();
+    DataNodeFaultInjector.set(new DataNodeFaultInjector() {
+      @Override
+      public void delay() {
+        try {
+          recoveryLatch.await(60, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+    });
     final BlockManager bm =
         cluster.getNamesystem().getFSDirectory().getBlockManager();
     try {
-      GenericTestUtils.waitFor(() -> bm.getTotalBlocks() == 0, 100, 10000);
-    } catch (TimeoutException e) {
-      // Fall through: the assertion below reports the block count.
+      final boolean isReady = fs.truncate(p, 2);
+      assertFalse(isReady, "should be copy-on-truncate");
+      assertEquals(2, bm.getTotalBlocks(), "block num should 2");
+      fs.delete(p, true);
+      BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(bm);
+      // The scrubber may not have removed the polled blocks yet.
+      try {
+        GenericTestUtils.waitFor(() -> bm.getTotalBlocks() == 0, 100, 10000);
+      } catch (TimeoutException e) {
+        // Fall through: the assertion below reports the block count.
+      }
+    } finally {
+      recoveryLatch.countDown();
+      DataNodeFaultInjector.set(originInjector);
     }
     assertEquals(0, bm.getTotalBlocks(), "block num should 0");
     status = dfsadmin.run(new String[]{"-rollingUpgrade", "finalize"});

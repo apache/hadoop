@@ -31,6 +31,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hadoop.fs.CommonConfigurationKeys;
 import org.apache.hadoop.fs.FSDataOutputStream;
@@ -56,8 +58,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import java.util.function.Supplier;
 
 /**
  * This class tests node maintenance.
@@ -375,8 +375,10 @@ public class TestMaintenanceState extends AdminStatesBaseTest {
 
   private void testExpectedReplication(int replicationFactor)
       throws IOException {
+    // The cluster has 5 datanodes, so a block has at most 5 replicas, and
+    // the one in maintenance is not readable.
     testExpectedReplication(replicationFactor,
-        Math.max(replicationFactor - 1, this.minMaintenanceR));
+        Math.max(Math.min(replicationFactor, 5) - 1, this.minMaintenanceR));
   }
 
   private void testExpectedReplication(int replicationFactor,
@@ -510,6 +512,8 @@ public class TestMaintenanceState extends AdminStatesBaseTest {
 
     FileSystem fileSys = getCluster().getFileSystem(0);
     writeFile(fileSys, file, fileBlockRepl, 1);
+    DFSTestUtil.waitForReplication((DistributedFileSystem) fileSys, file,
+        (short) fileBlockRepl, 10000);
     final DatanodeInfo[] nodes = getFirstBlockReplicasDatanodeInfos(fileSys,
         file);
 
@@ -535,7 +539,7 @@ public class TestMaintenanceState extends AdminStatesBaseTest {
    * Transition from IN_MAINTENANCE to DECOMMISSIONED.
    */
   @Test
-  public void testTransitionToDecommission() throws IOException {
+  public void testTransitionToDecommission() throws Exception {
     LOG.info("Starting testTransitionToDecommission");
     final int numNamenodes = 1;
     final int numDatanodes = 4;
@@ -547,7 +551,11 @@ public class TestMaintenanceState extends AdminStatesBaseTest {
     FileSystem fileSys = getCluster().getFileSystem(0);
     FSNamesystem ns = getCluster().getNamesystem(0);
 
-    writeFile(fileSys, file, replicas, 25);
+    // One block, so that the node taken out of service holds a replica of
+    // every block of the file.
+    writeFile(fileSys, file, replicas, 1);
+    DFSTestUtil.waitForReplication((DistributedFileSystem) fileSys, file,
+        (short) replicas, 10000);
 
     DatanodeInfo nodeOutofService = takeNodeOutofService(0,
         getFirstBlockFirstReplicaUuid(fileSys, file), Long.MAX_VALUE, null,
@@ -1103,22 +1111,22 @@ public class TestMaintenanceState extends AdminStatesBaseTest {
   static void checkWithRetry(final FSNamesystem ns, final FileSystem fileSys,
       final Path name, final int repl, final DatanodeInfo excludedNode,
       final DatanodeInfo underMaintenanceNode) {
+    final AtomicReference<String> lastOutput = new AtomicReference<>();
     try {
-      GenericTestUtils.waitFor(new Supplier<Boolean>() {
-
-        @Override
-        public Boolean get() {
-          String output = null;
-          try {
-            output = checkFile(ns, fileSys, name, repl, excludedNode,
-                underMaintenanceNode);
-          } catch (Exception ignored) {
-          }
-
-          return (output == null);
+      GenericTestUtils.waitFor(() -> {
+        String output;
+        try {
+          output = checkFile(ns, fileSys, name, repl, excludedNode,
+              underMaintenanceNode);
+        } catch (IOException e) {
+          output = "checkFile failed: " + e;
+          LOG.info(output, e);
         }
+        lastOutput.set(output);
+        return output == null;
       }, 100, 60000);
-    } catch (Exception ignored) {
+    } catch (TimeoutException | InterruptedException e) {
+      fail("Check of " + name + " did not pass: " + lastOutput.get(), e);
     }
   }
 

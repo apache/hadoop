@@ -30,11 +30,11 @@ import org.apache.hadoop.hdfs.protocol.DatanodeID;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
 import org.apache.hadoop.hdfs.protocol.LocatedBlocks;
 import org.apache.hadoop.hdfs.protocol.LocatedStripedBlock;
-import org.apache.hadoop.hdfs.server.blockmanagement.BlockManager;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatanodeDescriptor;
 import org.apache.hadoop.hdfs.server.namenode.NameNodeAdapter;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
+import org.apache.hadoop.test.GenericTestUtils;
 import static org.apache.hadoop.test.MetricsAsserts.getLongCounter;
 import static org.apache.hadoop.test.MetricsAsserts.getLongCounterWithoutCheck;
 import static org.apache.hadoop.test.MetricsAsserts.getMetrics;
@@ -208,33 +208,17 @@ public class TestDataNodeErasureCodingMetrics {
     DFSTestUtil.waitForDatanodeState(cluster, toCorruptDn.getDatanodeUuid(),
         false, 10000);
 
-    final int workCount = getComputedDatanodeWork();
-    assertTrue(workCount > 0, "Wrongly computed block reconstruction work");
+    // RedundancyMonitor may have scheduled the reconstruction already, so the
+    // work computed here can be 0.
+    LOG.info("Computed datanode work: " + BlockManagerTestUtil
+        .getComputedDatanodeWork(cluster.getNamesystem().getBlockManager()));
     cluster.triggerHeartbeats();
-    int totalBlocks =  (fileLen / blockGroupSize) * groupSize;
-    final int remainder = fileLen % blockGroupSize;
-    totalBlocks += (remainder == 0) ? 0 :
-        (remainder % blockSize == 0) ? remainder / blockSize + parityBlocks :
-            remainder / blockSize + 1 + parityBlocks;
-    StripedFileTestUtil.waitForAllReconstructionFinished(file, fs, totalBlocks);
-  }
-
-  private int getComputedDatanodeWork()
-      throws IOException, InterruptedException {
-    final BlockManager bm = cluster.getNamesystem().getBlockManager();
-    // Giving a grace period to compute datanode work.
-    int workCount = 0;
-    int retries = 20;
-    while (retries > 0) {
-      workCount = BlockManagerTestUtil.getComputedDatanodeWork(bm);
-      if (workCount > 0) {
-        break;
-      }
-      retries--;
-      Thread.sleep(500);
-    }
-    LOG.info("Computed datanode work: " + workCount + ", retries: " + retries);
-    return workCount;
+    StripedFileTestUtil.waitBlockGroupsReported(fs, fileName);
+    // The reconstructor updates its metrics after the reconstructed block has
+    // been finalized and reported, and EcReconstructionBytesWritten last.
+    GenericTestUtils.waitFor(
+        () -> getLongMetricWithoutCheck("EcReconstructionBytesWritten") > 0,
+        100, 10000);
   }
 
   private void setDataNodeDead(DatanodeID dnID) throws IOException {
