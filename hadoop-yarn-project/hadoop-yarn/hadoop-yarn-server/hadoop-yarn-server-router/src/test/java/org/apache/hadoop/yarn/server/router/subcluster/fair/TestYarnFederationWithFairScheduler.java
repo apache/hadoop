@@ -296,27 +296,30 @@ public class TestYarnFederationWithFairScheduler {
     Resource resource = Resource.newInstance(4096, 5);
     ResourceOptionInfo resourceOption = new ResourceOptionInfo(
         ResourceOption.newInstance(resource, 1000));
-    Response routerResponse = TestFederationSubCluster.performCall(ROUTER_WEB_ADDRESS,
-        RM_WEB_SERVICE_PATH + format(NODE_RESOURCE, rm1NodeId),
-        null, null, resourceOption, POST);
-    assertEquals(SC_OK, routerResponse.getStatus());
-    assertNotNull(routerResponse.readEntity(ResourceInfo.class));
+    try {
+      Response routerResponse = TestFederationSubCluster.performCall(ROUTER_WEB_ADDRESS,
+          RM_WEB_SERVICE_PATH + format(NODE_RESOURCE, rm1NodeId),
+          null, null, resourceOption, POST);
+      assertEquals(SC_OK, routerResponse.getStatus());
+      assertNotNull(routerResponse.readEntity(ResourceInfo.class));
 
-    // The RM applies the update asynchronously: AdminService#updateNodeResource only
-    // dispatches an RMNodeResourceUpdateEvent, and the POST response carries the node's
-    // total resource at that moment. Wait until the node reports the new resource.
-    waitForNodeTotalResource(rm1NodeId, resource);
-
-    // Restore the original resource; testMetricsInfo expects it.
-    Resource resource2 = Resource.newInstance(4096, 8);
-    ResourceOptionInfo resourceOption2 = new ResourceOptionInfo(
-        ResourceOption.newInstance(resource2, 1000));
-    Response routerResponse2 = TestFederationSubCluster.performCall(ROUTER_WEB_ADDRESS,
-        RM_WEB_SERVICE_PATH + format(NODE_RESOURCE, rm1NodeId),
-        null, null, resourceOption2, POST);
-    assertEquals(SC_OK, routerResponse2.getStatus());
-    assertNotNull(routerResponse2.readEntity(ResourceInfo.class));
-    waitForNodeTotalResource(rm1NodeId, resource2);
+      // The RM applies the update asynchronously: AdminService#updateNodeResource only
+      // dispatches an RMNodeResourceUpdateEvent, and the POST response carries the node's
+      // total resource at that moment. Wait until the node reports the new resource.
+      waitForNodeTotalResource(rm1NodeId, resource);
+    } finally {
+      // Restore the original resource even if the update failed, since the other
+      // tests share the cluster and testMetricsInfo expects it.
+      Resource resource2 = Resource.newInstance(4096, 8);
+      ResourceOptionInfo resourceOption2 = new ResourceOptionInfo(
+          ResourceOption.newInstance(resource2, 1000));
+      Response routerResponse2 = TestFederationSubCluster.performCall(ROUTER_WEB_ADDRESS,
+          RM_WEB_SERVICE_PATH + format(NODE_RESOURCE, rm1NodeId),
+          null, null, resourceOption2, POST);
+      assertEquals(SC_OK, routerResponse2.getStatus());
+      assertNotNull(routerResponse2.readEntity(ResourceInfo.class));
+      waitForNodeTotalResource(rm1NodeId, resource2);
+    }
   }
 
   private static void waitForNodeTotalResource(String nodeId, Resource expected)
