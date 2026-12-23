@@ -24,7 +24,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.apache.hadoop.yarn.api.protocolrecords.AllocateResponse;
 import org.apache.hadoop.yarn.api.records.Container;
 import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
@@ -62,9 +61,10 @@ public class TestSchedulingWithAllocationRequestId
   public YarnConfiguration getConf() {
     YarnConfiguration conf = super.getConf();
     if (getSchedulerType().equals(SchedulerType.FAIR)) {
-      // Some tests here rely on being able to assign multiple containers with
-      // a single heartbeat
-      conf.setBoolean(FairSchedulerConfiguration.ASSIGN_MULTIPLE, true);
+      // Assign one container per node heartbeat, so that requests for
+      // several containers are always spread over several heartbeats and
+      // waitForAllocatedContainers has to collect them.
+      conf.setBoolean(FairSchedulerConfiguration.ASSIGN_MULTIPLE, false);
     }
     return conf;
   }
@@ -95,14 +95,12 @@ public class TestSchedulingWithAllocationRequestId
           new String[] {"127.0.0.2"}, 2 * GB, 1, 2, 20L), null);
 
       // check if request id 10 is satisfied
-      AllocateResponse allocResponse = waitForAllocResponse(rm, am1, nm1, 1);
-      List<Container> allocated = allocResponse.getAllocatedContainers();
+      List<Container> allocated = waitForAllocatedContainers(rm, am1, nm1, 1);
       assertEquals(1, allocated.size());
       checkAllocatedContainer(allocated.get(0), 2 * GB, nm1.getNodeId(), 10);
 
       // check now if request id 20 is satisfied
-      allocResponse = waitForAllocResponse(rm, am1, nm2, 2);
-      allocated = allocResponse.getAllocatedContainers();
+      allocated = waitForAllocatedContainers(rm, am1, nm2, 2);
       assertEquals(2, allocated.size());
       for (Container container : allocated) {
         checkAllocatedContainer(container, 2 * GB, nm2.getNodeId(), 20);
@@ -140,16 +138,14 @@ public class TestSchedulingWithAllocationRequestId
           new String[] {"127.0.0.2"}, 2 * GB, 1, 2, 20L), null);
 
       // check if request id 20 is satisfied first
-      AllocateResponse allocResponse = waitForAllocResponse(rm, am1, nm2, 2);
-      List<Container> allocated = allocResponse.getAllocatedContainers();
+      List<Container> allocated = waitForAllocatedContainers(rm, am1, nm2, 2);
       assertEquals(2, allocated.size());
       for (Container container : allocated) {
         checkAllocatedContainer(container, 2 * GB, nm2.getNodeId(), 20);
       }
 
       // check now if request id 10 is satisfied
-      allocResponse = waitForAllocResponse(rm, am1, nm1, 1);
-      allocated = allocResponse.getAllocatedContainers();
+      allocated = waitForAllocatedContainers(rm, am1, nm1, 1);
       assertEquals(1, allocated.size());
       checkAllocatedContainer(allocated.get(0), 2 * GB, nm1.getNodeId(), 10);
     } finally {
@@ -204,8 +200,7 @@ public class TestSchedulingWithAllocationRequestId
           new String[] {host0, host1}, 1 * GB, 1, numContainers, 5L), null);
 
       // wait for container to be allocated.
-      AllocateResponse allocResponse = waitForAllocResponse(rm, am1, nm1, 1);
-      List<Container> allocated = allocResponse.getAllocatedContainers();
+      List<Container> allocated = waitForAllocatedContainers(rm, am1, nm1, 1);
       assertEquals(1, allocated.size());
       checkAllocatedContainer(allocated.get(0), 1 * GB, nm1.getNodeId(), 5L);
 
@@ -223,8 +218,7 @@ public class TestSchedulingWithAllocationRequestId
           new String[] {host0, host1}, 2 * GB, 1, numContainers, 5L), null);
 
       // wait for container to be allocated.
-      allocResponse = waitForAllocResponse(rm, am2, nm2, 1);
-      allocated = allocResponse.getAllocatedContainers();
+      allocated = waitForAllocatedContainers(rm, am2, nm2, 1);
       assertEquals(1, allocated.size());
       checkAllocatedContainer(allocated.get(0), 2 * GB, nm2.getNodeId(), 5L);
 
@@ -233,8 +227,7 @@ public class TestSchedulingWithAllocationRequestId
           new String[] {host0, host1}, 3 * GB, 1, numContainers, 10L), null);
 
       // wait for container to be allocated.
-      allocResponse = waitForAllocResponse(rm, am2, nm1, 1);
-      allocated = allocResponse.getAllocatedContainers();
+      allocated = waitForAllocatedContainers(rm, am2, nm1, 1);
       assertEquals(1, allocated.size());
       checkAllocatedContainer(allocated.get(0), 3 * GB, nm1.getNodeId(), 10L);
 
@@ -243,8 +236,7 @@ public class TestSchedulingWithAllocationRequestId
           new String[] {host0, host1}, 4 * GB, 1, numContainers, 10L), null);
 
       // wait for container to be allocated.
-      allocResponse = waitForAllocResponse(rm, am1, nm2, 1);
-      allocated = allocResponse.getAllocatedContainers();
+      allocated = waitForAllocatedContainers(rm, am1, nm2, 1);
       assertEquals(1, allocated.size());
       checkAllocatedContainer(allocated.get(0), 4 * GB, nm2.getNodeId(), 10L);
     } finally {
@@ -254,24 +246,21 @@ public class TestSchedulingWithAllocationRequestId
     }
   }
 
-  private AllocateResponse waitForAllocResponse(MockRM rm, MockAM am, MockNM nm,
-      int size) throws Exception {
+  private List<Container> waitForAllocatedContainers(MockRM rm, MockAM am,
+      MockNM nm, int size) throws Exception {
     // The scheduler may spread the containers over several node heartbeats,
     // and each AM heartbeat only returns the containers allocated since the
     // previous one, so collect them across heartbeats.
-    AllocateResponse allocResponse = am.doHeartbeat();
     List<Container> allocated =
-        new ArrayList<>(allocResponse.getAllocatedContainers());
+        new ArrayList<>(am.doHeartbeat().getAllocatedContainers());
     while (allocated.size() < size) {
       LOG.info("Waiting for containers to be created for app...");
       nm.nodeHeartbeat(true);
       ((AbstractYarnScheduler) rm.getResourceScheduler()).update();
       Thread.sleep(100);
-      allocResponse = am.doHeartbeat();
-      allocated.addAll(allocResponse.getAllocatedContainers());
+      allocated.addAll(am.doHeartbeat().getAllocatedContainers());
     }
-    allocResponse.setAllocatedContainers(allocated);
-    return allocResponse;
+    return allocated;
   }
 
 }
