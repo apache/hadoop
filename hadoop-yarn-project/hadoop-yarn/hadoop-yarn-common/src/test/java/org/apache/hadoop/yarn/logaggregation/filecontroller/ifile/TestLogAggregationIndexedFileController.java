@@ -848,6 +848,17 @@ public class TestLogAggregationIndexedFileController
     }
   }
 
+  private long readRollingCheckpoint(Path appDir, Path logFile) throws IOException {
+    Path checksum = new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
+        + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX);
+    try (FSDataInputStream in = fs.open(checksum)) {
+      byte[] name = new byte[in.readInt()];
+      in.readFully(name);
+      assertEquals(logFile.getName(), new String(name, StandardCharsets.UTF_8));
+      return in.readLong();
+    }
+  }
+
   private void truncateLogFile(Path logFile, long length) throws IOException {
     byte[] kept = new byte[Math.toIntExact(length)];
     try (FSDataInputStream in = fs.open(logFile)) {
@@ -1224,6 +1235,43 @@ public class TestLogAggregationIndexedFileController
       assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
           .containsExactly(logFile);
       assertReadableLogs(restarted, containerId, nextContainer);
+    });
+  }
+
+  @Test
+  @ResourceLock(TrackingLocalFs.RESOURCE_LOCK)
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testCloseFailureAfterInvalidCheckpointKeepsCommittedOffset() throws Exception {
+    runWithTrackingLocalFs(() -> {
+      String user = USER_UGI.getShortUserName();
+      LogAggregationIndexedFileController writer = setupTrackingController();
+      uploadAppLogsWithController(writer, appId, containerId, user, false);
+      Path appDir = writer.getRemoteAppLogDir(appId, user);
+      Path logFile = findAggregatedLogFile(appDir);
+      Path checksum = new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
+          + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX);
+      long committedLength = fs.getFileStatus(logFile).getLen();
+      ContainerId nextContainer = ContainerId.newContainerId(
+          containerId.getApplicationAttemptId(), 2);
+
+      // An invalid checkpoint pointing at the UUID header, not at a footer.
+      writeRollingCheckpoint(appDir, logFile, 32);
+
+      TrackingLocalFs.setFailOnClose(logFile);
+      assertThrows(IOException.class,
+          () -> uploadAppLogsWithController(writer, appId, nextContainer, user, false));
+      assertTrue(TrackingLocalFs.wasFailureInjected());
+      assertThat(fs.getFileStatus(logFile).getLen()).isGreaterThan(committedLength);
+      assertTrue(fs.exists(checksum));
+      assertEquals(committedLength, readRollingCheckpoint(appDir, logFile));
+      assertReadableLogs(writer, containerId);
+
+      TrackingLocalFs.reset();
+      uploadAppLogsWithController(writer, appId, nextContainer, user, false);
+
+      assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+          .containsExactly(logFile);
+      assertReadableLogs(writer, containerId, nextContainer);
     });
   }
 
