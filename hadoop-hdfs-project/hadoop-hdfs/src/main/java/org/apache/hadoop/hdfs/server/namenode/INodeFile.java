@@ -1242,11 +1242,10 @@ public class INodeFile extends INodeWithAdditionalFields
    * Blocks shared with the snapshot are kept, the remaining blocks of the
    * file are collected for deletion. Blocks are compared by reference, so
    * the same logic works for contiguous blocks and striped block groups.
-   * Striped files cannot be truncated, so for them the two block lists can
-   * only differ when block groups were appended (with
-   * {@code CreateFlag.NEW_BLOCK}) after the block list was stored in the
-   * snapshot, which are then collected, or when lease recovery removed the
-   * last block group, in which case nothing is collected here.
+   * The two block lists can differ if the file changed after its block list
+   * was stored in the snapshot. For example, append or concat can add
+   * blocks, which are then collected here, and lease recovery can remove
+   * the last block.
    */
   public void collectBlocksBeyondSnapshot(BlockInfo[] snapshotBlocks,
                                           BlocksMapUpdateInfo collectedBlocks) {
