@@ -17,10 +17,12 @@
  */
 package org.apache.hadoop.fs;
 
+import java.io.ByteArrayOutputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
 
 import org.apache.hadoop.conf.Configuration;
 import org.junit.jupiter.api.Test;
@@ -190,6 +192,141 @@ public class TestFileContextCopyDependencies {
   }
 
   @Test
+  public void testCopyTrailingSeparatorSourceToSubdirectory() throws Exception {
+    Path src = new Path(URI.create("file:/a/"));
+    AbstractFileSystem afs = mockFileSystem("file:///", src);
+    intercept(IOException.class, "to its subdirectory",
+        () -> newFileContext(afs).util().copy(src, new Path("file:/a/b")));
+    verify(afs, never()).mkdir(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyRepeatedTrailingSeparatorsToItself() throws Exception {
+    Path src = new Path(URI.create("file:/a%2F%2F"));
+    AbstractFileSystem afs = mockFileSystem("file:///", src);
+    intercept(IOException.class, "to itself",
+        () -> newFileContext(afs).util().copy(src, new Path("file:/a")));
+    verify(afs, never()).mkdir(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyTrailingSeparatorSourceIntoExistingDirectory()
+      throws Exception {
+    Path src = new Path(URI.create("s3a://bucket/prefix/"));
+    Path dst = new Path("s3a://bucket/dst");
+    Path existingChild = new Path(dst, "prefix");
+    AbstractFileSystem afs = mockFileSystem("s3a://bucket", src, dst);
+    doReturn(new FileStatus(1, false, 1, 0, 0, existingChild)).when(afs)
+        .getFileStatus(existingChild);
+    intercept(IOException.class, "Target " + existingChild + " already exists",
+        () -> newFileContext(afs).util().copy(src, dst, false, false));
+    verify(afs, never()).mkdir(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyDirectoryWithTrailingSeparatorChild() throws Exception {
+    Path src = new Path(URI.create("s3a://bucket/prefix/"));
+    Path childSrc = new Path(URI.create("s3a://bucket/prefix/sub/"));
+    Path dst = new Path(URI.create("s3a://bucket/dst/"));
+    Path childDst = new Path("s3a://bucket/dst/sub");
+    AbstractFileSystem afs = mockFileSystem("s3a://bucket", src, childSrc);
+    doReturn(new FileStatus[] {
+        new FileStatus(0, true, 1, 0, 0, childSrc)
+    }).when(afs).listStatus(src);
+    doReturn(new FileStatus[0]).when(afs).listStatus(childSrc);
+    assertTrue(newFileContext(afs).util().copy(src, dst));
+    verify(afs).mkdir(eq(dst), any(), eq(true));
+    verify(afs).mkdir(eq(childDst), any(), eq(true));
+    verify(afs).listStatus(eq(childSrc));
+  }
+
+  @Test
+  public void testCopyToDifferentPortWhenCheckPathThrowsIae() throws Exception {
+    Path src = new Path("hdfs://nn:8020/data");
+    Path dst = new Path("hdfs://nn:9000/data");
+    AbstractFileSystem defaultFs = mockFileSystem("hdfs://default:8020");
+    AbstractFileSystem sourceFs = mockFileSystem("hdfs://nn:8020", src);
+    AbstractFileSystem destinationFs = mockFileSystem("hdfs://nn:9000");
+    doThrow(new IllegalArgumentException("Wrong FS")).when(sourceFs)
+        .checkPath(dst);
+    try (MockedStatic<AbstractFileSystem> factory =
+        mockStatic(AbstractFileSystem.class)) {
+      factory.when(() -> AbstractFileSystem.get(any(URI.class),
+          any(Configuration.class))).thenAnswer(invocation -> {
+            URI requested = invocation.getArgument(0);
+            if (src.toString().equals(requested.toString())) {
+              return sourceFs;
+            }
+            assertEquals(dst.toString(), requested.toString());
+            return destinationFs;
+          });
+      assertTrue(newFileContext(defaultFs).util().copy(src, dst));
+    }
+    verify(destinationFs).mkdir(eq(dst), any(), eq(true));
+    verify(sourceFs, never()).mkdir(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyDirectoryPreservesTrailingSeparatorForIo()
+      throws Exception {
+    Path src = new Path(URI.create("s3a://bucket/prefix/"));
+    Path strippedSrc = new Path("s3a://bucket/prefix");
+    Path dst = new Path(URI.create("s3a://bucket/dst/"));
+    Path strippedDst = new Path("s3a://bucket/dst");
+    AbstractFileSystem afs = mockFileSystem("s3a://bucket", src, strippedSrc);
+    doReturn(true).when(afs).delete(any(Path.class), anyBoolean());
+    assertTrue(newFileContext(afs).util().copy(src, dst, true, false));
+    verify(afs).getFileStatus(eq(dst));
+    verify(afs).getFileStatus(eq(src));
+    verify(afs).mkdir(eq(dst), any(), eq(true));
+    verify(afs).listStatus(eq(src));
+    verify(afs).delete(eq(src), eq(true));
+    verify(afs, never()).getFileStatus(eq(strippedSrc));
+    verify(afs, never()).listStatus(eq(strippedSrc));
+    verify(afs, never()).delete(eq(strippedSrc), anyBoolean());
+    verify(afs, never()).getFileStatus(eq(strippedDst));
+    verify(afs, never()).mkdir(eq(strippedDst), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCopyFilePreservesTrailingSeparatorForIo() throws Exception {
+    Path src = new Path(URI.create("s3a://bucket/prefix/"));
+    Path strippedSrc = new Path("s3a://bucket/prefix");
+    Path dst = new Path(URI.create("s3a://bucket/dst/"));
+    Path strippedDst = new Path("s3a://bucket/dst");
+    byte[] data = "trailing slash object".getBytes(StandardCharsets.UTF_8);
+    byte[] wrongData = "plain object".getBytes(StandardCharsets.UTF_8);
+    AbstractFileSystem afs = mockFileSystem("s3a://bucket");
+    doReturn(new FileStatus(data.length, false, 1, 0, 0, src)).when(afs)
+        .getFileStatus(src);
+    doReturn(new FileStatus(wrongData.length, false, 1, 0, 0, strippedSrc))
+        .when(afs).getFileStatus(strippedSrc);
+    doReturn(CompletableFuture.completedFuture(
+        new FSDataInputStream(new ByteArrayFSInputStream(data))))
+        .when(afs).openFileWithOptions(eq(src), any());
+    doReturn(CompletableFuture.completedFuture(
+        new FSDataInputStream(new ByteArrayFSInputStream(wrongData))))
+        .when(afs).openFileWithOptions(eq(strippedSrc), any());
+    ByteArrayOutputStream copied = new ByteArrayOutputStream();
+    doReturn(new FSDataOutputStream(copied, null)).when(afs)
+        .create(eq(dst), any(), any());
+    doReturn(true).when(afs).delete(eq(src), eq(true));
+
+    assertTrue(newFileContext(afs).util().copy(src, dst, true, false));
+    assertArrayEquals(data, copied.toByteArray());
+    verify(afs).getFileStatus(eq(dst));
+    verify(afs).getFileStatus(eq(src));
+    verify(afs).openFileWithOptions(eq(src), any());
+    verify(afs).create(eq(dst), any(), any());
+    verify(afs).delete(eq(src), eq(true));
+    verify(afs, never()).getFileStatus(eq(strippedSrc));
+    verify(afs, never()).openFileWithOptions(eq(strippedSrc), any());
+    verify(afs, never()).delete(eq(strippedSrc), anyBoolean());
+    verify(afs, never()).getFileStatus(eq(strippedDst));
+    verify(afs, never()).create(eq(strippedDst), any(), any());
+  }
+
+  @Test
   public void testCopyToNameSharingSourcePrefixIsAllowed() throws Exception {
     Path src = new Path("file:/a");
     Path dst = new Path("file:/a2");
@@ -205,6 +342,9 @@ public class TestFileContextCopyDependencies {
     doReturn(new FileStatus(1, false, 1, 0, 0, f)).when(afs).getFileStatus(f);
     intercept(IOException.class, "to itself",
         () -> newFileContext(afs).util().copy(f, f, false, true));
+    verify(afs, never()).openFileWithOptions(any(), any());
+    verify(afs, never()).create(any(), any(), any());
+    verify(afs, never()).delete(any(), anyBoolean());
   }
 
   @Test
@@ -212,9 +352,13 @@ public class TestFileContextCopyDependencies {
     Path src = new Path("hdfs://nn:8020/a/x");
     Path dst = new Path("hdfs://nn/a/x");
     AbstractFileSystem afs = mockFileSystem("hdfs://nn:8020");
-    doReturn(new FileStatus(1, false, 1, 0, 0, src)).when(afs).getFileStatus(src);
+    doReturn(new FileStatus(1, false, 1, 0, 0, src)).when(afs)
+        .getFileStatus(src);
     intercept(IOException.class, "to itself",
         () -> newFileContext(afs).util().copy(src, dst, false, true));
+    verify(afs, never()).openFileWithOptions(any(), any());
+    verify(afs, never()).create(any(), any(), any());
+    verify(afs, never()).delete(any(), anyBoolean());
   }
 
   @ParameterizedTest
@@ -291,5 +435,48 @@ public class TestFileContextCopyDependencies {
 
   private static FileContext newFileContext(AbstractFileSystem afs) {
     return FileContext.getFileContext(afs, new Configuration(false));
+  }
+
+  private static final class ByteArrayFSInputStream extends FSInputStream {
+    private final byte[] data;
+    private int pos;
+
+    private ByteArrayFSInputStream(byte[] data) {
+      this.data = data;
+    }
+
+    @Override
+    public int read() {
+      return pos < data.length ? data[pos++] & 0xff : -1;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) {
+      if (len == 0) {
+        return 0;
+      }
+      if (pos >= data.length) {
+        return -1;
+      }
+      int count = Math.min(len, data.length - pos);
+      System.arraycopy(data, pos, b, off, count);
+      pos += count;
+      return count;
+    }
+
+    @Override
+    public void seek(long target) {
+      pos = (int) target;
+    }
+
+    @Override
+    public long getPos() {
+      return pos;
+    }
+
+    @Override
+    public boolean seekToNewSource(long targetPos) {
+      return false;
+    }
   }
 }

@@ -2219,30 +2219,32 @@ public class FileContext implements PathCapabilities {
         IOException {
       src.checkNotSchemeWithRelative();
       dst.checkNotSchemeWithRelative();
-      Path qSrc = stripTrailingSeparator(makeQualified(src));
-      Path qDst = stripTrailingSeparator(makeQualified(dst));
-      String srcPath = qSrc.toUri().getPath();
-      String dstPath = qDst.toUri().getPath();
+      Path qSrc = makeQualified(src);
+      Path qDst = makeQualified(dst);
+      String srcPath = stripTrailingSeparators(qSrc);
+      String dstPath = stripTrailingSeparators(qDst);
       if (srcPath.equals(dstPath) && isSameFS(qSrc, qDst)) {
         throw new IOException("Cannot copy " + qSrc + " to itself.");
       }
-      String srcName = qSrc.getName();
+      String srcName = getPathName(srcPath);
       boolean sourceIsRoot = srcName.isEmpty();
       if (sourceIsRoot) {
         // Check a root's descendants before checking whether the target exists.
-        checkCopyToSubdirectory(qSrc, qDst);
+        checkCopyToSubdirectory(qSrc, qDst, srcPath, dstPath);
       }
       checkDest(sourceIsRoot ? null : srcName, qDst, overwrite);
       FileStatus fs = FileContext.this.getFileStatus(qSrc);
       if (fs.isDirectory()) {
         if (!sourceIsRoot) {
-          checkCopyToSubdirectory(qSrc, qDst);
+          checkCopyToSubdirectory(qSrc, qDst, srcPath, dstPath);
         }
         mkdir(qDst, FsPermission.getDirDefault(), true);
         FileStatus[] contents = listStatus(qSrc);
         for (FileStatus content : contents) {
-          copy(makeQualified(content.getPath()), makeQualified(new Path(qDst,
-              content.getPath().getName())), deleteSource, overwrite);
+          Path childSrc = makeQualified(content.getPath());
+          String childName = getPathName(stripTrailingSeparators(childSrc));
+          copy(childSrc, makeQualified(new Path(qDst, childName)),
+              deleteSource, overwrite);
         }
       } else {
         EnumSet<CreateFlag> createFlag = overwrite ? EnumSet.of(
@@ -2298,10 +2300,8 @@ public class FileContext implements PathCapabilities {
     }
   }
    
-  private void checkCopyToSubdirectory(Path qualSrc, Path qualDst)
-      throws IOException {
-    String srcPath = qualSrc.toUri().getPath();
-    String dstPath = qualDst.toUri().getPath();
+  private void checkCopyToSubdirectory(Path qualSrc, Path qualDst,
+      String srcPath, String dstPath) throws IOException {
     String srcPrefix = srcPath.endsWith(Path.SEPARATOR)
         ? srcPath : srcPath + Path.SEPARATOR;
     if (dstPath.length() > srcPath.length() && dstPath.startsWith(srcPrefix)
@@ -2312,17 +2312,26 @@ public class FileContext implements PathCapabilities {
   }
 
   /**
-   * Strip trailing separators from a qualified path, except for the root.
-   * {@link Path#Path(URI)} preserves a trailing separator while the string
-   * constructor removes it, so normalize before comparing.
+   * Strip trailing separators from a qualified path's URI path component,
+   * except for the root. {@link Path#Path(URI)} preserves a trailing separator
+   * while the string constructor removes it, so normalize for comparison
+   * without mutating the path passed to file system I/O.
    */
-  private static Path stripTrailingSeparator(Path path) {
-    URI uri = path.toUri();
-    String uriPath = uri.getPath();
-    if (!uriPath.endsWith(Path.SEPARATOR) || path.isRoot()) {
-      return path;
+  private static String stripTrailingSeparators(Path path) {
+    String uriPath = path.toUri().getPath();
+    int minLength = Path.isWindowsAbsolutePath(uriPath, true)
+        ? (uriPath.charAt(0) == Path.SEPARATOR_CHAR ? 4 : 3) : 1;
+    int end = uriPath.length();
+    while (end > minLength
+        && uriPath.charAt(end - 1) == Path.SEPARATOR_CHAR) {
+      end--;
     }
-    return new Path(uri.getScheme(), uri.getAuthority(), uriPath);
+    return end == uriPath.length() ? uriPath : uriPath.substring(0, end);
+  }
+
+  private static String getPathName(String normalizedPath) {
+    int lastSlash = normalizedPath.lastIndexOf(Path.SEPARATOR_CHAR);
+    return normalizedPath.substring(lastSlash + 1);
   }
   
   /**
@@ -2360,10 +2369,11 @@ public class FileContext implements PathCapabilities {
       return isPathOnDefaultFS(qualSrc) && isPathOnDefaultFS(qualDst);
     }
 
+    AbstractFileSystem srcFs = getFSofPath(qualSrc);
     try {
-      getFSofPath(qualSrc).checkPath(qualDst);
+      srcFs.checkPath(qualDst);
       return true;
-    } catch (InvalidPathException e) {
+    } catch (IllegalArgumentException e) {
       return false;
     }
   }
