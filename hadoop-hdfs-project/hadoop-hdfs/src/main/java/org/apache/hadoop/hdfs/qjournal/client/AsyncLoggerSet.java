@@ -251,6 +251,14 @@ class AsyncLoggerSet {
     return QuorumCall.create(calls);
   }
   
+  QuorumCall<AsyncLogger, Void> confirmWriterEpoch() {
+    Map<AsyncLogger, ListenableFuture<Void>> calls = Maps.newHashMap();
+    for (AsyncLogger logger : loggers) {
+      calls.put(logger, logger.confirmWriterEpoch());
+    }
+    return QuorumCall.create(calls);
+  }
+
   public QuorumCall<AsyncLogger, Void> sendEdits(
       long segmentTxId, long firstTxnId, int numTxns, byte[] data) {
     Map<AsyncLogger, ListenableFuture<Void>> calls = Maps.newHashMap();

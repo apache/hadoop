@@ -401,14 +401,40 @@ public class BlockReaderRemote implements BlockReader {
       PeerCache peerCache,
       CachingStrategy cachingStrategy,
       int networkDistance, Configuration configuration) throws IOException {
+    return newBlockReader(file, block, blockToken, startOffset, len, verifyChecksum,
+        clientName, peer, datanodeID, peerCache, cachingStrategy, networkDistance,
+        configuration, false);
+  }
+
+  /** Exact-version operation; checksums mandatory and no shared legacy peer cache. */
+  @SuppressWarnings("checkstyle:parameternumber")
+  public static BlockReader newBlockReaderAtCut(String file, ExtendedBlock block,
+      Token<BlockTokenIdentifier> token, long startOffset, long length, String clientName,
+      Peer peer, DatanodeID datanode, CachingStrategy caching, int networkDistance,
+      Configuration conf) throws IOException {
+    return newBlockReader(file, block, token, startOffset, length, true, clientName, peer,
+        datanode, null, caching, networkDistance, conf, true);
+  }
+
+  @SuppressWarnings("checkstyle:parameternumber")
+  private static BlockReader newBlockReader(String file, ExtendedBlock block,
+      Token<BlockTokenIdentifier> blockToken, long startOffset, long len,
+      boolean verifyChecksum, String clientName, Peer peer, DatanodeID datanodeID,
+      PeerCache peerCache, CachingStrategy cachingStrategy, int networkDistance,
+      Configuration configuration, boolean atCut) throws IOException {
     // in and out will be closed when sock is closed (by the caller)
     int bufferSize = configuration.getInt(
         DFS_CLIENT_BLOCK_READER_REMOTE_BUFFER_SIZE_KEY,
         DFS_CLIENT_BLOCK_READER_REMOTE_BUFFER_SIZE_DEFAULT);
     final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(
         peer.getOutputStream(), bufferSize));
-    new Sender(out).readBlock(block, blockToken, clientName, startOffset, len,
-        verifyChecksum, cachingStrategy);
+    if (atCut) {
+      new Sender(out).readBlockAtCut(block, blockToken, clientName, startOffset, len,
+          cachingStrategy);
+    } else {
+      new Sender(out).readBlock(block, blockToken, clientName, startOffset, len,
+          verifyChecksum, cachingStrategy);
+    }
 
     //
     // Get bytes in block

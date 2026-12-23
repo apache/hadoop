@@ -90,6 +90,11 @@ public interface FsDatasetSpi<V extends FsVolumeSpi> extends FSDatasetMBean {
     public abstract D newInstance(DataNode datanode, DataStorage storage,
         Configuration conf) throws IOException;
 
+    /** Must be checked BEFORE constructing a backend on protected on-disk data. */
+    public boolean supportsDatacenterAsyncStorageFormat() {
+      return false;
+    }
+
     /** Does the factory create simulated objects? */
     public boolean isSimulated() {
       return false;
@@ -292,6 +297,258 @@ public interface FsDatasetSpi<V extends FsVolumeSpi> extends FSDatasetMBean {
    * @return the generation stamp stored with the block.
    */
   Block getStoredBlock(String bpid, long blkid) throws IOException;
+
+  /**
+   * Atomically start one exact-version finalized-block read before notAfterMs.
+   * Implementations must retain immutable data AND checksum files until close.
+   * Unsupported datasets refuse; callers must not fall back to ordinary READ.
+   */
+  default FinalizedReplicaRead pinFinalizedReplicaRead(ExtendedBlock block, long notAfterMs)
+      throws IOException {
+    throw new IOException("Dataset does not support finalized version-pinned reads");
+  }
+
+  /** Paired read capture only for an imported growing prefix; ordinary datasets return null. */
+  default FinalizedReplicaRead pinDatacenterAsyncImportedPrefixRead(ExtendedBlock block,
+      long deadline) throws IOException {
+    return null;
+  }
+
+  default void publishDatacenterAsyncPrefix(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncDeliveryStage stage)
+      throws IOException {
+    throw new IOException("Dataset does not support read-only prefix publication");
+  }
+
+  /** Detached immutable confirmed prefix; it grants no native publication or network write. */
+  default FinalizedReplicaRead pinDatacenterAsyncFrozenPrefix(ExtendedBlock prefix,
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent intent,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      String storage, byte[] digest, long deadline, ProtectedPrefixEvidence.Guard guard)
+      throws IOException {
+    throw new IOException("Dataset does not support frozen async prefix capture");
+  }
+
+  default FinalizedReplicaRead pinDatacenterAsyncPrefixRead(ExtendedBlock prefix,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext writer,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      byte[] expectedHash, long deadline, ProtectedPrefixEvidence.Guard authority)
+      throws IOException {
+    throw new IOException("Dataset does not support confirmed-prefix capture");
+  }
+
+  /** Metadata/startup format support only, never async data-write readiness. */
+  default boolean supportsDatacenterAsyncStorageFormat() {
+    return false;
+  }
+
+  /** Legacy mutators may never alter protected blocks; format-unaware backends stay unchanged. */
+  default void checkLegacyReplicaMutationAllowed(ExtendedBlock block, String operation)
+      throws IOException {
+    if (supportsDatacenterAsyncStorageFormat()) {
+      throw new IOException("Format-aware dataset must implement protected replica mutation guard");
+    }
+  }
+
+  /** Exact read-only status, not permission to mutate or a completed-quarantine receipt. */
+  default org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementStatus
+      inspectDatacenterAsyncRetirementStatus(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support retirement status");
+  }
+
+  /** Durable exclusion and private pair move, never unlink or terminal NN completion. */
+  default void quarantineDatacenterAsyncRetirement(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support retirement quarantine");
+  }
+
+  /** Durable before-marker operation denial; implementations must drain native quarantine. */
+  default void cancelDatacenterAsyncRetirement(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support retirement cancellation");
+  }
+
+  /** Persist release intent for an exact local pair under the current authority lease. */
+  default void prepareDatacenterAsyncBlockRelease(
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support protected block release");
+  }
+
+  default void purgeDatacenterAsyncBlockRelease(
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support protected block purge");
+  }
+
+  /** Dedicated-authority private pair purge; retain the permanent exclusion marker. */
+  default void reclaimDatacenterAsyncRetirement(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support retirement reclamation");
+  }
+
+  /** Read-only current observation of an unpublished adopted pair. */
+  default byte[] inspectDatacenterAsyncWriterAdoption(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand command,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support adopted-status observation");
+  }
+
+  /** Persist publication intent while retaining original STATE and withdrawn map. */
+  default byte[] beginDatacenterAsyncWriterPublication(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support writer publication intent");
+  }
+
+  /** Publish the prepared RBW in the dataset map under dedicated activation authority. */
+  default void activateDatacenterAsyncWriter(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support prepared writer activation");
+  }
+
+  /** Persist the initial state of an already activated successor replica. */
+  default void persistDatacenterAsyncWriterResume(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterPublicationCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support persisted writer resume");
+  }
+
+  /** Install an unpublished adopted pair; never authorizes packet WRITE. */
+  default byte[] commitDatacenterAsyncWriterAdoption(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support physical writer adoption");
+  }
+
+  /** Persist current adoption intent before physical mutation; no completion receipt. */
+  default byte[] beginDatacenterAsyncWriterAdoption(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterAdoptionCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support writer adoption intent");
+  }
+
+  /** Exact physical cut and stable protected-label fingerprint; never deletion permission. */
+  default byte[] prepareDatacenterAsyncWriterTransition(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterTransitionCommand command,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Native writer transition preparation is unsupported");
+  }
+
+  default org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection.Result
+      inspectDatacenterAsyncFrozenWriter(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncWriterInspection command,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Frozen writer physical inspection is unsupported");
+  }
+
+  default byte[] inspectDatacenterAsyncRetirement(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncRetirementInspection inspection,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard guard) throws IOException {
+    throw new IOException("Dataset does not support retirement inspection");
+  }
+
+  /**
+   * Inspect exact FINALIZED data/meta and optionally sync files and directory ancestry.
+   * Unsupported storage refuses; this is not a signed receipt or epoch fence.
+   */
+  default FinalizedReplicaEvidence inspectFinalizedReplica(ExtendedBlock block, String storageId,
+      boolean sync, long notAfterMs) throws IOException {
+    throw new IOException("Dataset does not support async finalized-replica inspection");
+  }
+
+  /** Pin only the activated RBW whose initial recovery state is durable. */
+  default void pinDatacenterAsyncResumedWriter(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context,
+      String boot, byte[] frozenIntent) throws IOException {
+    throw new IOException("Dataset does not support recovered async writer admission");
+  }
+
+  /** Open the installed RBW for an already admitted successor. */
+  default ReplicaHandler openDatacenterAsyncResumedRbw(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    throw new IOException("Dataset does not support opening a recovered async writer");
+  }
+
+  /** Fresh block only,under an authenticated counted native write context. */
+  default ReplicaHandler createDatacenterAsyncRbw(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    throw new IOException("Dataset does not support native async packet writes");
+  }
+
+  /** Finish a native admitted operation;not an NN/client close barrier. */
+  /** Checkpoint existing flushed bytes only; never allocate, append or finalize. */
+  default byte[] checkpointDatacenterAsyncPrefix(ExtendedBlock prefix,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      boolean sync, long deadline, String boundary) throws IOException {
+    throw new IOException("Dataset does not support native async prefix checkpoints");
+  }
+
+  /** Seal the physical successor pair in place before publishing native finalized inventory. */
+  default void sealDatacenterAsyncResumedRbw(ExtendedBlock block,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    throw new IOException("Dataset does not support sealing a recovered async writer");
+  }
+
+  /** Move a sealed successor into the native finalized directory while retaining its fence. */
+  default void placeDatacenterAsyncSealedWriter(ExtendedBlock block,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context)
+      throws IOException {
+    throw new IOException("Dataset does not support sealed successor placement");
+  }
+
+  default void finalizeDatacenterAsyncBlock(ExtendedBlock block,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncPacketWriteContext context,
+      boolean sync) throws IOException {
+    throw new IOException("Dataset does not support native async finalization");
+  }
+
+  /**
+   * Null requires full transfer: absent copy or a classified prefix/pending copy eligible
+   * for sealed promotion. Unknown or conflicting local state must fail closed.
+   */
+  default FinalizedReplicaEvidence inspectExistingDatacenterAsyncDelivery(
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncPipelineIntent intent,
+      org.apache.hadoop.hdfs.security.token.block.BlockTokenSecretManager.VerifiedAsyncProof grant,
+      long deadline, ProtectedPrefixEvidence.Guard authority) throws IOException {
+    throw new IOException("Dataset does not support existing-copy inspection");
+  }
+
+  /** Exact sealed copy only; unsupported datasets must not publish or report it. */
+  default void publishDatacenterAsyncDelivery(
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncDeliveryStage stage)
+      throws IOException {
+    throw new IOException("Dataset does not support native async delivery publication");
+  }
+
+  /** Source-only repair of a startup-quarantined replica; never opens a packet writer. */
+  default ProtectedPrefixEvidence repairProtectedPrefix(ExtendedBlock prefix, String storageId,
+      org.apache.hadoop.hdfs.server.datanode.DatacenterAsyncReplicaState expected,
+      boolean sync, long deadline, ProtectedPrefixEvidence.Transaction transaction)
+      throws IOException {
+    throw new IOException("Dataset does not support protected prefix repair");
+  }
 
   /**
    * Returns an input stream at specified offset of the specified block.

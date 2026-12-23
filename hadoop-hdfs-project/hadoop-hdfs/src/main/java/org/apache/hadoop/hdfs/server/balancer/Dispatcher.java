@@ -75,6 +75,7 @@ import org.apache.hadoop.hdfs.server.balancer.Dispatcher.DDatanode.StorageGroup;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicies;
 import org.apache.hadoop.hdfs.protocol.BlockType;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations;
+import org.apache.hadoop.hdfs.server.protocol.BlockMovementConstraint;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations.BlockWithLocations;
 import org.apache.hadoop.hdfs.server.protocol.BlocksWithLocations.StripedBlockWithLocations;
 import org.apache.hadoop.hdfs.server.protocol.DatanodeStorageReport;
@@ -517,6 +518,16 @@ public class Dispatcher {
 
   /** A class for keeping track of block locations in the dispatcher. */
   public static class DBlock extends MovedBlocks.Locations<StorageGroup> {
+    private BlockMovementConstraint movementConstraint;
+
+    public synchronized void setMovementConstraint(BlockMovementConstraint constraint) {
+      movementConstraint = constraint;
+    }
+
+    synchronized boolean allowsMovement(DatanodeInfo source, DatanodeInfo target) {
+      return movementConstraint == null || movementConstraint.allows(source, target);
+    }
+
     public DBlock(Block block) {
       super(block);
     }
@@ -907,6 +918,7 @@ public class Dispatcher {
           block = globalBlocks.putIfAbsent(blkLocs.getBlock(), block);
           synchronized (block) {
             block.clearLocations();
+            block.setMovementConstraint(blkLocs.getMovementConstraint());
 
             if (blkLocs instanceof StripedBlockWithLocations) {
               // EC block may adjust indices before, avoid repeated adjustments
@@ -1412,6 +1424,15 @@ public class Dispatcher {
       return false;
     }
     final DatanodeInfo targetDatanode = target.getDatanodeInfo();
+    if (!block.allowsMovement(source.getDatanodeInfo(), targetDatanode)) {
+      return false;
+    }
+    synchronized (block) {
+      if (block.movementConstraint != null && (targetStorageType == StorageType.PROVIDED
+          || source.getStorageType() == StorageType.PROVIDED)) {
+        return false;
+      }
+    }
     if (source.getDatanodeInfo().equals(targetDatanode)) {
       // the reportedBlock is moved inside same DN
       return true;
@@ -1439,6 +1460,13 @@ public class Dispatcher {
         datanodeInfos.add(loc.getDatanodeInfo());
       }
       datanodeInfos.add(target.getDatanodeInfo());
+    }
+    synchronized (block) {
+      if (block.movementConstraint != null) {
+        return placementPolicies.getPolicy(BlockType.CONTIGUOUS)
+            .isMovableWithSourceRackConstraint(datanodeInfos,
+                source.getDatanodeInfo(), target.getDatanodeInfo());
+      }
     }
     return placementPolicies.getPolicy(BlockType.CONTIGUOUS).isMovable(
         datanodeInfos, source.getDatanodeInfo(), target.getDatanodeInfo());

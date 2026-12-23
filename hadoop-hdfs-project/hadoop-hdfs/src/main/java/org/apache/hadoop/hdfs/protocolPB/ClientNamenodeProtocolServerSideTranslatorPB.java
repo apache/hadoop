@@ -40,6 +40,18 @@ import org.apache.hadoop.fs.FsServerDefaults;
 import org.apache.hadoop.fs.Options.Rename;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.QuotaUsage;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadBoundary;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadSession;
+import org.apache.hadoop.hdfs.protocol.AutonomousReadBlock;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetAutonomousReadBlockRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetAutonomousReadBlockResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.OpenAutonomousReadSessionRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.OpenAutonomousReadSessionResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.CloseAutonomousReadSessionRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.CloseAutonomousReadSessionResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.AutonomousReadBoundaryRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.AutonomousReadBoundaryResponseProto;
 import org.apache.hadoop.hdfs.protocol.AddErasureCodingPolicyResponse;
 import org.apache.hadoop.hdfs.protocol.BatchedDirectoryListing;
 import org.apache.hadoop.hdfs.protocol.BlockStoragePolicy;
@@ -457,8 +469,9 @@ public class ClientNamenodeProtocolServerSideTranslatorPB implements
       RpcController controller, GetBlockLocationsRequestProto req)
       throws ServiceException {
     try {
-      LocatedBlocks b = server.getBlockLocations(req.getSrc(), req.getOffset(),
-          req.getLength());
+      LocatedBlocks b = req.getAcceptConfirmedAsyncPrefix()
+          ? server.getBlockLocations(req.getSrc(), req.getOffset(), req.getLength(), true)
+          : server.getBlockLocations(req.getSrc(), req.getOffset(), req.getLength());
       Builder builder = GetBlockLocationsResponseProto
           .newBuilder();
       if (b != null) {
@@ -2003,6 +2016,451 @@ public class ClientNamenodeProtocolServerSideTranslatorPB implements
   }
 
   @Override
+  public CreateResponseProto createDatacenterAsyncFile(RpcController controller,
+      ClientNamenodeProtocolProtos.CreateDatacenterAsyncFileRequestProto request)
+      throws ServiceException {
+    try {
+      if (!request.getUnknownFields().asMap().isEmpty()
+          || !request.getPermission().getUnknownFields().asMap().isEmpty()
+          || (request.hasUnmasked() && !request.getUnmasked().getUnknownFields().asMap().isEmpty())
+          || !request.getSrcBytes().isValidUtf8() || request.getSrcBytes().isEmpty()
+          || request.getSrcBytes().size()
+              > 4 * org.apache.hadoop.hdfs.server.common.HdfsServerConstants.MAX_PATH_LENGTH
+          || !request.getHolderBytes().isValidUtf8() || request.getHolderBytes().isEmpty()
+          || request.getHolderBytes().size() > 256 || request.getReplication() <= 0
+          || request.getReplication() > Short.MAX_VALUE || request.getBlockSize() <= 0
+          || (request.getCreateFlag() & ~3) != 0 || (request.getCreateFlag() & 1) == 0) {
+        throw new IOException("Invalid native async file creation request encoding");
+      }
+      var permission = request.hasUnmasked() ? FsCreateModes.create(
+          PBHelperClient.convert(request.getPermission()),
+          PBHelperClient.convert(request.getUnmasked()))
+          : PBHelperClient.convert(request.getPermission());
+      var status = server.createDatacenterAsyncFile(
+          request.getSrc(), permission, request.getHolder(),
+          (short) request.getReplication(), request.getBlockSize(),
+          PBHelperClient.convertCreateFlag(request.getCreateFlag()).get(),
+          request.getCreateParent());
+      if (status == null) {
+        throw new IOException("Native async create returned no file identity");
+      }
+      return CreateResponseProto.newBuilder().setFs(PBHelperClient.convert(status)).build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.AllocateDatacenterAsyncBlockResponseProto
+      allocateDatacenterAsyncBlock(RpcController controller,
+      ClientNamenodeProtocolProtos.AllocateDatacenterAsyncBlockRequestProto request)
+      throws ServiceException {
+    try {
+      if (!request.getUnknownFields().asMap().isEmpty() || !request.getSrcBytes().isValidUtf8()
+          || request.getSrcBytes().isEmpty() || request.getSrcBytes().size()
+              > 4 * org.apache.hadoop.hdfs.server.common.HdfsServerConstants.MAX_PATH_LENGTH
+          || !request.getHolderBytes().isValidUtf8() || request.getHolderBytes().isEmpty()
+          || request.getHolderBytes().size() > 256 || request.getFileId() <= 0
+          || request.getChecksum().size() != 5
+          || (request.hasPrevious() && (!request.getPrevious().getUnknownFields().asMap().isEmpty()
+              || !request.getPrevious().getPoolIdBytes().isValidUtf8()))) {
+        throw new IOException("Invalid native async allocation request encoding");
+      }
+      byte[] value = server.allocateDatacenterAsyncBlock(request.getSrc(), request.getFileId(),
+          request.getHolder(), request.hasPrevious() ? PBHelperClient.convert(request.getPrevious())
+              : null, org.apache.hadoop.util.DataChecksum.newDataChecksum(
+                  request.getChecksum().toByteArray(), 0));
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncAllocation.fromBytes(value);
+      return ClientNamenodeProtocolProtos.AllocateDatacenterAsyncBlockResponseProto.newBuilder()
+          .setAllocation(org.apache.hadoop.thirdparty.protobuf.ByteString.copyFrom(value)).build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.GetDatacenterAsyncCheckpointAuthorityResponseProto
+      getDatacenterAsyncCheckpointAuthority(RpcController controller,
+      ClientNamenodeProtocolProtos.GetDatacenterAsyncCheckpointAuthorityRequestProto request)
+      throws ServiceException {
+    try {
+      if (!request.getUnknownFields().asMap().isEmpty()
+          || !request.getBlock().getUnknownFields().asMap().isEmpty()
+          || !request.getBlock().getPoolIdBytes().isValidUtf8()
+          || !request.getSrcBytes().isValidUtf8() || request.getSrcBytes().size()
+              > 4 * org.apache.hadoop.hdfs.server.common.HdfsServerConstants.MAX_PATH_LENGTH
+          || !request.getHolderBytes().isValidUtf8() || request.getHolderBytes().size() > 256) {
+        throw new IOException("Invalid checkpoint authority request encoding");
+      }
+      byte[] value = server.getDatacenterAsyncCheckpointAuthority(request.getSrc(),
+          request.getFileId(), request.getHolder(), PBHelperClient.convert(request.getBlock()),
+          request.getSync());
+      org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncCheckpointAuthority
+          .fromBytes(value);
+      return ClientNamenodeProtocolProtos.GetDatacenterAsyncCheckpointAuthorityResponseProto
+          .newBuilder()
+          .setAuthority(org.apache.hadoop.thirdparty.protobuf.ByteString.copyFrom(value)).build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixResponseProto
+      commitDatacenterAsyncPrefix(RpcController controller,
+      ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixRequestProto request)
+      throws ServiceException {
+    return commitDatacenterAsyncCheckpoint(request, false);
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixResponseProto
+      commitDatacenterAsyncSeal(RpcController controller,
+      ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixRequestProto request)
+      throws ServiceException {
+    return commitDatacenterAsyncCheckpoint(request, true);
+  }
+
+  private ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixResponseProto
+      commitDatacenterAsyncCheckpoint(
+      ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixRequestProto request,
+      boolean finalized) throws ServiceException {
+    try {
+      if (!request.getUnknownFields().asMap().isEmpty()
+          || !request.getPrefix().getUnknownFields().asMap().isEmpty()
+          || !request.getPrefix().getPoolIdBytes().isValidUtf8()
+          || !request.getSrcBytes().isValidUtf8() || request.getSrcBytes().size()
+              > 4 * org.apache.hadoop.hdfs.server.common.HdfsServerConstants.MAX_PATH_LENGTH
+          || !request.getHolderBytes().isValidUtf8() || request.getHolderBytes().size() > 256
+          || !request.getBoundaryBytes().isValidUtf8() || request.getBoundaryBytes().size() != 36
+          || request.getReceiptsCount() == 0 || request.getReceiptsCount() > 256) {
+        throw new IOException("Invalid checkpoint commit request encoding");
+      }
+      var receipts = decodeDatacenterAsyncReceipts(request.getReceiptsList());
+      if (finalized) {
+        server.commitDatacenterAsyncSeal(request.getSrc(), request.getFileId(), request.getHolder(),
+            PBHelperClient.convert(request.getPrefix()), request.getBoundary(), request.getSync(),
+            receipts);
+      } else {
+        server.commitDatacenterAsyncPrefix(request.getSrc(), request.getFileId(),
+            request.getHolder(), PBHelperClient.convert(request.getPrefix()), request.getBoundary(),
+            request.getSync(), receipts);
+      }
+      return ClientNamenodeProtocolProtos.CommitDatacenterAsyncPrefixResponseProto
+          .getDefaultInstance();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  private List<byte[]> decodeDatacenterAsyncReceipts(
+      List<org.apache.hadoop.thirdparty.protobuf.ByteString> encoded) throws IOException {
+    var receipts = new java.util.ArrayList<byte[]>(encoded.size());
+    for (var receipt : encoded) {
+      if (receipt.isEmpty() || receipt.size()
+          > org.apache.hadoop.hdfs.security.token.block.DatacenterAsyncProof.MAX_BYTES) {
+        throw new IOException("Invalid checkpoint receipt size");
+      }
+      receipts.add(receipt.toByteArray());
+    }
+    return receipts;
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.FreezeDatacenterAsyncWriterPipelineResponseProto
+      freezeDatacenterAsyncWriterPipeline(RpcController controller,
+      ClientNamenodeProtocolProtos.FreezeDatacenterAsyncWriterPipelineRequestProto request)
+      throws ServiceException {
+    try {
+      validateWriterRecoverySource(request);
+      server.freezeDatacenterAsyncWriterPipeline(request.getSrc(), request.getFileId(),
+          request.getHolder(), PBHelperClient.convert(request.getBlock()), request.getOperation());
+      return ClientNamenodeProtocolProtos.FreezeDatacenterAsyncWriterPipelineResponseProto
+          .getDefaultInstance();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  private void validateWriterRecoverySource(
+      ClientNamenodeProtocolProtos.FreezeDatacenterAsyncWriterPipelineRequestProto request)
+      throws IOException {
+    if (!request.getUnknownFields().asMap().isEmpty()
+        || !isValidDatacenterAsyncBlockEncoding(request.getBlock())
+        || !request.getSrcBytes().isValidUtf8() || request.getSrcBytes().isEmpty()
+        || request.getSrcBytes().size()
+            > 4 * org.apache.hadoop.hdfs.server.common.HdfsServerConstants.MAX_PATH_LENGTH
+        || !request.getHolderBytes().isValidUtf8() || request.getHolderBytes().isEmpty()
+        || request.getHolderBytes().size() > 256 || request.getFileId() <= 0
+        || !request.getOperationBytes().isValidUtf8()
+        || request.getOperationBytes().size() != 36) {
+      throw new IOException("Invalid async writer pipeline freeze request encoding");
+    }
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto
+      prepareDatacenterAsyncWriterSuccessor(RpcController controller,
+      ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto request)
+      throws ServiceException {
+    return prepareDatacenterAsyncWriter(request, false);
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto
+      prepareDatacenterAsyncWriterTarget(RpcController controller,
+      ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto request)
+      throws ServiceException {
+    return prepareDatacenterAsyncWriter(request, true);
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.PublishDatacenterAsyncWriterResponseProto
+      publishDatacenterAsyncWriter(RpcController controller,
+      ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto request)
+      throws ServiceException {
+    try {
+      var source = validateWriterPreparationRequest(request);
+      byte[] header = server.publishDatacenterAsyncWriter(source.getSrc(), source.getFileId(),
+          source.getHolder(), PBHelperClient.convert(source.getBlock()), source.getOperation(),
+          request.getAttempt());
+      return ClientNamenodeProtocolProtos.PublishDatacenterAsyncWriterResponseProto.newBuilder()
+          .setResumeHeader(ByteString.copyFrom(header)).build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto
+      migrateDatacenterAsyncWriter(RpcController controller,
+      ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto request)
+      throws ServiceException {
+    try {
+      var source = validateWriterPreparationRequest(request);
+      server.migrateDatacenterAsyncWriter(source.getSrc(), source.getFileId(),
+          source.getHolder(), PBHelperClient.convert(source.getBlock()), source.getOperation(),
+          request.getAttempt());
+      return ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto
+          .getDefaultInstance();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto
+      adoptDatacenterAsyncWriterTarget(RpcController controller,
+      ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto request)
+      throws ServiceException {
+    try {
+      var source = validateWriterPreparationRequest(request);
+      server.adoptDatacenterAsyncWriterTarget(source.getSrc(), source.getFileId(),
+          source.getHolder(), PBHelperClient.convert(source.getBlock()), source.getOperation(),
+          request.getAttempt());
+      return ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto
+          .getDefaultInstance();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  private ClientNamenodeProtocolProtos.FreezeDatacenterAsyncWriterPipelineRequestProto
+      validateWriterPreparationRequest(
+      ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto request)
+      throws IOException {
+    if (!request.getUnknownFields().asMap().isEmpty()
+        || !request.getAttemptBytes().isValidUtf8() || request.getAttemptBytes().size() != 36) {
+      throw new IOException("Invalid async writer preparation request encoding");
+    }
+    var source = request.getSource();
+    validateWriterRecoverySource(source);
+    return source;
+  }
+
+  private ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto
+      prepareDatacenterAsyncWriter(
+      ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorRequestProto request,
+      boolean target) throws ServiceException {
+    try {
+      var source = validateWriterPreparationRequest(request);
+      var block = PBHelperClient.convert(source.getBlock());
+      if (target) {
+        server.prepareDatacenterAsyncWriterTarget(source.getSrc(), source.getFileId(),
+            source.getHolder(), block, source.getOperation(), request.getAttempt());
+      } else {
+        server.prepareDatacenterAsyncWriterSuccessor(source.getSrc(), source.getFileId(),
+            source.getHolder(), block, source.getOperation(), request.getAttempt());
+      }
+      return ClientNamenodeProtocolProtos.PrepareDatacenterAsyncWriterSuccessorResponseProto
+          .getDefaultInstance();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.BeginDatacenterAsyncWriterRecoveryResponseProto
+      beginDatacenterAsyncWriterRecovery(RpcController controller,
+      ClientNamenodeProtocolProtos.BeginDatacenterAsyncWriterRecoveryRequestProto request)
+      throws ServiceException {
+    try {
+      if (!request.getUnknownFields().asMap().isEmpty()
+          || !isValidDatacenterAsyncBlockEncoding(request.getBlock())
+          || !request.getSrcBytes().isValidUtf8() || request.getSrcBytes().isEmpty()
+          || request.getSrcBytes().size()
+              > 4 * org.apache.hadoop.hdfs.server.common.HdfsServerConstants.MAX_PATH_LENGTH
+          || !request.getHolderBytes().isValidUtf8() || request.getHolderBytes().isEmpty()
+          || request.getHolderBytes().size() > 256 || request.getFileId() <= 0
+          || !request.getOperationBytes().isValidUtf8() || request.getOperationBytes().size() != 36
+          || request.getAcknowledged() < 0 || request.getSent() < request.getAcknowledged()) {
+        throw new IOException("Invalid async writer recovery request encoding");
+      }
+      server.beginDatacenterAsyncWriterRecovery(request.getSrc(), request.getFileId(),
+          request.getHolder(), PBHelperClient.convert(request.getBlock()), request.getOperation(),
+          request.getAcknowledged(), request.getSent());
+      return ClientNamenodeProtocolProtos.BeginDatacenterAsyncWriterRecoveryResponseProto
+          .getDefaultInstance();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public ClientNamenodeProtocolProtos.CommitDatacenterAsyncWriterSuccessorSealResponseProto
+      commitDatacenterAsyncWriterSuccessorSeal(RpcController controller,
+      ClientNamenodeProtocolProtos.CommitDatacenterAsyncWriterSuccessorSealRequestProto request)
+      throws ServiceException {
+    try {
+      if (!request.getUnknownFields().asMap().isEmpty()
+          || !isValidDatacenterAsyncBlockEncoding(request.getOrigin())
+          || !isValidDatacenterAsyncBlockEncoding(request.getBlock())
+          || !request.getSrcBytes().isValidUtf8() || request.getSrcBytes().isEmpty()
+          || request.getSrcBytes().size()
+              > 4 * org.apache.hadoop.hdfs.server.common.HdfsServerConstants.MAX_PATH_LENGTH
+          || !request.getHolderBytes().isValidUtf8() || request.getHolderBytes().isEmpty()
+          || request.getHolderBytes().size() > 256 || request.getFileId() <= 0
+          || !request.getBoundaryBytes().isValidUtf8() || request.getBoundaryBytes().size() != 36
+          || request.getBlock().getNumBytes() <= 0 || request.getReceiptsCount() > 256) {
+        throw new IOException("Invalid recovered writer seal request encoding");
+      }
+      server.commitDatacenterAsyncWriterSuccessorSeal(request.getSrc(), request.getFileId(),
+          request.getHolder(), PBHelperClient.convert(request.getOrigin()),
+          PBHelperClient.convert(request.getBlock()), request.getBoundary(),
+          decodeDatacenterAsyncReceipts(request.getReceiptsList()));
+      return ClientNamenodeProtocolProtos.CommitDatacenterAsyncWriterSuccessorSealResponseProto
+          .getDefaultInstance();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  private boolean isValidDatacenterAsyncBlockEncoding(
+      org.apache.hadoop.hdfs.protocol.proto.HdfsProtos.ExtendedBlockProto block) {
+    return block.getUnknownFields().asMap().isEmpty() && block.getPoolIdBytes().isValidUtf8()
+        && !block.getPoolIdBytes().isEmpty() && block.getPoolIdBytes().size() <= 256;
+  }
+
+  @Override
+  public CompleteResponseProto completeDatacenterAsyncFile(RpcController controller,
+      CompleteRequestProto request) throws ServiceException {
+    try {
+      if (!request.getUnknownFields().asMap().isEmpty() || !request.hasFileId()
+          || request.getFileId() <= 0 || !request.getSrcBytes().isValidUtf8()
+          || request.getSrcBytes().isEmpty() || request.getSrcBytes().size()
+              > 4 * org.apache.hadoop.hdfs.server.common.HdfsServerConstants.MAX_PATH_LENGTH
+          || !request.getClientNameBytes().isValidUtf8()
+          || request.getClientNameBytes().isEmpty() || request.getClientNameBytes().size() > 256
+          || (request.hasLast() && (!request.getLast().getUnknownFields().asMap().isEmpty()
+              || !request.getLast().getPoolIdBytes().isValidUtf8()))) {
+        throw new IOException("Invalid async close request encoding");
+      }
+      boolean result = server.completeDatacenterAsyncFile(request.getSrc(), request.getFileId(),
+          request.getClientName(), request.hasLast() ? PBHelperClient.convert(request.getLast())
+              : null);
+      return CompleteResponseProto.newBuilder().setResult(result).build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public AutonomousReadBoundaryResponseProto getAutonomousReadBoundary(RpcController controller,
+      AutonomousReadBoundaryRequestProto request) throws ServiceException {
+    try {
+      AutonomousReadBoundary boundary = server.getAutonomousReadBoundary(
+          request.getReceiverId(), request.getMinimumTxId());
+      AutonomousReadBoundaryResponseProto.Builder response =
+          AutonomousReadBoundaryResponseProto.newBuilder()
+          .setBlockPoolId(boundary.getBlockPoolId()).setReceiverId(boundary.getReceiverId())
+          .setWriterEpoch(boundary.getWriterEpoch())
+          .setSyncedTxId(boundary.getSyncedTxId());
+      if (boundary.getStaticSecurityDigest() != null) {
+        response.setStaticSecurityDigest(boundary.getStaticSecurityDigest());
+      }
+      return response.build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public OpenAutonomousReadSessionResponseProto openAutonomousReadSession(RpcController controller,
+      OpenAutonomousReadSessionRequestProto request) throws ServiceException {
+    try {
+      AutonomousReadSession session = server.openAutonomousReadSession(request.getOptedIn(),
+          request.getAllowStaleAuthorization(), request.getMinimumTxId(), request.getEpochFloor(),
+          request.getLifetimeMs(), request.getMaxProofAgeMs());
+      return OpenAutonomousReadSessionResponseProto.newBuilder()
+          .setBlockPoolId(session.getBlockPoolId()).setServerBootId(session.getServerBootId())
+          .setHandle(session.getHandle()).setConfirmedTxId(session.getConfirmedTxId())
+          .setWriterEpoch(session.getWriterEpoch()).setRemainingMs(session.getRemainingMs())
+          .setDegraded(session.isDegraded()).build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public GetAutonomousReadBlockResponseProto getAutonomousReadBlock(RpcController controller,
+      GetAutonomousReadBlockRequestProto request) throws ServiceException {
+    try {
+      AutonomousReadBlock grant = server.getAutonomousReadBlock(request.getBlockPoolId(),
+          request.getServerBootId(), request.getHandle(), request.getSrc(), request.getOffset(),
+          request.getMinimumTxId(), request.getDatacenter());
+      AutonomousReadSession scope = grant.getSession();
+      GetAutonomousReadBlockResponseProto.Builder result =
+          GetAutonomousReadBlockResponseProto.newBuilder()
+          .setSession(OpenAutonomousReadSessionResponseProto.newBuilder()
+              .setBlockPoolId(scope.getBlockPoolId()).setServerBootId(scope.getServerBootId())
+              .setHandle(scope.getHandle()).setConfirmedTxId(scope.getConfirmedTxId())
+              .setWriterEpoch(scope.getWriterEpoch()).setRemainingMs(scope.getRemainingMs())
+              .setDegraded(true))
+          .setFileId(grant.getFileId()).setFileLength(grant.getFileLength())
+          .setOffset(grant.getOffset()).setDatacenter(grant.getDatacenter());
+      if (grant.getBlock() != null) {
+        result.setBlock(PBHelperClient.convertLocatedBlock(grant.getBlock()));
+      }
+      return result.build();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
+  public CloseAutonomousReadSessionResponseProto closeAutonomousReadSession(
+      RpcController controller,
+      CloseAutonomousReadSessionRequestProto request) throws ServiceException {
+    try {
+      server.closeAutonomousReadSession(request.getBlockPoolId(), request.getServerBootId(),
+          request.getHandle());
+      return CloseAutonomousReadSessionResponseProto.getDefaultInstance();
+    } catch (IOException failure) {
+      throw new ServiceException(failure);
+    }
+  }
+
+  @Override
   public MsyncResponseProto msync(RpcController controller,
       MsyncRequestProto req) throws ServiceException {
     try {
@@ -2050,6 +2508,7 @@ public class ClientNamenodeProtocolServerSideTranslatorPB implements
       HAServiceStateResponseProto.Builder builder =
           HAServiceStateResponseProto.newBuilder();
       builder.setState(retState);
+      builder.setStandbyReadsEnabled(server.isStandbyReadEnabled());
       return builder.build();
     } catch (IOException e) {
       throw new ServiceException(e);

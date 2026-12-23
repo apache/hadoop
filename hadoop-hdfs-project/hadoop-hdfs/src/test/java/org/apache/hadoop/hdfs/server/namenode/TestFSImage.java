@@ -41,6 +41,7 @@ import org.apache.hadoop.hdfs.protocol.AddErasureCodingPolicyResponse;
 import org.apache.hadoop.hdfs.protocol.Block;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicyInfo;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicyState;
+import org.apache.hadoop.hdfs.protocol.HdfsConstants.RollingUpgradeAction;
 import org.apache.hadoop.hdfs.protocol.SystemErasureCodingPolicies;
 import org.apache.hadoop.hdfs.protocol.ErasureCodingPolicy;
 import org.apache.hadoop.hdfs.protocolPB.PBHelperClient;
@@ -90,6 +91,45 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @Tag("slow")
 public class TestFSImage {
+
+  @Test
+  public void testResumeRollbackAfterDiscardPreservesBlockAllocations() throws Exception {
+    Configuration conf = new HdfsConfiguration();
+    try (MiniDFSCluster cluster = new MiniDFSCluster.Builder(conf).numDataNodes(1).build()) {
+      cluster.waitActive();
+      DistributedFileSystem fs = cluster.getFileSystem();
+      fs.setSafeMode(SafeModeAction.ENTER);
+      fs.rollingUpgrade(RollingUpgradeAction.PREPARE);
+      fs.setSafeMode(SafeModeAction.LEAVE);
+      Path discarded = new Path("/discarded");
+      DFSTestUtil.createFile(fs, discarded, 64, (short) 1, 123L);
+
+      FSNamesystem ns = cluster.getNamesystem();
+      NNStorage storage = ns.getFSImage().getStorage();
+      long checkpoint = storage.getMostRecentCheckpointTxId();
+      var ids = ns.getBlockManager().getBlockIdManager();
+      long reservedId = ids.getLastAllocatedContiguousBlockId();
+      long reservedStamp = ids.getGenerationStamp();
+      RollbackBlockIdReservation.save(storage, checkpoint, ids);
+      cluster.shutdownNameNode(0);
+      var dirs = storage.dirIterator(NameNodeDirType.EDITS);
+      while (dirs.hasNext()) {
+        try (FileJournalManager journal = new FileJournalManager(conf, dirs.next(), storage)) {
+          journal.discardSegments(checkpoint + 1);
+        }
+      }
+
+      cluster.restartNameNode("-rollingUpgrade", "rollback");
+      cluster.restartNameNode();
+      fs = cluster.getFileSystem();
+      assertFalse(fs.exists(discarded));
+      Path retained = new Path("/allocated-after-rollback");
+      DFSTestUtil.createFile(fs, retained, 64, (short) 1, 456L);
+      var block = fs.getClient().getLocatedBlocks(retained.toString(), 0).get(0).getBlock();
+      assertTrue(block.getBlockId() > reservedId);
+      assertTrue(block.getGenerationStamp() > reservedStamp);
+    }
+  }
 
   private static final String HADOOP_2_7_ZER0_BLOCK_SIZE_TGZ =
       "image-with-zero-block-size.tar.gz";

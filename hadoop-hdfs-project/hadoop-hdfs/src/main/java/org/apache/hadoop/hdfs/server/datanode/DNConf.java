@@ -85,6 +85,16 @@ import java.util.concurrent.TimeUnit;
  */
 @InterfaceAudience.Private
 public class DNConf {
+  private final boolean datacenterMovementGuardEnabled;
+  private final long datacenterMovementGuardTimeoutMs;
+
+  boolean isDatacenterMovementGuardEnabled() {
+    return datacenterMovementGuardEnabled;
+  }
+
+  long getDatacenterMovementGuardTimeoutMs() {
+    return datacenterMovementGuardTimeoutMs;
+  }
   final int socketTimeout;
   final int socketWriteTimeout;
   final int socketKeepaliveTimeout;
@@ -142,7 +152,20 @@ public class DNConf {
   private final int maxDataLength;
   private Configurable dn;
 
+  // Keep the existing ordered transaction and cleanup steps in one scope.
+  @SuppressWarnings("checkstyle:MethodLength")
   public DNConf(final Configurable dn) {
+    datacenterMovementGuardEnabled = dn.getConf().getBoolean(
+        org.apache.hadoop.hdfs.DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_ENABLED_KEY,
+        false);
+    datacenterMovementGuardTimeoutMs = dn.getConf().getLong(
+        DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_TIMEOUT_MS_KEY,
+        DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_TIMEOUT_MS_DEFAULT);
+    if (datacenterMovementGuardEnabled && datacenterMovementGuardTimeoutMs <= 0) {
+      throw new IllegalArgumentException(
+          DFSConfigKeys.DFS_DATANODE_DATACENTER_MOVEMENT_GUARD_TIMEOUT_MS_KEY
+          + " must be positive");
+    }
     this.dn = dn;
     socketTimeout = getConf().getInt(DFS_CLIENT_SOCKET_TIMEOUT_KEY,
         HdfsConstants.READ_TIMEOUT);

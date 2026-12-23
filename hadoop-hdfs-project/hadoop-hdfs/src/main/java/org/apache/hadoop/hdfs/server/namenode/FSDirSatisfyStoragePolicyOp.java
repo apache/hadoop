@@ -77,6 +77,10 @@ final class FSDirSatisfyStoragePolicyOp {
         fsd.checkPathAccess(pc, iip, FsAction.WRITE);
       }
       INode inode = FSDirectory.resolveLastINode(iip);
+      if (inode.isFile() && inode.asFile().getDatacenterAsyncContract() != null) {
+        throw new UnsupportedActionException(
+            "Storage Policy Satisfier cannot move protected async replicas");
+      }
       if (inode.isFile() && inode.asFile().numBlocks() == 0) {
         if (NameNode.LOG.isInfoEnabled()) {
           NameNode.LOG.info(

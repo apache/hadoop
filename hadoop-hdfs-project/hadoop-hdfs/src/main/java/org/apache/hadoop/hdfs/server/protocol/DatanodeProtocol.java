@@ -82,6 +82,31 @@ public interface DatanodeProtocol {
   int DNA_BLOCK_STORAGE_MOVEMENT = 12; // block storage movement command
   int DNA_DROP_SPS_WORK_COMMAND = 13; // drop sps work command
 
+  /** No fallback: unsupported peers cannot authorize async DN bootstrap. */
+  @Idempotent
+  default byte[] requestDatacenterAsyncAuthority(DatanodeRegistration registration,
+      String challenge, long notAfterMs, int protocolVersion) throws IOException {
+    throw new IOException("DataNode authority witness protocol is unsupported");
+  }
+
+  /** A registered DN confirms its durable floor AFTER local drain and installation. */
+  @Idempotent
+  default void confirmDatacenterAsyncInstallation(DatanodeRegistration registration,
+      String boot, byte[] authorityWitness, int protocolVersion) throws IOException {
+    throw new IOException("DataNode installation acknowledgement protocol is unsupported");
+  }
+
+  /** Explicit fresh-writer capability; older floor-only implementations fail closed. */
+  @Idempotent
+  default void confirmDatacenterAsyncInstallation(DatanodeRegistration registration,
+      String boot, byte[] authorityWitness, int protocolVersion, int freshWriterProtocol)
+      throws IOException {
+    if (freshWriterProtocol != 0) {
+      throw new IOException("Fresh async writer capability acknowledgement unsupported");
+    }
+    confirmDatacenterAsyncInstallation(registration, boot, authorityWitness, protocolVersion);
+  }
+
   /** 
    * Register Datanode.
    *
@@ -188,6 +213,14 @@ public interface DatanodeProtocol {
                             String poolId,
                             StorageReceivedDeletedBlocks[] rcvdAndDeletedBlocks)
                             throws IOException;
+
+  /** Authoritative pre-copy admission for guard-enabled DataNode REPLACE_BLOCK. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default boolean checkDatacenterBlockMovement(DatanodeRegistration target,
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block, String sourceUuid,
+      org.apache.hadoop.fs.StorageType storageType) throws IOException {
+    throw new IOException("DataNode movement admission is unsupported");
+  }
 
   /**
    * errorReport() tells the NameNode about something that has gone

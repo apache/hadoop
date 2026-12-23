@@ -29,6 +29,7 @@ public class ItemInfo {
   private long startPathId;
   private long fileId;
   private int retryCount;
+  private long profileRemainingMoves = -1;
 
   public ItemInfo(long startPathId, long fileId) {
     this.startPathId = startPathId;
@@ -71,6 +72,18 @@ public class ItemInfo {
    */
   public int getRetryCount() {
     return retryCount;
+  }
+
+  long getProfileRemainingMoves() {
+    return profileRemainingMoves;
+  }
+
+  void setProfileRemainingMoves(long remaining) {
+    profileRemainingMoves = remaining;
+  }
+
+  void resetRetryCount() {
+    retryCount = 0;
   }
 
   /**

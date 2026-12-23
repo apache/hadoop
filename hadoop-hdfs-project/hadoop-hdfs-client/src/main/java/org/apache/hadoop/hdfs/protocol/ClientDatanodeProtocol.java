@@ -63,6 +63,121 @@ public interface ClientDatanodeProtocol {
    */
   long versionID = 9L;
 
+  /**
+   * Return exact FINALIZED evidence authorized by a purpose-specific server grant.
+   * Unsupported implementations fail closed; ordinary block tokens are insufficient.
+   */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] requestDatacenterAsyncReceipt(ExtendedBlock block, byte[] grant,
+      boolean requireSync, long notAfterMs, int protocolVersion) throws IOException {
+    throw new IOException("Datacenter async receipt protocol is unsupported");
+  }
+
+  /** Source-only repair; repairId identifies an idempotent boundary,not writer authority. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] repairDatacenterAsyncPrefix(ExtendedBlock prefix, byte[] grant,
+      boolean requireSync, long notAfterMs, int protocolVersion, String repairId)
+      throws IOException {
+    throw new IOException("Datacenter async prefix repair protocol is unsupported");
+  }
+
+  /** Observes exact retirement state; grants no mutation or completed-quarantine authority. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] getDatacenterAsyncRetirementStatus(byte[] request) throws IOException {
+    throw new IOException("Retirement status is unsupported");
+  }
+
+  /** NN-MAC-authorized durable native quarantine; no unlink or terminal NN release. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] quarantineDatacenterAsyncRetirement(byte[] request) throws IOException {
+    throw new IOException("Retirement quarantine is unsupported");
+  }
+
+  /** Durable denial before quarantine; does not restore data or release NN metadata. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] cancelDatacenterAsyncRetirement(byte[] request) throws IOException {
+    throw new IOException("Retirement cancellation is unsupported");
+  }
+
+  /** Dedicated NN authority: stop an old writer, never authorize a successor or DATA credit. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] inspectDatacenterAsyncWriter(byte[] request) throws IOException {
+    throw new IOException("Async writer inspection is unsupported");
+  }
+
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] prepareDatacenterAsyncWriterTransition(byte[] request) throws IOException {
+    throw new IOException("Async writer transition prepare is unsupported");
+  }
+
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] beginDatacenterAsyncWriterPublication(byte[] request) throws IOException {
+    throw new IOException("Writer publication RPC unsupported");
+  }
+
+  @org.apache.hadoop.io.retry.Idempotent
+  default void activateDatacenterAsyncWriterReplica(byte[] request) throws IOException {
+    throw new IOException("Writer replica activation RPC unsupported");
+  }
+
+  @org.apache.hadoop.io.retry.Idempotent
+  default void persistDatacenterAsyncWriterResume(byte[] request) throws IOException {
+    throw new IOException("Writer resume persistence RPC unsupported");
+  }
+
+  @org.apache.hadoop.io.retry.Idempotent
+  default void beginDatacenterAsyncWriterAdoption(byte[] request) throws IOException {
+    throw new IOException("Writer adoption intent RPC unsupported");
+  }
+
+  @org.apache.hadoop.io.retry.Idempotent
+  default void commitDatacenterAsyncWriterAdoption(byte[] request) throws IOException {
+    throw new IOException("Writer adoption commit RPC unsupported");
+  }
+
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] getDatacenterAsyncWriterAdoptedStatus(byte[] request) throws IOException {
+    throw new IOException("Writer adopted status RPC unsupported");
+  }
+
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] freezeDatacenterAsyncWriter(byte[] request) throws IOException {
+    throw new IOException("Async writer freeze is unsupported");
+  }
+
+  /** Purges only the quarantined private pair with dedicated NN authority; default unsupported. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] reclaimDatacenterAsyncRetirement(byte[] request) throws IOException {
+    throw new IOException("Retirement reclamation is unsupported");
+  }
+
+  /** Purges only the quarantined private pair with dedicated NN authority; default unsupported. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] purgeDatacenterAsyncBlockRelease(byte[] request) throws IOException {
+    throw new IOException("Retirement reclamation is unsupported");
+  }
+
+  /** Read-only, NN-MAC-authorized exact retirement state inspection. */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] inspectDatacenterAsyncRetirement(byte[] request) throws IOException {
+    throw new IOException("Retirement inspection is unsupported");
+  }
+
+  /**
+   * Inspect an exact copy. Null requires full transfer for absent or classified pending/prefix
+   * state; it never authorizes overwriting unknown or conflicting native files.
+   */
+  @org.apache.hadoop.io.retry.Idempotent
+  default byte[] inspectDatacenterAsyncDeliveredSeal(byte[] receiverRequest) throws IOException {
+    throw new IOException("Native existing-delivery inspection is unsupported");
+  }
+
+  /** Signed copy of an exact seal or confirmed prefix; unsupported peers must refuse. */
+  @org.apache.hadoop.io.retry.AtMostOnce
+  default byte[] deliverDatacenterAsyncSealed(byte[] command) throws IOException {
+    throw new IOException("Native async source delivery is unsupported");
+  }
+
   /** Return the visible length of a replica. */
   long getReplicaVisibleLength(ExtendedBlock b) throws IOException;
 

@@ -413,6 +413,14 @@ public class IPCLoggerChannel implements AsyncLogger {
     return ret;
   }
 
+  @Override
+  public ListenableFuture<Void> confirmWriterEpoch() {
+    return singleThreadExecutor.submit(() -> {
+      getProxy().heartbeat(createReqInfo());
+      return null;
+    });
+  }
+
   private void throwIfOutOfSync() throws IOException {
     if (isOutOfSync()) {
       // Even if we're out of sync, it's useful to send an RPC

@@ -275,6 +275,8 @@ message LocatedBlockProto {
   // striped block related fields
   optional bytes blockIndices = 9; // used for striped block to indicate block index for each storage
   repeated hadoop.common.TokenProto blockTokens = 10; // each internal block has a block token
+  optional bool profileMovementRequired = 11 [default = false];
+  optional uint64 confirmedAsyncReadLength = 12;
 }
 
 message BatchedListingKeyProto {
@@ -697,6 +699,8 @@ enum AccessModeProto {
     WRITE = 2;
     COPY = 3;
     REPLACE = 4;
+    READ_AT_CUT = 5;
+    ASYNC_TRANSPORT = 6;
 }
 
 /**
@@ -723,6 +727,9 @@ message BlockTokenSecretProto {
   repeated StorageTypeProto storageTypes = 7;
   repeated string storageIds = 8;
   optional bytes handshakeSecret = 9;
+  // READ_AT_CUT only. Ordinary READ never authorizes this capability.
+  optional uint64 readAtCutGenerationStamp = 10;
+  optional uint64 readAtCutLength = 11;
 }
 
 /////////////////////////////////////////////////
@@ -735,4 +742,41 @@ message BlockTokenSecretProto {
  */
 message RouterFederatedStateProto {
   map<string, int64> namespaceStateIds = 1; // Last seen state IDs for multiple namespaces.
+}
+
+/** Unsigned immutable metadata; a server capability must bind its canonical SHA256. */
+message DatacenterAsyncPipelineMemberProto {
+  required string datanodeUuid = 1;
+  required string storageId = 2;
+  required string bootId = 3;
+  required string rack = 4;
+  required string datacenter = 5;
+}
+message DatacenterAsyncPipelineIntentProto {
+  required uint32 formatVersion = 1;
+  required uint64 fileId = 2;
+  required ExtendedBlockProto capacity = 3;
+  required uint64 authorityEpoch = 4;
+  required string streamId = 5;
+  required string attemptId = 6;
+  required bytes contractDigest = 7;
+  repeated DatacenterAsyncPipelineMemberProto members = 8;
+  required uint32 replication = 9;
+  required uint32 checksumType = 10;
+  required uint32 bytesPerChecksum = 11;
+}
+
+// Explicit checkpoint scope; the transport password cannot mint a server proof.
+message DatacenterAsyncAllocationProto {
+  required uint32 formatVersion = 1;
+  required LocatedBlockProto locatedBlock = 2;
+  required bytes pipelineIntent = 3;
+  required bytes writeGrant = 4;
+}
+
+message DatacenterAsyncCheckpointAuthorityProto {
+  required uint32 formatVersion = 1;
+  required bytes pipelineIntent = 2;
+  required bytes sourceGrant = 3;
+  required hadoop.common.TokenProto transport = 4;
 }

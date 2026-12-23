@@ -298,3 +298,19 @@ be performed.
         <name>dfs.client.failover.observer.auto-msync-period.<nameservice></name>
         <value>500ms</value>
     </property>
+
+Datacenter preference for Observer reads
+----------------------------------------
+
+Clients can optionally prefer Observers in an explicitly configured datacenter.
+See [Datacenter-local read candidates](./DatacenterLocalReadCandidates.html)
+for configuration, fallback behavior, compatibility, and limitations. This
+option does not enable reads on ordinary Standby NameNodes.
+
+Experimental coordinated Standby reads
+--------------------------------------
+
+An independent client/server opt-in allows coordinated reads while retaining
+an electable Standby HA role. See [Coordinated reads from electable Standbys](
+./StandbyReadReplicas.html) for protocol capability checks, consistency,
+configuration, bounded queue waiting, and current limitations.

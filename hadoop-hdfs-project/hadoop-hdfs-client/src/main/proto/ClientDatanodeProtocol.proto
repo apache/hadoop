@@ -222,11 +222,176 @@ message DiskBalancerSettingResponseProto {
   required string value = 1;
 }
 
+/** Purpose-bound FINALIZED evidence; never a legacy WRITE/REPLACE authorization. */
+message DatacenterAsyncReceiptRequestProto {
+  required ExtendedBlockProto block = 1;
+  required bytes writeGrant = 2;
+  required bool requireSync = 3;
+  required uint64 notAfterMs = 4;
+  required uint32 protocolVersion = 5;
+}
+message DatacenterAsyncReceiptResponseProto {
+  required bytes receipt = 1;
+}
+
+/** Source-only startup repair; never admits a packet writer or finalizes a block. */
+message DatacenterAsyncPrefixRepairRequestProto {
+  required ExtendedBlockProto block = 1;
+  required bytes repairGrant = 2;
+  required bool requireSync = 3;
+  required uint64 notAfterMs = 4;
+  required uint32 protocolVersion = 5;
+  required string repairId = 6;
+}
+message DatacenterAsyncPrefixRepairResponseProto {
+  required bytes receipt = 1;
+}
+
 /**
  * Protocol used from client to the Datanode.
  * See the request and response for details of rpc call.
  */
+// Sealed source-only copy dispatch; no legacy replication fallback.
+message DatacenterAsyncDeliveryCommandProto {
+  required uint32 protocolVersion = 1;
+  required bytes sourceIntent = 2;
+  required bytes sourceGrant = 3;
+  required DatanodeInfoProto target = 4;
+  required bytes receiverRequest = 5;
+  required uint64 notAfterMs = 6;
+  optional bytes dispatchGrant = 7;
+}
+message DatacenterAsyncDeliveryCommandResponseProto {
+  required bytes receipt = 1;
+}
+
+message DatacenterAsyncDeliveryInspectionRequestProto {
+  required bytes receiverRequest = 1;
+}
+message DatacenterAsyncDeliveryInspectionResponseProto {
+  optional bytes receipt = 1; // Absent only if no native replica/retained state exists.
+}
+
+message DatacenterAsyncRetirementInspectionRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncRetirementInspectionResponseProto {
+  required bytes receipt = 1;
+}
+
+message DatacenterAsyncRetirementQuarantineRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncRetirementQuarantineResponseProto {
+  required bytes receipt = 1;
+}
+
+message DatacenterAsyncRetirementCancellationRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncRetirementCancellationResponseProto {
+  required bytes receipt = 1;
+}
+
+message DatacenterAsyncRetirementReclamationRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncRetirementReclamationResponseProto {
+  required bytes receipt = 1;
+}
+
+message DatacenterAsyncBlockReleaseRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncBlockReleaseResponseProto {
+  required bytes receipt = 1;
+}
+
+message DatacenterAsyncRetirementStatusRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncRetirementStatusResponseProto {
+  required bytes response = 1;
+}
+
+message DatacenterAsyncWriterInspectionRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncWriterInspectionResponseProto {
+  required bytes receipt = 1;
+}
+
+message DatacenterAsyncWriterPublicationRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncWriterPublicationResponseProto {
+  optional bytes readyReceipt = 1;
+}
+
+message DatacenterAsyncWriterAdoptionRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncWriterAdoptionResponseProto {
+  optional bytes status = 1;
+}
+
+message DatacenterAsyncWriterTransitionRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncWriterTransitionResponseProto {
+  required bytes receipt = 1;
+}
+
+message DatacenterAsyncWriterFreezeRequestProto {
+  required bytes request = 1;
+}
+message DatacenterAsyncWriterFreezeResponseProto {
+  required bytes receipt = 1;
+}
+
 service ClientDatanodeProtocolService {
+  rpc getDatacenterAsyncRetirementStatus(DatacenterAsyncRetirementStatusRequestProto)
+      returns(DatacenterAsyncRetirementStatusResponseProto);
+  rpc quarantineDatacenterAsyncRetirement(DatacenterAsyncRetirementQuarantineRequestProto)
+      returns(DatacenterAsyncRetirementQuarantineResponseProto);
+  rpc cancelDatacenterAsyncRetirement(DatacenterAsyncRetirementCancellationRequestProto)
+      returns(DatacenterAsyncRetirementCancellationResponseProto);
+  rpc freezeDatacenterAsyncWriter(DatacenterAsyncWriterFreezeRequestProto)
+      returns(DatacenterAsyncWriterFreezeResponseProto);
+  rpc beginDatacenterAsyncWriterPublication(DatacenterAsyncWriterPublicationRequestProto)
+      returns(DatacenterAsyncWriterPublicationResponseProto);
+  rpc activateDatacenterAsyncWriterReplica(DatacenterAsyncWriterPublicationRequestProto)
+      returns(DatacenterAsyncWriterPublicationResponseProto);
+  rpc persistDatacenterAsyncWriterResume(DatacenterAsyncWriterPublicationRequestProto)
+      returns(DatacenterAsyncWriterPublicationResponseProto);
+  rpc beginDatacenterAsyncWriterAdoption(DatacenterAsyncWriterAdoptionRequestProto)
+      returns(DatacenterAsyncWriterAdoptionResponseProto);
+  rpc commitDatacenterAsyncWriterAdoption(DatacenterAsyncWriterAdoptionRequestProto)
+      returns(DatacenterAsyncWriterAdoptionResponseProto);
+  rpc getDatacenterAsyncWriterAdoptedStatus(DatacenterAsyncWriterAdoptionRequestProto)
+      returns(DatacenterAsyncWriterAdoptionResponseProto);
+  rpc prepareDatacenterAsyncWriterTransition(DatacenterAsyncWriterTransitionRequestProto)
+      returns(DatacenterAsyncWriterTransitionResponseProto);
+  rpc inspectDatacenterAsyncWriter(DatacenterAsyncWriterInspectionRequestProto)
+      returns(DatacenterAsyncWriterInspectionResponseProto);
+  rpc reclaimDatacenterAsyncRetirement(DatacenterAsyncRetirementReclamationRequestProto)
+      returns(DatacenterAsyncRetirementReclamationResponseProto);
+  rpc purgeDatacenterAsyncBlockRelease(DatacenterAsyncBlockReleaseRequestProto)
+      returns(DatacenterAsyncBlockReleaseResponseProto);
+  rpc inspectDatacenterAsyncRetirement(DatacenterAsyncRetirementInspectionRequestProto)
+      returns(DatacenterAsyncRetirementInspectionResponseProto);
+  rpc inspectDatacenterAsyncDeliveredSeal(DatacenterAsyncDeliveryInspectionRequestProto)
+      returns(DatacenterAsyncDeliveryInspectionResponseProto);
+
+  rpc deliverDatacenterAsyncSealed(DatacenterAsyncDeliveryCommandProto)
+      returns(DatacenterAsyncDeliveryCommandResponseProto);
+
+  rpc repairDatacenterAsyncPrefix(DatacenterAsyncPrefixRepairRequestProto)
+      returns(DatacenterAsyncPrefixRepairResponseProto);
+
+  rpc requestDatacenterAsyncReceipt(DatacenterAsyncReceiptRequestProto)
+      returns(DatacenterAsyncReceiptResponseProto);
+
   /**
    * Returns the visible length of the replica
    */

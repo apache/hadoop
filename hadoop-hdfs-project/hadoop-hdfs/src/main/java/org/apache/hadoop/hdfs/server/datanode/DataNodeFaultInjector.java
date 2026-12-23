@@ -32,6 +32,32 @@ import java.nio.ByteBuffer;
 @VisibleForTesting
 @InterfaceAudience.Private
 public class DataNodeFaultInjector {
+  /** Test seam after verified capability admission and atomic local capture. */
+  public void afterAutonomousReadCapture(
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block) throws IOException {
+  }
+
+  /** Observe guarded copy progress after a nonempty packet was written. */
+  public void afterGuardedCopyPacketSent(
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block, long offset) throws IOException { }
+
+  /** Pause a guarded COPY_BLOCK after sender construction, before its success reply. */
+  public void afterCopyBlockSenderCreated(
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block) throws IOException { }
+
+  /** Test pause after movement admission, outside NameNode locks and before data I/O. */
+  public void afterDatacenterMovementAdmission(
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block) throws IOException { }
+
+  /** Observe a successful recovery init before its reply and the subsequent update request. */
+  public void afterReplicaRecoveryInit(DataNode datanode,
+      org.apache.hadoop.hdfs.server.protocol.BlockRecoveryCommand.RecoveringBlock block,
+      org.apache.hadoop.hdfs.server.protocol.ReplicaRecoveryInfo info) throws IOException { }
+
+  /** Inject a reply failure after recovery mutation and received-block notification. */
+  public void afterReplicaRecoveryUpdate(DataNode datanode,
+      org.apache.hadoop.hdfs.protocol.ExtendedBlock block) throws IOException { }
+
   private static DataNodeFaultInjector instance = new DataNodeFaultInjector();
 
   public static DataNodeFaultInjector get() {

@@ -274,6 +274,26 @@ public class DFSOutputStream extends FSOutputSummer
     }
   }
 
+  private volatile DatacenterAsyncWriteSession datacenterAsyncSession;
+
+  static DFSOutputStream newStreamForDatacenterAsync(DFSClient client, String src,
+      HdfsFileStatus status, DataChecksum checksum, DatacenterAsyncWriteSession session) {
+    return newStreamForDatacenterAsync(client, src, status, checksum, session, null);
+  }
+
+  static DFSOutputStream newStreamForDatacenterAsync(DFSClient client, String src,
+      HdfsFileStatus status, DataChecksum checksum, DatacenterAsyncWriteSession session,
+      Progressable progress) {
+    var out = new DFSOutputStream(client, src, status, EnumSet.of(CreateFlag.CREATE), progress,
+        checksum, null, true);
+    synchronized (out) {
+      out.datacenterAsyncSession = session;
+      out.getStreamer().setDatacenterAsyncSession(session);
+    }
+    out.start();
+    return out;
+  }
+
   static DFSOutputStream newStreamForCreate(DFSClient dfsClient, String src,
       FsPermission masked, EnumSet<CreateFlag> flag, boolean createParent,
       short replication, long blockSize, Progressable progress,
@@ -710,6 +730,15 @@ public class DFSOutputStream extends FSOutputSummer
 
       getStreamer().waitForAckedSeqno(toWaitFor);
 
+      if (datacenterAsyncSession != null) {
+        datacenterAsyncSession.checkpoint(getStreamer().getBlock(), isSync);
+        getStreamer().getPersistBlocks().set(false);
+        synchronized (this) {
+          getStreamer().setHflush();
+        }
+        return; // DN proofs and native shared journal, never the legacy fsync RPC.
+      }
+
       // update the block length first time irrespective of flag
       if (updateLength || getStreamer().getPersistBlocks().get()) {
         synchronized (this) {
@@ -935,6 +964,9 @@ public class DFSOutputStream extends FSOutputSummer
    * closing a file, recover lease.
    */
   protected void recoverLease(boolean recoverLeaseOnCloseException) {
+    if (datacenterAsyncSession != null) {
+      return; // Never silently opt a bound async block into legacy GS/lease recovery.
+    }
     if (recoverLeaseOnCloseException) {
       try {
         dfsClient.endFileLease(getUniqKey());
@@ -986,6 +1018,10 @@ public class DFSOutputStream extends FSOutputSummer
   // should be called holding (this) lock since setTestFilename() may
   // be called during unit tests
   protected void completeFile(ExtendedBlock last) throws IOException {
+    if (datacenterAsyncSession != null) {
+      datacenterAsyncSession.complete(last);
+      return;
+    }
     long localstart = Time.monotonicNow();
     final DfsClientConf conf = dfsClient.getConf();
     long sleeptime = conf.getBlockWriteLocateFollowingInitialDelayMs();
