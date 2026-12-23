@@ -46,7 +46,6 @@ import static org.apache.hadoop.yarn.server.timelineservice.storage.HBaseStorage
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Tests for the reader's handling of an HBase backend that is down.
@@ -60,7 +59,7 @@ public class TestTimelineReaderHBaseDown {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
     List<HRegionServer> regionServers = new ArrayList<>();
-    try (TimelineReaderServer server = getTimelineReaderServer()) {
+    try (TimelineReaderServer server = new TimelineReaderServer()) {
       util.startMiniCluster();
       addRegionServers(util, regionServers);
       DataGeneratorForTest.createSchema(util.getConfiguration());
@@ -70,13 +69,6 @@ public class TestTimelineReaderHBaseDown {
       HBaseTimelineReaderImpl htr = getHBaseTimelineReaderImpl(server);
       server.start();
       checkQuery(htr);
-    } catch (Exception e) {
-      // TODO catch InaccessibleObjectException directly once Java 8 support is dropped
-      if (e.getClass().getSimpleName().equals("InaccessibleObjectException")) {
-        assumeTrue(false, "Could not start HBase because of HBASE-29234");
-      } else {
-        throw e;
-      }
     } finally {
       util.shutdownMiniCluster();
     }
@@ -88,7 +80,7 @@ public class TestTimelineReaderHBaseDown {
   public void testTimelineReaderInitWhenHBaseIsDown() throws Exception {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
-    try (TimelineReaderServer server = getTimelineReaderServer()) {
+    try (TimelineReaderServer server = new TimelineReaderServer()) {
       // init timeline reader when hbase is not running
       server.init(util.getConfiguration());
       HBaseTimelineReaderImpl htr = getHBaseTimelineReaderImpl(server);
@@ -103,7 +95,7 @@ public class TestTimelineReaderHBaseDown {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
     List<HRegionServer> regionServers = new ArrayList<>();
-    try (TimelineReaderServer server = getTimelineReaderServer()) {
+    try (TimelineReaderServer server = new TimelineReaderServer()) {
       // start minicluster
       util.startMiniCluster();
       addRegionServers(util, regionServers);
@@ -120,13 +112,6 @@ public class TestTimelineReaderHBaseDown {
       // start server and check that it detects hbase is down
       server.start();
       waitForHBaseDown(htr);
-    } catch (Exception e) {
-      // TODO catch InaccessibleObjectException directly once Java 8 support is dropped
-      if (e.getClass().getSimpleName().equals("InaccessibleObjectException")) {
-        assumeTrue(false, "Could not start HBase because of HBASE-29234");
-      } else {
-        throw e;
-      }
     } finally {
       util.shutdownMiniCluster();
     }
@@ -139,7 +124,7 @@ public class TestTimelineReaderHBaseDown {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
     List<HRegionServer> regionServers = new ArrayList<>();
-    try (TimelineReaderServer server = getTimelineReaderServer()) {
+    try (TimelineReaderServer server = new TimelineReaderServer()) {
       // start minicluster
       util.startMiniCluster();
       addRegionServers(util, regionServers);
@@ -156,13 +141,6 @@ public class TestTimelineReaderHBaseDown {
       // start server and check that it detects hbase is down
       server.start();
       waitForHBaseDown(htr);
-    } catch (Exception e) {
-      // TODO catch InaccessibleObjectException directly once Java 8 support is dropped
-      if (e.getClass().getSimpleName().equals("InaccessibleObjectException")) {
-        assumeTrue(false, "Could not start HBase because of HBASE-29234");
-      } else {
-        throw e;
-      }
     } finally {
       util.shutdownMiniCluster();
     }
@@ -175,7 +153,7 @@ public class TestTimelineReaderHBaseDown {
     HBaseTestingUtility util = new HBaseTestingUtility();
     configure(util);
     List<HRegionServer> regionServers = new ArrayList<>();
-    try (TimelineReaderServer server = getTimelineReaderServer()) {
+    try (TimelineReaderServer server = new TimelineReaderServer()) {
       // start minicluster
       util.startMiniCluster();
       addRegionServers(util, regionServers);
@@ -205,13 +183,6 @@ public class TestTimelineReaderHBaseDown {
       }, 1000, 150000);
       // Wait for all timeline regions to reopen before shutdown.
       util.waitUntilNoRegionsInTransition(150000);
-    } catch (Exception e) {
-      // TODO catch InaccessibleObjectException directly once Java 8 support is dropped
-      if (e.getClass().getSimpleName().equals("InaccessibleObjectException")) {
-        assumeTrue(false, "Could not start HBase because of HBASE-29234");
-      } else {
-        throw e;
-      }
     } finally {
       util.shutdownMiniCluster();
     }
@@ -286,23 +257,6 @@ public class TestTimelineReaderHBaseDown {
     @Override
     public void run() {
     }
-  }
-
-  private static TimelineReaderServer getTimelineReaderServer() {
-    return new TimelineReaderServer() {
-      @Override
-      protected void addFilters(Configuration conf) {
-        // The parent code uses hadoop-common jar from this version of
-        // Hadoop, but the tests are using hadoop-common jar from
-        // ${hbase-compatible-hadoop.version}.  This version uses Jetty 9
-        // while ${hbase-compatible-hadoop.version} uses Jetty 6, and there
-        // are many differences, including classnames and packages.
-        // We do nothing here, so that we don't cause a NoSuchMethodError or
-        // NoClassDefFoundError.
-        // Once ${hbase-compatible-hadoop.version} is changed to Hadoop 3,
-        // we should be able to remove this @Override.
-      }
-    };
   }
 
   private static HBaseTimelineReaderImpl getHBaseTimelineReaderImpl(

@@ -344,7 +344,9 @@ io.opencensus:opencensus-api:0.31.1
 io.opencensus:opencensus-contrib-grpc-metrics:0.12.3
 io.opencensus:opencensus-contrib-http-util:0.31.1
 io.opentelemetry.contrib:opentelemetry-gcp-resources:1.37.0-alpha
+io.opentelemetry:opentelemetry-api:1.49.0
 io.opentelemetry:opentelemetry-api:1.59.0
+io.opentelemetry:opentelemetry-context:1.49.0
 io.opentelemetry:opentelemetry-context:1.59.0
 io.opentelemetry:opentelemetry-sdk-common:1.59.0
 io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi:1.59.0
@@ -375,12 +377,7 @@ org.apache.commons:commons-validator:1.6
 org.apache.curator:curator-client:5.9.0
 org.apache.curator:curator-framework:5.9.0
 org.apache.curator:curator-recipes:5.9.0
-org.apache.hbase:hbase-annotations:2.5.8
-org.apache.hbase:hbase-client:2.5.8
-org.apache.hbase:hbase-common:2.5.8
-org.apache.hbase:hbase-protocol:2.5.8
-org.apache.htrace:htrace-core:3.1.0-incubating
-org.apache.htrace:htrace-core4:4.1.0-incubating
+org.apache.hbase:hbase-shaded-client-byo-hadoop:2.6.7-hadoop3
 org.apache.httpcomponents:httpclient:4.5.13
 org.apache.httpcomponents:httpcore:4.4.13
 org.apache.httpcomponents.client5:httpclient5:6.3

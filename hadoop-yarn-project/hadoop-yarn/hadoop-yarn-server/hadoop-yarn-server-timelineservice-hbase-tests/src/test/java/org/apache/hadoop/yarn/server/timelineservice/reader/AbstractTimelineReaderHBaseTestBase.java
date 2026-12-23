@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import javax.ws.rs.client.Client;
 import javax.ws.rs.client.ClientBuilder;
@@ -58,16 +57,7 @@ public abstract class AbstractTimelineReaderHBaseTestBase {
     util = new HBaseTestingUtility();
     Configuration conf = util.getConfiguration();
     conf.setInt("hfile.format.version", 3);
-    try {
-      util.startMiniCluster();
-    } catch (Exception e) {
-      // TODO catch InaccessibleObjectException directly once Java 8 support is dropped
-      if (e.getClass().getSimpleName().equals("InaccessibleObjectException")) {
-        assumeTrue(false, "Could not start HBase because of HBASE-29234");
-      } else {
-        throw e;
-      }
-    }
+    util.startMiniCluster();
     DataGeneratorForTest.createSchema(util.getConfiguration());
   }
 
@@ -93,20 +83,7 @@ public abstract class AbstractTimelineReaderHBaseTestBase {
           "org.apache.hadoop.yarn.server.timelineservice.storage."
               + "HBaseTimelineReaderImpl");
       config.setInt("hfile.format.version", 3);
-      server = new TimelineReaderServer() {
-        @Override
-        protected void addFilters(Configuration conf) {
-          // The parent code uses hadoop-common jar from this version of
-          // Hadoop, but the tests are using hadoop-common jar from
-          // ${hbase-compatible-hadoop.version}.  This version uses Jetty 9
-          // while ${hbase-compatible-hadoop.version} uses Jetty 6, and there
-          // are many differences, including classnames and packages.
-          // We do nothing here, so that we don't cause a NoSuchMethodError or
-          // NoClassDefFoundError.
-          // Once ${hbase-compatible-hadoop.version} is changed to Hadoop 3,
-          // we should be able to remove this @Override.
-        }
-      };
+      server = new TimelineReaderServer();
       server.init(config);
       server.start();
       serverPort = server.getWebServerPort();

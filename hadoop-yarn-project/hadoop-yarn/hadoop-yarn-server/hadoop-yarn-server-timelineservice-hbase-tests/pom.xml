@@ -36,11 +36,6 @@
 
   <dependencies>
 
-    <!-- Since hbase 1.0.1 requires an older version of hadoop we enforce an
-         older version of hadoop just for the hbase unit tests. We also need to
-         exclude hadoop-common and hadoop-hdfs on each dependency that has
-         transitive dependencies on them.
-    -->
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-yarn-server-timelineservice</artifactId>
