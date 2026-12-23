@@ -223,9 +223,6 @@ public class TestAmFilter {
   }
 
   /**
-   * Test AmIpFilter
-   */
-  /**
    * Jetty returns an IPv6 remote address in brackets, while the proxy addresses are bare.
    */
   @Test
@@ -251,6 +248,9 @@ public class TestAmFilter {
     Mockito.verifyNoMoreInteractions(chain);
   }
 
+  /**
+   * Test AmIpFilter
+   */
   @Test
   @Timeout(10000)
   @SuppressWarnings("deprecation")
