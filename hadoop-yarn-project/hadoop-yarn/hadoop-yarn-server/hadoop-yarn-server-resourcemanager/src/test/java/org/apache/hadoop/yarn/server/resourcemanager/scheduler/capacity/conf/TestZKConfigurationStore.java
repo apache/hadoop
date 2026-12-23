@@ -28,10 +28,12 @@ import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.service.Service;
 import org.apache.hadoop.util.curator.ZKCuratorManager;
 import org.apache.hadoop.yarn.conf.HAUtil;
+import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.server.records.Version;
 import org.apache.hadoop.yarn.server.records.impl.pb.VersionPBImpl;
 import org.apache.hadoop.yarn.server.resourcemanager.MockRM;
+import org.apache.hadoop.yarn.server.resourcemanager.RMContext;
 import org.apache.hadoop.yarn.server.resourcemanager.ResourceManager;
 import org.apache.hadoop.yarn.server.resourcemanager.recovery.ZKRMStateStore;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.MutableConfScheduler;
@@ -40,6 +42,8 @@ import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.Capacity
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.conf.YarnConfigurationStore.LogMutation;
 import org.apache.hadoop.yarn.webapp.dao.QueueConfigInfo;
 import org.apache.hadoop.yarn.webapp.dao.SchedConfUpdateInfo;
+import org.apache.zookeeper.CreateMode;
+import org.apache.zookeeper.KeeperException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,16 +55,28 @@ import java.io.File;
 import java.io.IOException;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 /**
  * Tests {@link ZKConfigurationStore}.
@@ -463,6 +479,502 @@ public class TestZKConfigurationStore extends
       assertFalse(flagFile.exists(), "The file '" + DESERIALIZATION_VULNERABILITY_FILEPATH +
           "' should not have been created by deserialization attack");
     }
+  }
+
+  @Test
+  public void testFormatProcessOnAbsentStoreLeavesNoSeed() throws Exception {
+    ZKConfigurationStore formatStore = new ZKConfigurationStore();
+    try {
+      formatStore.initializeForFormat(conf, rmContext);
+      formatStore.format();
+    } finally {
+      formatStore.close();
+    }
+    assertNull(curatorFramework.checkExists().forPath(getZkParentPath()),
+        "The format process must not create the conf store znode.");
+
+    schedConf.set("yarn.scheduler.capacity.root.queues", "default");
+    confStore.initialize(conf, schedConf, rmContext);
+    assertEquals("default",
+        confStore.retrieve().get("yarn.scheduler.capacity.root.queues"),
+        "The conf store must be seeded with the scheduler config.");
+  }
+
+  @Test
+  public void testFormatOnAbsentStoreDoesNotThrow() throws Exception {
+    ZKConfigurationStore formatStore = new ZKConfigurationStore();
+    try {
+      formatStore.initializeForFormat(conf, rmContext);
+      formatStore.format();
+      formatStore.format();
+    } finally {
+      formatStore.close();
+    }
+    assertNull(curatorFramework.checkExists().forPath(getZkParentPath()),
+        "The conf store znode must stay absent.");
+  }
+
+  @Test
+  public void testInitializeSurvivesConcurrentFormat() throws Exception {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    schedConf.set("yarn.scheduler.capacity.root.queues", "default");
+    final ZKConfigurationStore formatStore = new ZKConfigurationStore();
+    formatStore.initializeForFormat(conf, rmContext);
+    final boolean[] formatted = new boolean[1];
+    ZKConfigurationStore store = new ZKConfigurationStore() {
+      @Override
+      void afterRootDirCreated() throws Exception {
+        if (!formatted[0]) {
+          formatted[0] = true;
+          formatStore.format();
+        }
+      }
+    };
+    try {
+      store.initialize(conf, schedConf, rmContext);
+      assertTrue(formatted[0],
+          "The concurrent format should have been injected.");
+      assertEquals("default",
+          store.retrieve().get("yarn.scheduler.capacity.root.queues"),
+          "The conf store must be seeded after the retry.");
+    } finally {
+      store.close();
+      formatStore.close();
+    }
+  }
+
+  /**
+   * A store which loses its content right before the first retrieve().
+   * Returning null from retrieve() is a seam simulating a store removed
+   * between initialize and retrieve.
+   */
+  public static class VanishingZKConfigurationStore
+      extends ZKConfigurationStore {
+    private boolean vanished;
+    private boolean alwaysNull;
+    private final AtomicInteger initCalls = new AtomicInteger();
+
+    @Override
+    public void initialize(Configuration config, Configuration schedConf,
+        RMContext rmContext) throws Exception {
+      initCalls.incrementAndGet();
+      super.initialize(config, schedConf, rmContext);
+    }
+
+    @Override
+    public synchronized Configuration retrieve() {
+      if (alwaysNull) {
+        return null;
+      }
+      if (!vanished) {
+        vanished = true;
+        try {
+          format();
+        } catch (Exception e) {
+          throw new IllegalStateException(e);
+        }
+        return null;
+      }
+      return super.retrieve();
+    }
+  }
+
+  /** A store which never returns a configuration. */
+  public static class UnreadableZKConfigurationStore
+      extends VanishingZKConfigurationStore {
+    public UnreadableZKConfigurationStore() {
+      super.alwaysNull = true;
+    }
+  }
+
+  private MutableCSConfigurationProvider createProvider(Class<?> storeClass) {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    conf.setClass(YarnConfiguration.SCHEDULER_CONFIGURATION_STORE_CLASS,
+        storeClass, YarnConfigurationStore.class);
+    return new MutableCSConfigurationProvider(rmContext) {
+      @Override
+      protected Configuration getInitSchedulerConfig() {
+        Configuration c = new Configuration(false);
+        c.set("yarn.scheduler.capacity.root.queues", "default");
+        return c;
+      }
+    };
+  }
+
+  @Test
+  public void testProviderReinitializesVanishedStore() throws Exception {
+    MutableCSConfigurationProvider provider =
+        createProvider(VanishingZKConfigurationStore.class);
+    try {
+      provider.init(conf);
+      assertTrue(((VanishingZKConfigurationStore) provider.getConfStore())
+          .vanished, "The store should have vanished once.");
+      assertEquals("default",
+          provider.loadConfiguration(conf)
+              .get("yarn.scheduler.capacity.root.queues"),
+          "The provider must re-seed the store after it vanished.");
+    } finally {
+      provider.close();
+    }
+  }
+
+  @Test
+  public void testReloadReinitializesVanishedStore() throws Exception {
+    MutableCSConfigurationProvider provider =
+        createProvider(ZKConfigurationStore.class);
+    try {
+      provider.init(conf);
+      deleteParentWithCurator();
+      assertNull(curatorFramework.checkExists().forPath(getZkParentPath()),
+          "The conf store znode should have been deleted.");
+
+      provider.reloadConfigurationFromStore();
+
+      assertEquals("default",
+          provider.getConfiguration().get("yarn.scheduler.capacity.root.queues"),
+          "The reloaded configuration must contain the seed.");
+      assertNotNull(curatorFramework.checkExists().forPath(getZkPath("CONF_STORE")),
+          "The CONF_STORE znode must exist again after the reload.");
+    } finally {
+      provider.close();
+    }
+  }
+
+  @Test
+  public void testReloadKeepsConfigurationWhenStoreUnreadable()
+      throws Exception {
+    MutableCSConfigurationProvider provider =
+        createProvider(VanishingZKConfigurationStore.class);
+    try {
+      provider.init(conf);
+      VanishingZKConfigurationStore store =
+          (VanishingZKConfigurationStore) provider.getConfStore();
+      store.alwaysNull = true;
+      int initCallsBefore = store.initCalls.get();
+
+      IOException e = assertThrows(IOException.class,
+          provider::reloadConfigurationFromStore,
+          "The reload must fail when the store stays unreadable.");
+
+      assertEquals(1, store.initCalls.get() - initCallsBefore,
+          "The reload must re-initialize the store only once.");
+      assertTrue(e.getMessage().contains("returned no scheduler configuration "
+          + "after 1 re-initialization"), "Unexpected message: " + e.getMessage());
+      assertEquals("default",
+          provider.getConfiguration().get("yarn.scheduler.capacity.root.queues"),
+          "The previous configuration must be kept.");
+    } finally {
+      provider.close();
+    }
+  }
+
+  @Test
+  public void testInitReinitializesThreeTimes() throws Exception {
+    MutableCSConfigurationProvider provider =
+        createProvider(UnreadableZKConfigurationStore.class);
+    try {
+      IOException e = assertThrows(IOException.class,
+          () -> provider.init(conf),
+          "The init must fail when the store stays unreadable.");
+
+      assertEquals(4, ((VanishingZKConfigurationStore) provider.getConfStore())
+          .initCalls.get(), "The init must initialize once and re-initialize 3 times.");
+      assertTrue(e.getMessage().contains("returned no scheduler configuration "
+          + "after 3 re-initializations"), "Unexpected message: " + e.getMessage());
+    } finally {
+      provider.close();
+    }
+  }
+
+  @Test
+  public void testReloadSeedsCurrentSchedulerConfig() throws Exception {
+    final String queuesKey = "yarn.scheduler.capacity.root.queues";
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    conf.setClass(YarnConfiguration.SCHEDULER_CONFIGURATION_STORE_CLASS,
+        ZKConfigurationStore.class, YarnConfigurationStore.class);
+    final String[] queues = {"default"};
+    MutableCSConfigurationProvider provider =
+        new MutableCSConfigurationProvider(rmContext) {
+          @Override
+          protected Configuration getInitSchedulerConfig() {
+            Configuration c = new Configuration(false);
+            c.set(queuesKey, queues[0]);
+            return c;
+          }
+        };
+    try {
+      provider.init(conf);
+      queues[0] = "default,b";
+      deleteParentWithCurator();
+
+      provider.reloadConfigurationFromStore();
+
+      assertEquals("default,b", provider.getConfiguration().get(queuesKey),
+          "The re-initialization must be seeded with the current "
+              + "scheduler configuration file.");
+    } finally {
+      provider.close();
+    }
+  }
+
+  @Test
+  public void testInitializeAfterCloseFails() throws Exception {
+    confStore.initialize(conf, schedConf, rmContext);
+    confStore.close();
+    IllegalStateException e = assertThrows(IllegalStateException.class,
+        () -> confStore.initialize(conf, schedConf, rmContext),
+        "A closed store must not be initialized again.");
+    assertTrue(e.getMessage().contains("is closed"),
+        "Unexpected message: " + e.getMessage());
+  }
+
+  @Test
+  public void testInitializeRepairsUnwrittenConfVersion() throws Exception {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    schedConf.set("key", "val");
+    // The RM that created CONF_VERSION never writes it.
+    curatorFramework.create().creatingParentsIfNeeded()
+        .withMode(CreateMode.PERSISTENT).forPath(getZkPath("CONF_VERSION"), null);
+
+    confStore.initialize(conf, schedConf, rmContext);
+
+    assertEquals(1L, confStore.getConfigVersion(),
+        "The unwritten CONF_VERSION must be initialized to 0 and bumped.");
+  }
+
+  @Test
+  public void testConfirmMutationWithUnreadableStore() throws Exception {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    VanishingZKConfigurationStore store = new VanishingZKConfigurationStore();
+    try {
+      store.initialize(conf, schedConf, rmContext);
+      store.alwaysNull = true;
+      assertThrows(IOException.class,
+          () -> store.confirmMutation(prepareLogMutation("k", "v"), true),
+          "An unreadable store must fail the confirmation, not throw an NPE.");
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  public void testReinitializeReusesZkClient() throws Exception {
+    schedConf.set("key", "val");
+    confStore.initialize(conf, schedConf, rmContext);
+    ZKCuratorManager first = ((ZKConfigurationStore) confStore).getZkManager();
+    confStore.initialize(conf, schedConf, rmContext);
+    assertSame(first, ((ZKConfigurationStore) confStore).getZkManager(),
+        "The ZK client must be reused on re-initialization.");
+    assertEquals(1L, confStore.getConfigVersion(),
+        "The config version must be readable.");
+    assertEquals("val", confStore.retrieve().get("key"),
+        "The stored config must be readable.");
+  }
+
+  @Test
+  public void testInitializeGivesUpAfterMaxAttempts() throws Exception {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    final ZKConfigurationStore formatStore = new ZKConfigurationStore();
+    formatStore.initializeForFormat(conf, rmContext);
+    final int[] calls = new int[1];
+    ZKConfigurationStore store = new ZKConfigurationStore() {
+      @Override
+      void afterRootDirCreated() throws Exception {
+        calls[0]++;
+        formatStore.format();
+      }
+    };
+    GenericTestUtils.LogCapturer logs =
+        GenericTestUtils.LogCapturer.captureLogs(ZKConfigurationStore.LOG);
+    try {
+      assertThrows(KeeperException.NoNodeException.class,
+          () -> store.initialize(conf, schedConf, rmContext),
+          "initialize should fail when the store keeps disappearing.");
+      assertEquals(ZKConfigurationStore.MAX_INIT_ATTEMPTS, calls[0],
+          "The init must be attempted MAX_INIT_ATTEMPTS times.");
+      assertTrue(logs.getOutput().contains("Giving up the initialization"),
+          "Giving up must be logged as an error.");
+    } finally {
+      logs.stopCapturing();
+      store.close();
+      formatStore.close();
+    }
+  }
+
+  @Test
+  public void testStalledConfVersionCreatorDoesNotRegress() throws Exception {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    schedConf.set("key", "val");
+    ZKCuratorManager zkManager = spy(rm.createAndStartZKManager(conf));
+    AtomicInteger injected = new AtomicInteger();
+    // A peer repairs and bumps CONF_VERSION before the creator writes the 0.
+    doAnswer(invocation -> {
+      if (injected.getAndIncrement() == 0) {
+        curatorFramework.setData().forPath(getZkPath("CONF_VERSION"),
+            "1".getBytes(StandardCharsets.UTF_8));
+      }
+      return invocation.callRealMethod();
+    }).when(zkManager).setData(eq(getZkPath("CONF_VERSION")), eq("0"), anyInt());
+    ZKConfigurationStore store = new ZKConfigurationStore();
+    GenericTestUtils.LogCapturer logs =
+        GenericTestUtils.LogCapturer.captureLogs(ZKConfigurationStore.LOG);
+    try {
+      store.initialize(conf, schedConf, createRMContextWith(zkManager));
+
+      assertEquals(1, injected.get(),
+          "The creator's write of 0 should have been attempted once.");
+      assertEquals(2L, store.getConfigVersion(),
+          "The stalled creator must not overwrite the peer's version.");
+      // MockRM enables DEBUG logging, so check the level on the line itself.
+      assertTrue(Arrays.stream(logs.getOutput().split("\n")).anyMatch(
+          line -> line.contains(" INFO ")
+              && line.contains("was initialized by another RM")),
+          "The skipped write must be logged at INFO.");
+    } finally {
+      logs.stopCapturing();
+      store.close();
+    }
+  }
+
+  @Test
+  public void testRetrieveLogsMissingConfStore() throws Exception {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    confStore.initialize(conf, schedConf, rmContext);
+    curatorFramework.delete().forPath(getZkPath("CONF_STORE"));
+    GenericTestUtils.LogCapturer logs =
+        GenericTestUtils.LogCapturer.captureLogs(ZKConfigurationStore.LOG);
+    try {
+      assertNull(confStore.retrieve(),
+          "A missing conf store must not be retrieved.");
+      assertTrue(logs.getOutput().contains("No scheduler configuration found at"),
+          "The missing conf store must be logged.");
+      assertFalse(logs.getOutput().contains("Exception while deserializing"),
+          "No deserialization must be attempted on missing data.");
+    } finally {
+      logs.stopCapturing();
+    }
+  }
+
+  private RMContext createRMContextWith(ZKCuratorManager zkManager)
+      throws Exception {
+    ResourceManager mockRm = mock(ResourceManager.class);
+    when(mockRm.createAndStartZKManager(any(Configuration.class)))
+        .thenReturn(zkManager);
+    RMContext mockContext = mock(RMContext.class);
+    when(mockContext.getResourceManager()).thenReturn(mockRm);
+    return mockContext;
+  }
+
+  private void deleteParentWithCurator() throws Exception {
+    curatorFramework.delete().deletingChildrenIfNeeded()
+        .forPath(getZkParentPath());
+  }
+
+  @Test
+  public void testCheckVersionSurvivesConcurrentFormat() throws Exception {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 0);
+    schedConf.set("key", "val");
+    ZKCuratorManager zkManager =
+        spy(rm.createAndStartZKManager(conf));
+    AtomicInteger injectedFormats = new AtomicInteger();
+    doAnswer(invocation -> {
+      if (injectedFormats.get() == 0) {
+        injectedFormats.incrementAndGet();
+        deleteParentWithCurator();
+      }
+      return invocation.callRealMethod();
+    }).when(zkManager).safeCreate(eq(getZkPath("VERSION")), any(), any(),
+        any(), any(), any());
+    ZKConfigurationStore store = new ZKConfigurationStore();
+    try {
+      store.initialize(conf, schedConf, createRMContextWith(zkManager));
+      store.checkVersion();
+
+      assertEquals(1, injectedFormats.get(),
+          "The concurrent format should have been injected exactly once.");
+
+      for (String node : new String[] {"VERSION", "CONF_STORE", "LOGS",
+          "CONF_VERSION"}) {
+        assertTrue(curatorFramework.checkExists().forPath(getZkPath(node)) != null,
+            "The znode " + node + " must exist after the retry.");
+      }
+      Configuration retrieved = store.retrieve();
+      assertNotNull(retrieved,
+          "The conf store must be readable after the retry.");
+      assertEquals("val", retrieved.get("key"),
+          "The conf store must be seeded with the scheduler config.");
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  public void testFormatSurvivesConcurrentFormat() throws Exception {
+    ZKCuratorManager zkManager =
+        spy(rm.createAndStartZKManager(conf));
+    ZKConfigurationStore store = new ZKConfigurationStore();
+    try {
+      store.initialize(conf, schedConf, createRMContextWith(zkManager));
+      assertNotNull(curatorFramework.checkExists().forPath(getZkParentPath()),
+          "The conf store znode should exist before the format.");
+
+      // The exists check made by ZKCuratorManager#delete reports the path as
+      // existing, but another format deletes it right before the delete.
+      AtomicBoolean armed = new AtomicBoolean();
+      AtomicInteger injectedFormats = new AtomicInteger();
+      doAnswer(invocation -> {
+        boolean calledByDelete = Arrays.stream(Thread.currentThread()
+            .getStackTrace()).anyMatch(e -> "delete".equals(e.getMethodName())
+                && ZKCuratorManager.class.getName().equals(e.getClassName()));
+        if (armed.get() && calledByDelete) {
+          armed.set(false);
+          injectedFormats.incrementAndGet();
+          deleteParentWithCurator();
+          return true;
+        }
+        return invocation.callRealMethod();
+      }).when(zkManager).exists(eq(getZkParentPath()));
+      armed.set(true);
+      store.format();
+
+      assertEquals(1, injectedFormats.get(),
+          "The concurrent format should have been injected exactly once.");
+      assertNull(curatorFramework.checkExists().forPath(getZkParentPath()),
+          "The conf store znode must be absent after the format.");
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  public void testInitializeWaitsForPeerConfVersion() throws Exception {
+    conf.setInt(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_READ_RETRY_SECS, 1);
+    schedConf.set("key", "val");
+    // Another RM created CONF_VERSION, but has not written its data yet.
+    curatorFramework.create().creatingParentsIfNeeded()
+        .withMode(CreateMode.PERSISTENT).forPath(getZkPath("CONF_VERSION"), null);
+    Thread peer = new Thread(() -> {
+      try {
+        Thread.sleep(2000);
+        curatorFramework.setData().forPath(getZkPath("CONF_VERSION"),
+            "0".getBytes(StandardCharsets.UTF_8));
+      } catch (Exception e) {
+        LOG.error("The simulated peer RM failed", e);
+      }
+    });
+    peer.start();
+    try {
+      confStore.initialize(conf, schedConf, rmContext);
+    } finally {
+      peer.join();
+    }
+    assertEquals(1L, confStore.getConfigVersion(),
+        "The config version must be bumped once, on top of the peer's 0.");
+  }
+
+  private String getZkParentPath() {
+    return conf.get(YarnConfiguration.RM_SCHEDCONF_STORE_ZK_PARENT_PATH,
+        YarnConfiguration.DEFAULT_RM_SCHEDCONF_STORE_ZK_PARENT_PATH);
   }
 
   @Override
