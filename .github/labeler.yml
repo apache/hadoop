@@ -19,10 +19,6 @@
 #
 # Pull Request Labeler Github Action Configuration: https://github.com/marketplace/actions/labeler
 
-trunk:
-  - changed-files:
-      - any-glob-to-any-file:
-          - '**'
 INFRA:
   - changed-files:
       - any-glob-to-any-file:
