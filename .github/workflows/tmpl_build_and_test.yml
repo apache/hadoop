@@ -318,10 +318,12 @@ jobs:
               -pl :hadoop-yarn-server-timelineservice-documentstore
               -pl :hadoop-yarn-server-globalpolicygenerator
               -pl :hadoop-yarn-applications-unmanaged-am-launcher
+              -pl :hadoop-yarn-applications-catalog-webapp
               -pl :hadoop-yarn-services-api
               -pl :hadoop-yarn-registry
               -pl org.apache.hadoop.applications.mawo:hadoop-yarn-applications-mawo-core
               -pl :hadoop-yarn-csi
+              -pl :hadoop-yarn-capacity-scheduler-ui
               -pl :hadoop-minicluster
               -pl :hadoop-federation-balance
               -pl :hadoop-streaming
@@ -352,13 +354,12 @@ jobs:
               -pl :hadoop-client-minicluster
               -pl :hadoop-client-integration-tests
               -pl :hadoop-cos
+              -pl :hadoop-gcp
               -pl :hadoop-tos
               -pl :hadoop-huaweicloud
               -pl :hadoop-cloud-storage
               -pl :hadoop-bos
               -pl :hadoop-dist
-          # skipped modules
-          # -pl :hadoop-yarn-applications-catalog-webapp
     steps:
       - name: Checkout Hadoop repository
         uses: actions/checkout@v6

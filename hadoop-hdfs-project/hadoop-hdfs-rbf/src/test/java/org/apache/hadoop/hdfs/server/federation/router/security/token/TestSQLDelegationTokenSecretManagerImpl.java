@@ -19,15 +19,25 @@
 package org.apache.hadoop.hdfs.server.federation.router.security.token;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.Text;
@@ -150,6 +160,163 @@ public class TestSQLDelegationTokenSecretManagerImpl {
     } finally {
       stopTokenManager(tokenManager1);
       stopTokenManager(tokenManager2);
+    }
+  }
+
+  @Test
+  public void testCreateAndVerifyTokenDuringCancellation() throws Exception {
+    CountDownLatch cancellationStarted = new CountDownLatch(1);
+    CountDownLatch finishCancellation = new CountDownLatch(1);
+    AtomicBoolean pauseTokenLookup = new AtomicBoolean();
+    AtomicBoolean allowCancellation = new AtomicBoolean();
+    TestDelegationTokenSecretManager secretManager =
+        new TestDelegationTokenSecretManager(conf) {
+          @Override
+          protected DelegationTokenInformation getTokenInfo(
+              AbstractDelegationTokenIdentifier ident) {
+            DelegationTokenInformation info = super.getTokenInfo(ident);
+            if (pauseTokenLookup.compareAndSet(true, false)) {
+              // cancelToken holds its cancellation lock here, before acquiring
+              // the API write lock. Let token creation acquire the API lock.
+              cancellationStarted.countDown();
+              try {
+                if (!finishCancellation.await(30, TimeUnit.SECONDS)
+                    || !allowCancellation.get()) {
+                  throw new IllegalStateException("Token cancellation aborted");
+                }
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Token cancellation interrupted", e);
+              }
+            }
+            return info;
+          }
+        };
+    DelegationTokenManager tokenManager = new DelegationTokenManager(new Configuration(), null);
+    tokenManager.setExternalDelegationTokenSecretManager(secretManager);
+    ExecutorService executor = Executors.newFixedThreadPool(3);
+
+    try {
+      Token<? extends AbstractDelegationTokenIdentifier> tokenToCancel =
+          tokenManager.createToken(UserGroupInformation.getCurrentUser(), "foo");
+      Token<? extends AbstractDelegationTokenIdentifier> tokenToVerify =
+          tokenManager.createToken(UserGroupInformation.getCurrentUser(), "foo");
+
+      pauseTokenLookup.set(true);
+      Future<?> cancellation = executor.submit(() -> {
+        tokenManager.cancelToken(tokenToCancel, "foo");
+        return null;
+      });
+      Assertions.assertTrue(cancellationStarted.await(10, TimeUnit.SECONDS),
+          "Cancellation must reach the token lookup");
+
+      Future<Token<? extends AbstractDelegationTokenIdentifier>> creation =
+          executor.submit(() ->
+              tokenManager.createToken(UserGroupInformation.getCurrentUser(), "foo"));
+      Future<?> verification = executor.submit(() -> {
+        tokenManager.verifyToken(tokenToVerify);
+        return null;
+      });
+
+      Token<? extends AbstractDelegationTokenIdentifier> createdToken =
+          creation.get(10, TimeUnit.SECONDS);
+      verification.get(10, TimeUnit.SECONDS);
+      tokenManager.verifyToken(createdToken);
+
+      allowCancellation.set(true);
+      finishCancellation.countDown();
+      cancellation.get(10, TimeUnit.SECONDS);
+      Assertions.assertFalse(isTokenInSQL(secretManager, tokenToCancel.decodeIdentifier()));
+      LambdaTestUtils.intercept(SecretManager.InvalidToken.class,
+          () -> tokenManager.verifyToken(tokenToCancel));
+    } finally {
+      // Abort the lookup before it takes the API lock if creation failed. This
+      // releases the monitor even when testing code with the original deadlock.
+      finishCancellation.countDown();
+      executor.shutdownNow();
+      try {
+        Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS),
+            "Token operations must finish");
+      } finally {
+        stopTokenManager(tokenManager);
+      }
+    }
+  }
+
+  @Test
+  public void testConcurrentCancellationOfSameToken() throws Exception {
+    CountDownLatch removalStarted = new CountDownLatch(1);
+    CountDownLatch finishRemoval = new CountDownLatch(1);
+    AtomicReference<Thread> firstThread = new AtomicReference<>();
+    AtomicReference<Thread> secondThread = new AtomicReference<>();
+    TestDelegationTokenSecretManager secretManager =
+        new TestDelegationTokenSecretManager(conf) {
+          @Override
+          protected void removeStoredToken(AbstractDelegationTokenIdentifier ident)
+              throws IOException {
+            // The token has left the cache but is still present in SQL.
+            removalStarted.countDown();
+            try {
+              if (!finishRemoval.await(30, TimeUnit.SECONDS)) {
+                throw new IOException("Token removal timed out");
+              }
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new IOException("Token removal interrupted", e);
+            }
+            super.removeStoredToken(ident);
+          }
+        };
+    DelegationTokenManager tokenManager = new DelegationTokenManager(new Configuration(), null);
+    tokenManager.setExternalDelegationTokenSecretManager(secretManager);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+
+    try {
+      Token<? extends AbstractDelegationTokenIdentifier> token =
+          tokenManager.createToken(UserGroupInformation.getCurrentUser(), "foo");
+      Future<?> firstCancellation = executor.submit(() -> {
+        firstThread.set(Thread.currentThread());
+        tokenManager.cancelToken(token, "foo");
+        return null;
+      });
+      Assertions.assertTrue(removalStarted.await(10, TimeUnit.SECONDS),
+          "The first cancellation must reach SQL removal");
+
+      Future<?> secondCancellation = executor.submit(() -> {
+        secondThread.set(Thread.currentThread());
+        return LambdaTestUtils.intercept(SecretManager.InvalidToken.class,
+            () -> tokenManager.cancelToken(token, "foo"));
+      });
+      // Ensure the second call has reached a lock held by the first call before
+      // letting SQL removal finish. Without cancellation serialization it could
+      // reload the token from SQL, then wait for the API write lock.
+      GenericTestUtils.waitFor(() -> {
+        if (secondCancellation.isDone()) {
+          return true;
+        }
+        Thread thread = secondThread.get();
+        if (thread == null) {
+          return false;
+        }
+        ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
+        return info != null && info.getLockOwnerId() == firstThread.get().getId();
+      }, 10, 10000);
+
+      finishRemoval.countDown();
+      firstCancellation.get(10, TimeUnit.SECONDS);
+      secondCancellation.get(10, TimeUnit.SECONDS);
+      Assertions.assertFalse(isTokenInSQL(secretManager, token.decodeIdentifier()));
+      LambdaTestUtils.intercept(SecretManager.InvalidToken.class,
+          () -> tokenManager.verifyToken(token));
+    } finally {
+      finishRemoval.countDown();
+      executor.shutdownNow();
+      try {
+        Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS),
+            "Concurrent cancellations must finish");
+      } finally {
+        stopTokenManager(tokenManager);
+      }
     }
   }
 
@@ -325,6 +492,51 @@ public class TestSQLDelegationTokenSecretManagerImpl {
       stopTokenManager(tokenManager1);
       stopTokenManager(tokenManager2);
       stopTokenManager(tokenManager3);
+    }
+  }
+
+  @Test
+  public void testConcurrentSequenceNumAllocation() throws Exception {
+    int numThreads = 4;
+    int tokensPerThread = SQLDelegationTokenSecretManagerImpl.DEFAULT_SEQ_NUM_BATCH_SIZE * 5;
+    DelegationTokenManager tokenManager = createTokenManager();
+    SQLDelegationTokenSecretManagerImpl secretManager =
+        (SQLDelegationTokenSecretManagerImpl) tokenManager.getDelegationTokenSecretManager();
+    ExecutorService executor = Executors.newFixedThreadPool(numThreads);
+    CountDownLatch start = new CountDownLatch(1);
+    List<Future<Set<Integer>>> results = new ArrayList<>();
+
+    try {
+      for (int i = 0; i < numThreads; i++) {
+        results.add(executor.submit(() -> {
+          start.await();
+          Set<Integer> sequenceNums = new HashSet<>();
+          for (int j = 0; j < tokensPerThread; j++) {
+            Assertions.assertTrue(sequenceNums.add(secretManager.incrementDelegationTokenSeqNum()),
+                "Sequence numbers must be unique within each thread");
+          }
+          return sequenceNums;
+        }));
+      }
+      start.countDown();
+
+      Set<Integer> sequenceNums = new HashSet<>();
+      for (Future<Set<Integer>> result : results) {
+        sequenceNums.addAll(result.get(10, TimeUnit.SECONDS));
+      }
+      Assertions.assertEquals(numThreads * tokensPerThread, sequenceNums.size(),
+          "Concurrent allocations must have unique sequence numbers across batches");
+      Assertions.assertEquals(numThreads * tokensPerThread,
+          secretManager.getDelegationTokenSeqNum(),
+          "All reserved batches must be consumed");
+    } finally {
+      start.countDown();
+      executor.shutdownNow();
+      try {
+        Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+      } finally {
+        stopTokenManager(tokenManager);
+      }
     }
   }
 

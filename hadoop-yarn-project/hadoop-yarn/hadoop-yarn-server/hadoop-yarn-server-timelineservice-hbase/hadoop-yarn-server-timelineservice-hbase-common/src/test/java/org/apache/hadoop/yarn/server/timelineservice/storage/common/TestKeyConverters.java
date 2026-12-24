@@ -34,6 +34,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class TestKeyConverters {
 
   @Test
+  void testAppIdKeyFormat() {
+    AppIdKeyConverter converter = new AppIdKeyConverter();
+    String[] ids = {"application_0_0001", "application_0_12345"};
+    for (String id : ids) {
+      assertEquals(id, converter.decode(converter.encode(id)));
+    }
+  }
+
+  @Test
   void testAppIdKeyConverter() {
     AppIdKeyConverter appIdKeyConverter = new AppIdKeyConverter();
     long currentTs = System.currentTimeMillis();

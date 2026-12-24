@@ -47,6 +47,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -60,6 +61,7 @@ import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.IO_FILE_BUFFER_
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -166,6 +168,31 @@ public class TestDFSStripedInputStream {
         assertEquals(blks[j].getStartOffset(), refreshed.getStartOffset());
         assertArrayEquals(blks[j].getLocations(), refreshed.getLocations());
       }
+    }
+  }
+
+  @Test
+  public void testSeekExceptionMessages() throws Exception {
+    final String content = "test";
+    DFSTestUtil.writeFile(fs, filePath, content);
+
+    try (DFSStripedInputStream in = (DFSStripedInputStream) fs.getClient()
+        .open(filePath.toString())) {
+      final long targetPos = content.length() + 1L;
+      EOFException afterEof = assertThrows(EOFException.class,
+          () -> in.seek(targetPos));
+      assertEquals(String.format(
+          "Cannot seek after EOF. targetPos=%d, fileLength=%d, file=%s",
+          targetPos, content.length(), filePath), afterEof.getMessage());
+
+      final long negativePos = -1L;
+      EOFException negativeOffset = assertThrows(EOFException.class,
+          () -> in.seek(negativePos));
+      assertEquals(String.format(
+          "Cannot seek to negative offset. "
+              + "targetPos=%d, fileLength=%d, file=%s",
+          negativePos, content.length(), filePath),
+          negativeOffset.getMessage());
     }
   }
 

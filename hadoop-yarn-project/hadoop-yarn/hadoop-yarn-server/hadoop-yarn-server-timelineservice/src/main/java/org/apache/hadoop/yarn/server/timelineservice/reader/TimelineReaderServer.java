@@ -146,10 +146,25 @@ public class TimelineReaderServer extends CompositeService {
 
   @Override
   protected void serviceStop() throws Exception {
+    try {
+      stopTimelineReaderWebApp();
+    } catch (Exception webAppFailure) {
+      // Still stop the child services; attach the first child failure to this one.
+      try {
+        super.serviceStop();
+      } catch (Exception childFailure) {
+        webAppFailure.addSuppressed(childFailure);
+      }
+      throw webAppFailure;
+    }
+    super.serviceStop();
+  }
+
+  @VisibleForTesting
+  void stopTimelineReaderWebApp() throws Exception {
     if (readerWebServer != null) {
       readerWebServer.stop();
     }
-    super.serviceStop();
   }
 
   protected void addFilters(Configuration conf) {
