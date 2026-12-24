@@ -46,7 +46,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.SerializationException;
 import org.apache.commons.lang3.SerializationUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.classification.InterfaceAudience.Private;
 import org.apache.hadoop.classification.InterfaceStability.Unstable;
 import org.apache.hadoop.conf.Configuration;
@@ -87,6 +86,7 @@ import org.apache.hadoop.yarn.logaggregation.AggregatedLogFormat.LogValue;
 import org.apache.hadoop.yarn.logaggregation.ExtendedLogMetaRequest;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileController;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileControllerContext;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationWriterInitException;
 import org.apache.hadoop.yarn.util.Clock;
 import org.apache.hadoop.yarn.util.SystemClock;
 import org.apache.hadoop.yarn.util.Times;
@@ -157,6 +157,14 @@ public class LogAggregationIndexedFileController
     private FileContext fc;
     private UserGroupInformation ugi;
     private FSDataOutputStream fsDataOStream;
+    /** True while a rolling cycle has planned, but not yet opened, its file. */
+    private boolean rollingPendingOpen = false;
+    private Path rollingLogFile;
+    private boolean rollingCreatedNew;
+    private boolean rollingOverwriteCheckSum;
+    private long rollingLastCommittedLength;
+    /** Failure from the deferred open of the rolling file, if any. */
+    private LogAggregationWriterInitException rollingOpenFailure;
 
     WriteSession(byte[] uuid) {
       this.uuid = uuid;
@@ -219,52 +227,23 @@ public class LogAggregationIndexedFileController
           session.indexedLogsMeta.setNodeId(nodeId);
           session.indexedLogsMeta.setCompressName(compressAlgo.getName());
 
-          Path aggregatedLogFile = null;
-          Pair<Path, Boolean> initializationResult = null;
-          boolean createdNew;
-
           if (context.isLogAggregationInRolling()) {
-            // In rolling log aggregation we need special initialization
-            // done in initializeWriterInRolling.
-            initializationResult = initializeWriterInRolling(
-                session, remoteLogFile, appId, nodeId);
-            aggregatedLogFile = initializationResult.getLeft();
-            createdNew = initializationResult.getRight();
+            // In rolling log aggregation we only plan the cycle here. The
+            // remote file is opened by openRollingStreamIfNeeded once there
+            // is a log file to upload.
+            initializeWriterInRolling(session, remoteLogFile, appId, nodeId);
           } else {
-            aggregatedLogFile = remoteLogFile;
             session.fsDataOStream = session.fc.create(remoteLogFile,
                 EnumSet.of(CreateFlag.CREATE, CreateFlag.OVERWRITE),
                 new Options.CreateOpts[] {});
             session.fsDataOStream.write(session.uuid);
             session.fsDataOStream.flush();
-            createdNew = true;
+            // We have created a new file, so we know that the offset is zero.
+            session.currentOffSet = 0;
           }
 
           session.compression = Compression.getCompressionAlgorithmByName(
               session.indexedLogsMeta.getCompressName());
-
-          // If we have created a new file, we know that the offset is zero.
-          // Otherwise we should get this information through getFileStatus.
-          if (createdNew) {
-            session.currentOffSet = 0;
-          } else {
-            long aggregatedLogFileLength = session.fc.getFileStatus(
-                aggregatedLogFile).getLen();
-            // append a simple character("\n") to move the writer cursor, so
-            // we could get the correct position when we call
-            // fsOutputStream.getStartPos()
-            final byte[] dummyBytes = "\n".getBytes(StandardCharsets.UTF_8);
-            session.fsDataOStream.write(dummyBytes);
-            session.fsDataOStream.flush();
-
-            if (session.fsDataOStream.getPos() < (aggregatedLogFileLength
-                + dummyBytes.length)) {
-              session.currentOffSet = session.fc.getFileStatus(
-                      aggregatedLogFile).getLen();
-            } else {
-              session.currentOffSet = 0;
-            }
-          }
           return null;
         }
       });
@@ -285,19 +264,18 @@ public class LogAggregationIndexedFileController
   }
 
   /**
-   * Initializes the write for the log aggregation controller in the
-   * rolling case. It sets up / modifies checksum and meta files if needed.
+   * Plans the write for the log aggregation controller in the rolling
+   * case. It decides which file to write and whether a new one is needed,
+   * but opens nothing. The decision is stored in the session and carried
+   * out by {@link #openRollingStreamIfNeeded}.
    *
    * @param session the current write session
    * @param remoteLogFile the Path of the remote log file
    * @param appId the application id
    * @param nodeId the node id
-   * @return a Pair of Path and Boolean - the Path is path of the
-   *         aggregated log file, while the Boolean is whether a new
-   *         file was created or not
    * @throws Exception
    */
-  private Pair<Path, Boolean> initializeWriterInRolling(
+  private void initializeWriterInRolling(
       final WriteSession session,
       final Path remoteLogFile, final ApplicationId appId,
       final String nodeId) throws Exception {
@@ -374,39 +352,105 @@ public class LogAggregationIndexedFileController
       overwriteCheckSum = true;
       aggregatedLogFile = new Path(remoteLogFile.getParent(),
           remoteLogFile.getName() + "_" + sysClock.getTime());
-      session.fsDataOStream = session.fc.create(aggregatedLogFile,
-          EnumSet.of(CreateFlag.CREATE),
-          new Options.CreateOpts[] {});
-      // writes the uuid
-      session.fsDataOStream.write(session.uuid);
-      session.fsDataOStream.flush();
     } else {
       aggregatedLogFile = currentRemoteLogFile;
-      session.fsDataOStream = session.fc.create(currentRemoteLogFile,
-          EnumSet.of(CreateFlag.CREATE, CreateFlag.APPEND),
-          new Options.CreateOpts[] {});
     }
-    // recreate checksum file if needed before aggregate the logs
-    if (overwriteCheckSum) {
-      FSDataOutputStream checksumFileOutputStream = null;
-      try {
-        checksumFileOutputStream = session.fc.create(
-            session.remoteLogCheckSumFile,
-            EnumSet.of(CreateFlag.CREATE, CreateFlag.OVERWRITE),
-            new Options.CreateOpts[] {});
-        String fileName = aggregatedLogFile.getName();
-        checksumFileOutputStream.writeInt(fileName.length());
-        checksumFileOutputStream.write(fileName.getBytes(
-            StandardCharsets.UTF_8));
-        checksumFileOutputStream.writeLong(
-            lastCommittedLogFileLength);
-        checksumFileOutputStream.flush();
-      } finally {
-        IOUtils.cleanupWithLogger(LOG, checksumFileOutputStream);
-      }
-    }
+    session.rollingLogFile = aggregatedLogFile;
+    session.rollingCreatedNew = createdNew;
+    session.rollingOverwriteCheckSum = overwriteCheckSum;
+    session.rollingLastCommittedLength = lastCommittedLogFileLength;
+    session.rollingPendingOpen = true;
+  }
 
-    return Pair.of(aggregatedLogFile, createdNew);
+  /**
+   * Opens the file planned by {@link #initializeWriterInRolling}, at most
+   * once per session. It creates or appends the file and, if needed,
+   * (re)writes the checksum file.
+   *
+   * @param session the current write session
+   * @throws IOException if the file cannot be opened; the failure is also
+   *         recorded in the session and rethrown by {@link #postWrite}
+   */
+  private void openRollingStreamIfNeeded(final WriteSession session)
+      throws IOException {
+    if (session.rollingOpenFailure != null) {
+      throw session.rollingOpenFailure;
+    }
+    if (!session.rollingPendingOpen) {
+      return;
+    }
+    session.rollingPendingOpen = false;
+    try {
+      session.ugi.doAs(new PrivilegedExceptionAction<Object>() {
+        @Override
+        public Object run() throws Exception {
+          final Path aggregatedLogFile = session.rollingLogFile;
+          if (session.rollingCreatedNew) {
+            session.fsDataOStream = session.fc.create(aggregatedLogFile,
+                EnumSet.of(CreateFlag.CREATE),
+                new Options.CreateOpts[] {});
+            // writes the uuid
+            session.fsDataOStream.write(session.uuid);
+            session.fsDataOStream.flush();
+          } else {
+            session.fsDataOStream = session.fc.create(aggregatedLogFile,
+                EnumSet.of(CreateFlag.CREATE, CreateFlag.APPEND),
+                new Options.CreateOpts[] {});
+          }
+          // recreate checksum file if needed before aggregate the logs
+          if (session.rollingOverwriteCheckSum) {
+            FSDataOutputStream checksumFileOutputStream = null;
+            try {
+              checksumFileOutputStream = session.fc.create(
+                  session.remoteLogCheckSumFile,
+                  EnumSet.of(CreateFlag.CREATE, CreateFlag.OVERWRITE),
+                  new Options.CreateOpts[] {});
+              String fileName = aggregatedLogFile.getName();
+              checksumFileOutputStream.writeInt(fileName.length());
+              checksumFileOutputStream.write(fileName.getBytes(
+                  StandardCharsets.UTF_8));
+              checksumFileOutputStream.writeLong(
+                  session.rollingLastCommittedLength);
+              checksumFileOutputStream.flush();
+            } finally {
+              IOUtils.cleanupWithLogger(LOG, checksumFileOutputStream);
+            }
+          }
+
+          // If we have created a new file, we know that the offset is zero.
+          // Otherwise we should get this information through getFileStatus.
+          if (session.rollingCreatedNew) {
+            session.currentOffSet = 0;
+          } else {
+            long aggregatedLogFileLength = session.fc.getFileStatus(
+                aggregatedLogFile).getLen();
+            // append a simple character("\n") to move the writer cursor, so
+            // we could get the correct position when we call
+            // fsOutputStream.getStartPos()
+            final byte[] dummyBytes = "\n".getBytes(StandardCharsets.UTF_8);
+            session.fsDataOStream.write(dummyBytes);
+            session.fsDataOStream.flush();
+
+            if (session.fsDataOStream.getPos() < (aggregatedLogFileLength
+                + dummyBytes.length)) {
+              session.currentOffSet = session.fc.getFileStatus(
+                      aggregatedLogFile).getLen();
+            } else {
+              session.currentOffSet = 0;
+            }
+          }
+          return null;
+        }
+      });
+    } catch (Exception e) {
+      IOUtils.cleanupWithLogger(LOG, session.fsDataOStream);
+      session.fsDataOStream = null;
+      Throwable cause = (e instanceof PrivilegedActionException)
+          ? ((PrivilegedActionException) e).getException() : e;
+      session.rollingOpenFailure = new LogAggregationWriterInitException(
+          cause.getMessage(), cause);
+      throw session.rollingOpenFailure;
+    }
   }
 
   @Override
@@ -439,6 +483,12 @@ public class LogAggregationIndexedFileController
         logErrorMessage(logFile, e);
         IOUtils.cleanupWithLogger(LOG, in);
         continue;
+      }
+      try {
+        openRollingStreamIfNeeded(session);
+      } catch (IOException e) {
+        IOUtils.cleanupWithLogger(LOG, in);
+        throw e;
       }
       final long fileLength = logFile.length();
       IndexedFileOutputStreamState outputStreamState = null;
@@ -497,6 +547,16 @@ public class LogAggregationIndexedFileController
   public void postWrite(LogAggregationFileControllerContext record)
       throws Exception {
     WriteSession session = requireWriteSession();
+    if (session.rollingOpenFailure != null) {
+      throw session.rollingOpenFailure;
+    }
+    if (session.rollingPendingOpen) {
+      // Nothing was uploaded in this rolling cycle: leave the remote file
+      // and any checksum file from an interrupted cycle untouched.
+      LOG.debug("No logs uploaded in this cycle, skipping footer for {}",
+          session.rollingLogFile);
+      return;
+    }
     // always aggregate the previous logsMeta, and append them together
     // at the end of the file
     session.indexedLogsMeta.addLogMeta(session.logsMetaInThisCycle);
