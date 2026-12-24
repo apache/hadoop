@@ -17,7 +17,7 @@
 # under the License.
 #
 
-# Keeps the SHA-pinned actions in .github/ current. ASF Infra requires this for
+# Keeps the actions in .github/ current. ASF Infra requires this for
 # every repository that uses GitHub Actions, and it is what stops pins from
 # silently expiring off the ASF allowlist: once a pin is removed from
 # https://github.com/apache/infrastructure-actions/blob/main/actions.yml, every
