@@ -4003,6 +4003,10 @@
     <description>Define how many aggregated log files per application per NM
     we can have in remote file system. By default, the total number of
     aggregated log files per application per NM is 30.
+    This setting is used by the TFile controller. The IFile controller
+    (LogAggregationIndexedFileController) uses
+    indexedFile.log.roll-over.max-files instead, which by default does not
+    limit the number of files.
     </description>
     <name>yarn.nodemanager.log-aggregation.num-log-files-per-app</name>
     <value>30</value>
