@@ -21,6 +21,7 @@ package org.apache.hadoop.yarn.server.webproxy.amfilter;
 import org.apache.hadoop.classification.VisibleForTesting;
 import org.apache.hadoop.classification.InterfaceAudience.Public;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.thirdparty.com.google.common.net.HostAndPort;
 import org.apache.hadoop.util.Time;
 import org.apache.hadoop.yarn.server.webproxy.ProxyUtils;
 import org.apache.hadoop.yarn.server.webproxy.WebAppProxyServlet;
@@ -147,7 +148,9 @@ public class AmIpFilter implements Filter {
 
     LOG.debug("Remote address for request is: {}", httpReq.getRemoteAddr());
 
-    if (!getProxyAddresses().contains(httpReq.getRemoteAddr())) {
+    // Jetty brackets IPv6 literals in getRemoteAddr(); getProxyAddresses() holds them bare.
+    String remoteAddr = HostAndPort.fromString(httpReq.getRemoteAddr()).getHost();
+    if (!getProxyAddresses().contains(remoteAddr)) {
       StringBuilder redirect = new StringBuilder(findRedirectUrl());
 
       redirect.append(httpReq.getRequestURI());
