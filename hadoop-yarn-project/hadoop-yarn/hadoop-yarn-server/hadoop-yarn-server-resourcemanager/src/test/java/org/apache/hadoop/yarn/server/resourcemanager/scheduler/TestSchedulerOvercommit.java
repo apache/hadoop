@@ -246,13 +246,13 @@ public abstract class TestSchedulerOvercommit {
       for (ContainerPreemptEvent kill : kills) {
         assertSame(allocated, kill.getContainer());
         scheduler.handle(kill);
+        assertPending(schedulerApp, requestKey, 1);
       }
     } finally {
       yarnScheduler.setRMContext(originalContext);
     }
 
     assertEquals(RMContainerState.KILLED, allocated.getState());
-    assertPending(schedulerApp, requestKey, 1);
     yarnScheduler.updateNodeResource(node,
         ResourceOption.newInstance(Resource.newInstance(4 * GB, 4), -1));
     ContainerId replacementId = ContainerId.newContainerId(

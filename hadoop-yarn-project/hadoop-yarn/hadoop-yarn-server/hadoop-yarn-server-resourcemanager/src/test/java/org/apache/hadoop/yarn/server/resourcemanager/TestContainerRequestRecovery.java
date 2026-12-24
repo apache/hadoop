@@ -102,6 +102,8 @@ public class TestContainerRequestRecovery {
     scheduler.handle(new ContainerExpiredSchedulerEvent(
         allocated.getContainerId()));
     assertEquals(RMContainerState.EXPIRED, allocated.getState());
+    assertPending(autoCorrect ? 0 : 1);
+    assertNull(allocated.getContainerRequest());
     // A late kill must not recover an expired container's request again.
     scheduler.killContainer(allocated);
     assertPending(autoCorrect ? 0 : 1);
