@@ -194,21 +194,14 @@ links to when it finds no run.
 
 ## Pull Request Labels
 
-`labeler.yml` adds component labels to open pull requests from the path
-rules in `.github/labeler.yml`, using _actions/labeler_[^21]. It replaced an
-earlier `pull_request_target` workflow:
+`labeler.yml` labels open pull requests from the path rules in
+`.github/labeler.yml`, using _actions/labeler_[^21]:
 
-- It runs only on `schedule` (every 30 minutes) and `workflow_dispatch`, so
-  a new or updated pull request is labeled within about half an hour.
-  Scheduled runs revisit only pull requests updated in the last two hours; a
-  manual run labels every open pull request by default.
-- Its token has only `contents: read` and `pull-requests: write`. It checks
-  out only `.github` from the trusted branch, without persisting
-  credentials, and reads pull request metadata (base branch and changed file
-  names) through the API. It never checks out or runs pull request code.
-- It only adds labels (`sync-labels: false`). Labels added by hand stay, and
-  a label whose files a pull request no longer changes must be removed by
-  hand.
+- It runs only on `schedule` and `workflow_dispatch`, which pull requests
+  cannot trigger.
+- Its token has only `contents: read` and `pull-requests: write`.
+- It checks out only `.github` from the trusted branch and reads changed file
+  names through the API. It never checks out or runs pull request code.
 
 ## Recent Supply Chain Attacks
 
