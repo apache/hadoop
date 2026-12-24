@@ -82,7 +82,7 @@ jobs:
       jobs: '[ "build" ]'
       save-build-artifacts: true
 
-  debian_13-java25-test:
+  debian_13-java25-ipv6-test:
     needs:
       - debian_13-java25-build
     permissions:
