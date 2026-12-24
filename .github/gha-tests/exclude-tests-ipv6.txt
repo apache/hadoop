@@ -63,7 +63,9 @@
 **/org/apache/hadoop/hdfs/server/federation/store/driver/TestStateStoreZK.java
 
 # hadoop-yarn-applications-distributedshell
+**/org/apache/hadoop/yarn/applications/distributedshell/TestDSTimelineV10.java
 **/org/apache/hadoop/yarn/applications/distributedshell/TestDSTimelineV15.java
+**/org/apache/hadoop/yarn/applications/distributedshell/TestDSTimelineV20.java
 **/org/apache/hadoop/yarn/applications/distributedshell/TestDSWithMultipleNodeManager.java
 
 # hadoop-yarn-client
