@@ -223,6 +223,32 @@ public class TestAmFilter {
   }
 
   /**
+   * Jetty returns an IPv6 remote address in brackets, while the proxy addresses are bare.
+   */
+  @Test
+  void testFilterIPv6Proxy() throws Exception {
+    Map<String, String> params = new HashMap<>();
+    params.put(AmIpFilter.PROXY_HOSTS, "::1");
+    params.put(AmIpFilter.PROXY_URI_BASES, "http://[::1]:9999/proxy/application_00_0");
+    AmIpFilter testFilter = new AmIpFilter();
+    testFilter.init(new DummyFilterConfig(params));
+    FilterChain chain = Mockito.mock(FilterChain.class);
+    HttpServletResponseForTest response = new HttpServletResponseForTest();
+    HttpServletRequest request = Mockito.mock(HttpServletRequest.class);
+    Mockito.when(request.getRequestURI()).thenReturn("/proxy/application_00_0");
+
+    Mockito.when(request.getRemoteAddr()).thenReturn("[0:0:0:0:0:0:0:1]");
+    testFilter.doFilter(request, response, chain);
+    Mockito.verify(chain).doFilter(request, response);
+
+    // A different IPv6 address is still redirected to the proxy.
+    Mockito.when(request.getRemoteAddr()).thenReturn("[2001:db8:0:0:0:0:0:1]");
+    testFilter.doFilter(request, response, chain);
+    assertEquals(HttpURLConnection.HTTP_MOVED_TEMP, response.status);
+    Mockito.verifyNoMoreInteractions(chain);
+  }
+
+  /**
    * Test AmIpFilter
    */
   @Test
