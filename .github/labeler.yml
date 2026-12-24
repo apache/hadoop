@@ -19,7 +19,7 @@
 #
 # Pull Request Labeler Github Action Configuration: https://github.com/marketplace/actions/labeler
 
-INFRA:
+Infra:
   - changed-files:
       - any-glob-to-any-file:
           - .asf.yaml
@@ -28,11 +28,11 @@ INFRA:
           - .github/**
           - dev-support/**
           - start-build-env.sh
-BUILD:
+build:
   - changed-files:
       - any-glob-to-any-file:
           - '**/pom.xml'
-COMMON:
+Common:
   - changed-files:
       - any-glob-to-any-file:
           - hadoop-common-project/**
@@ -44,7 +44,7 @@ RBF:
   - changed-files:
       - any-glob-to-any-file:
           - hadoop-hdfs-project/hadoop-hdfs-rbf/**
-NATIVE:
+Native:
   - changed-files:
       - any-glob-to-any-file:
           - hadoop-hdfs-project/hadoop-hdfs-native-client/**
@@ -53,11 +53,11 @@ YARN:
   - changed-files:
       - any-glob-to-any-file:
           - hadoop-yarn-project/**
-MAPREDUCE:
+MapReduce:
   - changed-files:
       - any-glob-to-any-file:
           - hadoop-mapreduce-project/**
-DISTCP:
+DistCp:
   - changed-files:
       - any-glob-to-any-file:
           - hadoop-tools/hadoop-distcp/**
@@ -81,7 +81,7 @@ BOS:
   - changed-files:
       - any-glob-to-any-file:
           - hadoop-cloud-storage-project/hadoop-bos/**
-MAVEN-PLUGINS:
+Maven-Plugins:
   - changed-files:
       - any-glob-to-any-file:
           - hadoop-maven-plugins/**
