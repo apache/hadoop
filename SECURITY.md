@@ -402,8 +402,11 @@ for the detailed CI/workflow security guidance. In summary:
 - **CI build output is publicly visible.** Unobfuscated logging of any cloud
   credentials or other secrets provided to CI runs is therefore in scope.
 - GitHub Actions hardening:
-  - Actions *MUST* be pinned by commit SHA (with the version as a comment so
-    Dependabot can track them), not by tag.
+  - Third-party actions *MUST* be pinned by commit SHA (with the version as a
+    comment so Dependabot can track them), not by tag. Actions in the `actions/*`,
+    `github/*` and `apache/*` namespaces *MAY* be referenced by tag, as the
+    [ASF policy](https://infra.apache.org/github-actions-policy.html) allows
+    their use without restrictions.
   - PR triggers *MUST NOT* be ones which grant unrestricted GitHub tokens to the
     workflow — there *MUST NOT* be `pull_request_target`, `workflow_run`, or
     `issue_comment` triggers used in that way.
