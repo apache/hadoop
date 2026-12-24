@@ -92,17 +92,4 @@ jobs:
       java: 25
       os: debian_13
       jobs: '[ "test" ]'
-
-  debian_13-java25-ipv6-test:
-    needs:
-      - debian_13-java25-build
-    permissions:
-      # GitHub validates the reusable workflow's permissions even when
-      # the build-image job is skipped. See actions/runner#4151.
-      packages: write
-    uses: ./.github/workflows/tmpl_build_and_test.yml
-    with:
-      java: 25
-      os: debian_13
-      jobs: '[ "test" ]'
       ipv6: true

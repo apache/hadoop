@@ -17,12 +17,73 @@
 # under the License.
 #
 
-# Tests that fail on a JVM that prefers IPv6 (the ipv6-test profile). The IPv6
-# test job adds these to exclude-tests.txt. Remove a test once its IPv6 issue is
-# fixed. See HADOOP-11890.
+# Tests that fail on a JVM that prefers IPv6 (the ipv6-test profile) and pass
+# without it. The IPv6 test job adds these to exclude-tests.txt. Remove a test
+# once its IPv6 issue is fixed. See HADOOP-11890.
 
-# hadoop-auth
-**/org/apache/hadoop/security/authentication/util/TestZKSignerSecretProvider.java
+# hadoop-common
+**/org/apache/hadoop/ha/TestZKFailoverController.java
+**/org/apache/hadoop/http/TestHttpCookieFlag.java
+**/org/apache/hadoop/http/TestHttpServer.java
+**/org/apache/hadoop/http/TestSSLHttpServerConfigs.java
+**/org/apache/hadoop/ipc/TestSocketFactory.java
+**/org/apache/hadoop/net/TestNetUtils.java
+**/org/apache/hadoop/security/TestSecurityUtil.java
+**/org/apache/hadoop/security/token/delegation/TestZKDelegationTokenCreation.java
+**/org/apache/hadoop/security/token/delegation/TestZKDelegationTokenSecretManager.java
+**/org/apache/hadoop/security/token/delegation/web/TestWebDelegationToken.java
+**/org/apache/hadoop/util/curator/TestSecureZKCuratorManager.java
+**/org/apache/hadoop/util/curator/TestZKCuratorManager.java
 
-# hadoop-mapreduce-client
-**/org/apache/hadoop/mapreduce/v2/app/job/impl/TestMapReduceChildJVM.java
+# hadoop-hdfs-rbf
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractAppendSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractConcatSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractCreateSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractDelegationToken.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractDeleteSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractGetFileStatusSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractMkdirSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractOpenSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractRenameSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractRootDirectorySecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractSeekSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractSetTimesSecure.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestObserverWithRouter.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterFederationRename.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterFederationRenameInKerberosEnv.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterFederationRenamePermission.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterHeartbeatService.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterMountTableCacheRefresh.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterMountTableCacheRefreshSecure.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterRPCMultipleDestinationMountTableResolver.java
+**/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncFederationRename.java
+**/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncHandlerQueueOverflow.java
+**/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncRPCMultipleDestinationMountTableResolver.java
+**/org/apache/hadoop/hdfs/server/federation/security/token/TestZKDelegationTokenSecretManagerImpl.java
+**/org/apache/hadoop/hdfs/server/federation/store/driver/TestStateStoreZK.java
+
+# hadoop-yarn-applications-distributedshell
+**/org/apache/hadoop/yarn/applications/distributedshell/TestDSTimelineV15.java
+**/org/apache/hadoop/yarn/applications/distributedshell/TestDSWithMultipleNodeManager.java
+
+# hadoop-yarn-client
+**/org/apache/hadoop/yarn/client/TestFederationRMFailoverProxyProvider.java
+
+# hadoop-yarn-server-nodemanager
+**/org/apache/hadoop/yarn/server/nodemanager/containermanager/resourceplugin/gpu/TestNvidiaDockerV1CommandPlugin.java
+
+# hadoop-yarn-server-resourcemanager
+**/org/apache/hadoop/yarn/server/resourcemanager/TestLeaderElectorService.java
+**/org/apache/hadoop/yarn/server/resourcemanager/TestRMStoreCommands.java
+**/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestCheckRemoveZKNodeRMStateStore.java
+**/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestZKRMStateStore.java
+**/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestZKRMStateStorePerf.java
+**/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestZKRMStateStoreZKClientConnections.java
+**/org/apache/hadoop/yarn/server/resourcemanager/scheduler/capacity/conf/TestZKConfigurationStore.java
+**/org/apache/hadoop/yarn/server/resourcemanager/scheduler/fair/TestAllocationFileLoaderService.java
+
+# hadoop-yarn-services-core
+**/org/apache/hadoop/yarn/service/TestServiceAM.java
+**/org/apache/hadoop/yarn/service/TestYarnNativeServices.java
+**/org/apache/hadoop/yarn/service/component/TestComponentDecommissionInstances.java
+**/org/apache/hadoop/yarn/service/monitor/TestServiceMonitor.java

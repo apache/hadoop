@@ -26,8 +26,9 @@ tests from `exclude-tests.txt`, the GHA workflow was successfully executed 5 tim
 consecutively.
 
 Tests that fail only on a JVM that prefers IPv6 go to `exclude-tests-ipv6.txt`
-instead. The IPv6 test job (`ipv6: true`) excludes them in addition to
-`exclude-tests.txt`. Remove a test from it once its IPv6 issue is fixed.
+instead. A test job with `ipv6: true` excludes them in addition to
+`exclude-tests.txt` in the groups it runs with IPv6. Remove a test from it once
+its IPv6 issue is fixed.
 
 ### Slow tests
 
