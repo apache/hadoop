@@ -904,8 +904,8 @@ public class LogAggregationIndexedFileController
     for (FileStatus thisNodeFile : nodeFiles) {
       String nodeName = thisNodeFile.getPath().getName();
       if ((nodeId == null || nodeId.isEmpty()
-          || nodeName.contains(LogAggregationUtils
-          .getNodeString(nodeId))) && !nodeName.endsWith(
+          || LogAggregationUtils.isNodeLogFile(nodeName,
+          LogAggregationUtils.getNodeString(nodeId))) && !nodeName.endsWith(
               LogAggregationUtils.TMP_FILE_SUFFIX) &&
           !nodeName.endsWith(CHECK_SUM_FILE_SUFFIX)) {
         listOfFiles.add(thisNodeFile);
@@ -1353,7 +1353,8 @@ public class LogAggregationIndexedFileController
     while(files.hasNext()) {
       FileStatus candidate = files.next();
       String fileName = candidate.getPath().getName();
-      if (fileName.contains(LogAggregationUtils.getNodeString(nodeId))
+      if (LogAggregationUtils.isNodeLogFile(fileName,
+          LogAggregationUtils.getNodeString(nodeId))
           && !fileName.endsWith(LogAggregationUtils.TMP_FILE_SUFFIX) &&
           !fileName.endsWith(CHECK_SUM_FILE_SUFFIX)) {
         if (candidate.getModificationTime() > maxTime) {
@@ -1376,8 +1377,8 @@ public class LogAggregationIndexedFileController
       fsDataInputStream = null;
       try {
         Path checkPath = files.next().getPath();
-        if (checkPath.getName().contains(LogAggregationUtils
-            .getNodeString(nodeId)) && !checkPath.getName()
+        if (LogAggregationUtils.isNodeLogFile(checkPath.getName(),
+            LogAggregationUtils.getNodeString(nodeId)) && !checkPath.getName()
                 .endsWith(CHECK_SUM_FILE_SUFFIX)) {
           fsDataInputStream = fc.open(checkPath);
           byte[] b = new byte[uuid.length];

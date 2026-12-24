@@ -633,8 +633,8 @@ public abstract class LogAggregationFileController {
           new HashSet<FileStatus>(Arrays.asList(remoteFS.listStatus(appDir)));
 
       status = status.stream().filter(
-          next -> next.getPath().getName()
-              .contains(LogAggregationUtils.getNodeString(nodeId))
+          next -> LogAggregationUtils.isNodeLogFile(next.getPath().getName(),
+              LogAggregationUtils.getNodeString(nodeId))
               && !next.getPath().getName().endsWith(
               LogAggregationUtils.TMP_FILE_SUFFIX)).collect(
           Collectors.toSet());

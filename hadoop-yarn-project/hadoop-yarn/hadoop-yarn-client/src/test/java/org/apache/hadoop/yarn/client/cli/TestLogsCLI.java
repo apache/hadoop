@@ -1796,7 +1796,7 @@ public class TestLogsCLI {
       ContainerId containerId, Path appDir, FileSystem fs) throws Exception {
     Path path =
         new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
-            + System.currentTimeMillis());
+            + "_" + System.currentTimeMillis());
     LogAggregationFileControllerFactory factory
         = new LogAggregationFileControllerFactory(configuration);
     LogAggregationFileController fileFormat = factory
