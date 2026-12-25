@@ -21,8 +21,10 @@
 # without it. The IPv6 test job adds these to exclude-tests.txt. Remove a test
 # once its IPv6 issue is fixed. See HADOOP-11890.
 
+# hadoop-auth
+**/org/apache/hadoop/security/authentication/util/TestZKSignerSecretProvider.java
+
 # hadoop-common
-**/org/apache/hadoop/ha/TestZKFailoverController.java
 **/org/apache/hadoop/http/TestHttpCookieFlag.java
 **/org/apache/hadoop/http/TestHttpServer.java
 **/org/apache/hadoop/http/TestSSLHttpServerConfigs.java
@@ -34,6 +36,13 @@
 **/org/apache/hadoop/security/token/delegation/web/TestWebDelegationToken.java
 **/org/apache/hadoop/util/curator/TestSecureZKCuratorManager.java
 **/org/apache/hadoop/util/curator/TestZKCuratorManager.java
+
+# hadoop-hdfs
+**/org/apache/hadoop/hdfs/server/blockmanagement/TestHostFileManager.java
+**/org/apache/hadoop/hdfs/server/datanode/TestBlockRecovery2.java
+**/org/apache/hadoop/hdfs/tools/TestDFSZKFailoverController.java
+**/org/apache/hadoop/hdfs/web/TestWebHdfsTokens.java
+**/org/apache/hadoop/hdfs/web/TestWebHdfsUrl.java
 
 # hadoop-hdfs-rbf
 **/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractAppendSecure.java
@@ -55,21 +64,25 @@
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterHeartbeatService.java
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterMountTableCacheRefresh.java
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterMountTableCacheRefreshSecure.java
-**/org/apache/hadoop/hdfs/server/federation/router/TestRouterRPCMultipleDestinationMountTableResolver.java
 **/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncFederationRename.java
-**/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncHandlerQueueOverflow.java
-**/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncRPCMultipleDestinationMountTableResolver.java
 **/org/apache/hadoop/hdfs/server/federation/security/token/TestZKDelegationTokenSecretManagerImpl.java
 **/org/apache/hadoop/hdfs/server/federation/store/driver/TestStateStoreZK.java
 
-# hadoop-yarn-applications-distributedshell
-**/org/apache/hadoop/yarn/applications/distributedshell/TestDSTimelineV10.java
-**/org/apache/hadoop/yarn/applications/distributedshell/TestDSTimelineV15.java
-**/org/apache/hadoop/yarn/applications/distributedshell/TestDSTimelineV20.java
-**/org/apache/hadoop/yarn/applications/distributedshell/TestDSWithMultipleNodeManager.java
+# hadoop-kms
+**/org/apache/hadoop/crypto/key/kms/server/TestKMS.java
+**/org/apache/hadoop/crypto/key/kms/server/TestKMSWithZK.java
+
+# hadoop-mapreduce-client-app
+**/org/apache/hadoop/mapreduce/v2/app/job/impl/TestMapReduceChildJVM.java
+
+# hadoop-nfs
+**/org/apache/hadoop/nfs/nfs3/TestNfsGatewayBindAddress.java
 
 # hadoop-yarn-client
 **/org/apache/hadoop/yarn/client/TestFederationRMFailoverProxyProvider.java
+
+# hadoop-yarn-server-common
+**/org/apache/hadoop/yarn/server/federation/store/impl/TestZookeeperFederationStateStore.java
 
 # hadoop-yarn-server-nodemanager
 **/org/apache/hadoop/yarn/server/nodemanager/containermanager/resourceplugin/gpu/TestNvidiaDockerV1CommandPlugin.java
@@ -82,7 +95,24 @@
 **/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestZKRMStateStorePerf.java
 **/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestZKRMStateStoreZKClientConnections.java
 **/org/apache/hadoop/yarn/server/resourcemanager/scheduler/capacity/conf/TestZKConfigurationStore.java
-**/org/apache/hadoop/yarn/server/resourcemanager/scheduler/fair/TestAllocationFileLoaderService.java
+
+# hadoop-yarn-server-router
+**/org/apache/hadoop/yarn/server/router/subcluster/capacity/TestYarnFederationWithCapacityScheduler.java
+
+# hadoop-yarn-server-timelineservice-hbase-tests
+**/org/apache/hadoop/yarn/server/timelineservice/reader/TestTimelineReaderWebServicesHBaseStorage.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestHBaseTimelineStorageApps.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestHBaseTimelineStorageDomain.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestHBaseTimelineStorageEntities.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestHBaseTimelineStorageSchema.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestTimelineReaderHBaseDown.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestTimelineWriterHBaseDown.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/flow/TestHBaseStorageFlowActivity.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/flow/TestHBaseStorageFlowRun.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/flow/TestHBaseStorageFlowRunCompaction.java
+
+# hadoop-yarn-services-api
+**/org/apache/hadoop/yarn/service/TestCleanupAfterKill.java
 
 # hadoop-yarn-services-core
 **/org/apache/hadoop/yarn/service/TestServiceAM.java

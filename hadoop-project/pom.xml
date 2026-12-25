@@ -2883,6 +2883,11 @@
                 <java.net.preferIPv4Stack>false</java.net.preferIPv4Stack>
                 <java.net.preferIPv6Addresses>true</java.net.preferIPv6Addresses>
               </systemPropertyVariables>
+              <!-- For the JVMs that tests start, such as YARN containers. Unlike
+                   JAVA_TOOL_OPTIONS, this overrides options on the command line. -->
+              <environmentVariables>
+                <_JAVA_OPTIONS>-Djava.net.preferIPv4Stack=false -Djava.net.preferIPv6Addresses=true</_JAVA_OPTIONS>
+              </environmentVariables>
             </configuration>
           </plugin>
         </plugins>

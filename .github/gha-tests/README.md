@@ -27,8 +27,7 @@ consecutively.
 
 Tests that fail only on a JVM that prefers IPv6 go to `exclude-tests-ipv6.txt`
 instead. A test job with `ipv6: true` excludes them in addition to
-`exclude-tests.txt` in the groups it runs with IPv6. Remove a test from it once
-its IPv6 issue is fixed.
+`exclude-tests.txt`. Remove a test from it once its IPv6 issue is fixed.
 
 ### Slow tests
 
