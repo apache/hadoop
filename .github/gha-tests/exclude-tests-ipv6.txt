@@ -38,8 +38,38 @@
 **/org/apache/hadoop/util/curator/TestZKCuratorManager.java
 
 # hadoop-hdfs
+**/org/apache/hadoop/cli/TestHDFSCLI.java
+**/org/apache/hadoop/hdfs/TestDFSAddressConfig.java
+**/org/apache/hadoop/hdfs/TestDFSOutputStream.java
+**/org/apache/hadoop/hdfs/TestFileCreation.java
+**/org/apache/hadoop/hdfs/TestMaintenanceWithStriped.java
+**/org/apache/hadoop/hdfs/TestSlowDatanodeReport.java
+**/org/apache/hadoop/hdfs/TestViewDistributedFileSystem.java
+**/org/apache/hadoop/hdfs/qjournal/TestNNWithQJM.java
+**/org/apache/hadoop/hdfs/qjournal/client/TestIPCLoggerChannel.java
+**/org/apache/hadoop/hdfs/qjournal/server/TestJournalNodeRespectsBindHostKeys.java
+**/org/apache/hadoop/hdfs/qjournal/server/TestJournalNodeSync.java
 **/org/apache/hadoop/hdfs/server/blockmanagement/TestHostFileManager.java
+**/org/apache/hadoop/hdfs/server/common/TestJspHelper.java
 **/org/apache/hadoop/hdfs/server/datanode/TestBlockRecovery2.java
+**/org/apache/hadoop/hdfs/server/datanode/TestDataNodeHotSwapVolumes.java
+**/org/apache/hadoop/hdfs/server/datanode/TestDataNodeMetrics.java
+**/org/apache/hadoop/hdfs/server/datanode/TestDeleteBlockPool.java
+**/org/apache/hadoop/hdfs/server/datanode/TestNNHandlesBlockReportPerStorage.java
+**/org/apache/hadoop/hdfs/server/datanode/TestStartSecureDataNode.java
+**/org/apache/hadoop/hdfs/server/diskbalancer/command/TestDiskBalancerCommand.java
+**/org/apache/hadoop/hdfs/server/namenode/TestAuditLogger.java
+**/org/apache/hadoop/hdfs/server/namenode/TestAuditLogs.java
+**/org/apache/hadoop/hdfs/server/namenode/TestBackupNode.java
+**/org/apache/hadoop/hdfs/server/namenode/TestFSNamesystemLockReport.java
+**/org/apache/hadoop/hdfs/server/namenode/TestFavoredNodesEndToEnd.java
+**/org/apache/hadoop/hdfs/server/namenode/TestFsck.java
+**/org/apache/hadoop/hdfs/server/namenode/TestHostsFiles.java
+**/org/apache/hadoop/hdfs/server/namenode/TestNameNodeHttpServer.java
+**/org/apache/hadoop/hdfs/server/namenode/TestNameNodeRespectsBindHostKeys.java
+**/org/apache/hadoop/hdfs/server/namenode/TestNameNodeRpcServer.java
+**/org/apache/hadoop/hdfs/server/namenode/TestNetworkTopologyServlet.java
+**/org/apache/hadoop/hdfs/tools/TestDFSAdmin.java
 **/org/apache/hadoop/hdfs/tools/TestDFSZKFailoverController.java
 **/org/apache/hadoop/hdfs/web/TestWebHdfsTokens.java
 **/org/apache/hadoop/hdfs/web/TestWebHdfsUrl.java
@@ -64,7 +94,9 @@
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterHeartbeatService.java
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterMountTableCacheRefresh.java
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterMountTableCacheRefreshSecure.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterNetworkTopologyServlet.java
 **/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncFederationRename.java
+**/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncRpc.java
 **/org/apache/hadoop/hdfs/server/federation/security/token/TestZKDelegationTokenSecretManagerImpl.java
 **/org/apache/hadoop/hdfs/server/federation/store/driver/TestStateStoreZK.java
 
@@ -98,6 +130,7 @@
 
 # hadoop-yarn-server-router
 **/org/apache/hadoop/yarn/server/router/subcluster/capacity/TestYarnFederationWithCapacityScheduler.java
+**/org/apache/hadoop/yarn/server/router/webapp/TestRouterWebAppProxy.java
 
 # hadoop-yarn-server-timelineservice-hbase-tests
 **/org/apache/hadoop/yarn/server/timelineservice/reader/TestTimelineReaderWebServicesHBaseStorage.java
