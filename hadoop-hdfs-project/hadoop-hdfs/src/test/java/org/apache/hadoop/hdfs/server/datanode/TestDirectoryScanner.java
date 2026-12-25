@@ -939,7 +939,7 @@ public class TestDirectoryScanner {
       client = cluster.getFileSystem().getClient();
       conf.setInt(
           DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THROTTLE_LIMIT_MS_PER_SEC_KEY,
-          100);
+          50);
 
       final int maxBlocksPerFile =
           (int) DFSConfigKeys.DFS_NAMENODE_MAX_BLOCKS_PER_FILE_DEFAULT;
@@ -951,66 +951,61 @@ public class TestDirectoryScanner {
         numBlocksToCreate -= toCreate;
       }
 
+      // A report compiler does not sleep for the time it runs after its last
+      // sleep. On fast disks a volume scans in a couple of hundred ms, so use
+      // limits every volume exceeds several times to keep that tail small. A
+      // volume that is not throttled at all roughly halves the ratio, which
+      // fails the lower bounds below.
       float ratio = 0.0f;
-      float tailFreeRatio = 0.0f;
       int retries = maxRetries;
 
-      while ((retries > 0) && ((tailFreeRatio < 7f) || (ratio > 10f))) {
+      while ((retries > 0) && ((ratio < 13f) || (ratio > 21f))) {
         scanner = new DirectoryScanner(fds, conf);
         ratio = runThrottleTest(blocks);
-        tailFreeRatio = getTailFreeRatio(100);
-        retries -= 1;
-      }
-
-      // Waiting should be about 9x running.
-      LOG.info("RATIO: " + ratio + ", without the unthrottled tail: "
-          + tailFreeRatio);
-      assertTrue(ratio <= 10f, "Throttle is too restrictive");
-      assertTrue(tailFreeRatio >= 7f, "Throttle is too permissive");
-
-      // Test with a different limit. On fast disks a volume scans in a couple
-      // of hundred ms, so use a limit every volume exceeds several times.
-      conf.setInt(
-          DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THROTTLE_LIMIT_MS_PER_SEC_KEY,
-          50);
-      ratio = 0.0f;
-      tailFreeRatio = 0.0f;
-      retries = maxRetries;
-
-      while ((retries > 0) && ((tailFreeRatio < 15f) || (ratio > 21f))) {
-        scanner = new DirectoryScanner(fds, conf);
-        ratio = runThrottleTest(blocks);
-        tailFreeRatio = getTailFreeRatio(50);
         retries -= 1;
       }
 
       // Waiting should be about 19x running.
-      LOG.info("RATIO: " + ratio + ", without the unthrottled tail: "
-          + tailFreeRatio);
+      LOG.info("RATIO: {}", ratio);
       assertTrue(ratio <= 21f, "Throttle is too restrictive");
-      assertTrue(tailFreeRatio >= 15f, "Throttle is too permissive");
+      assertTrue(ratio >= 13f, "Throttle is too permissive");
+
+      // Test with a different limit
+      conf.setInt(
+          DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THROTTLE_LIMIT_MS_PER_SEC_KEY,
+          25);
+      ratio = 0.0f;
+      retries = maxRetries;
+
+      while ((retries > 0) && ((ratio < 27f) || (ratio > 43f))) {
+        scanner = new DirectoryScanner(fds, conf);
+        ratio = runThrottleTest(blocks);
+        retries -= 1;
+      }
+
+      // Waiting should be about 39x running.
+      LOG.info("RATIO: {}", ratio);
+      assertTrue(ratio <= 43f, "Throttle is too restrictive");
+      assertTrue(ratio >= 27f, "Throttle is too permissive");
 
       // Test with more than 1 thread
       conf.setInt(DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THREADS_KEY, 3);
       conf.setInt(
           DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THROTTLE_LIMIT_MS_PER_SEC_KEY,
-          100);
+          50);
       ratio = 0.0f;
-      tailFreeRatio = 0.0f;
       retries = maxRetries;
 
-      while ((retries > 0) && ((tailFreeRatio < 7f) || (ratio > 10f))) {
+      while ((retries > 0) && ((ratio < 13f) || (ratio > 21f))) {
         scanner = new DirectoryScanner(fds, conf);
         ratio = runThrottleTest(blocks);
-        tailFreeRatio = getTailFreeRatio(100);
         retries -= 1;
       }
 
-      // Waiting should be about 9x running.
-      LOG.info("RATIO: " + ratio + ", without the unthrottled tail: "
-          + tailFreeRatio);
-      assertTrue(ratio <= 10f, "Throttle is too restrictive");
-      assertTrue(tailFreeRatio >= 7f, "Throttle is too permissive");
+      // Waiting should be about 19x running.
+      LOG.info("RATIO: {}", ratio);
+      assertTrue(ratio <= 21f, "Throttle is too restrictive");
+      assertTrue(ratio >= 13f, "Throttle is too permissive");
 
       // Test with no limit
       scanner = new DirectoryScanner(fds, getConfiguration());
@@ -1139,25 +1134,6 @@ public class TestDirectoryScanner {
     assertFalse(scanner.getRunStatus());
 
     return (float) scanner.timeWaitingMs.get() / scanner.timeRunningMs.get();
-  }
-
-  /**
-   * A report compiler only sleeps after it has run for the limit, so the time
-   * it runs after its last sleep (less than the limit) is never followed by a
-   * sleep. When a scan lasts only a few throttle periods, as it does on fast
-   * disks, that tail alone makes the waiting/running ratio look too
-   * permissive. Return the ratio with one limit per volume left out, or 0 if
-   * the scan did not run longer than that, so the caller's lower bound fails
-   * when the workload is too small to exercise the throttle.
-   */
-  private float getTailFreeRatio(long limitMsPerSec) throws IOException {
-    final int numVolumes;
-    try (FsVolumeReferences volumes = fds.getFsVolumeReferences()) {
-      numVolumes = volumes.size();
-    }
-    final long running =
-        scanner.timeRunningMs.get() - numVolumes * limitMsPerSec;
-    return running > 0 ? (float) scanner.timeWaitingMs.get() / running : 0f;
   }
 
   private void verifyAddition(long blockId, long genStamp, long size) {

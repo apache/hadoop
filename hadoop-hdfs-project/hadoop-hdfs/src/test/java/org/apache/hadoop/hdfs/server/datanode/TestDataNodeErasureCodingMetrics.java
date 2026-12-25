@@ -210,7 +210,7 @@ public class TestDataNodeErasureCodingMetrics {
 
     // RedundancyMonitor may have scheduled the reconstruction already, so the
     // work computed here can be 0.
-    LOG.info("Computed datanode work: " + BlockManagerTestUtil
+    LOG.info("Computed datanode work: {}", BlockManagerTestUtil
         .getComputedDatanodeWork(cluster.getNamesystem().getBlockManager()));
     cluster.triggerHeartbeats();
     StripedFileTestUtil.waitBlockGroupsReported(fs, fileName);

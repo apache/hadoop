@@ -1281,12 +1281,12 @@ public class TestFileTruncate {
     try {
       final boolean isReady = fs.truncate(p, 2);
       assertFalse(isReady, "should be copy-on-truncate");
-      assertEquals(2, bm.getTotalBlocks(), "block num should 2");
+      assertEquals(2, getTotalBlocks(), "block num should 2");
       fs.delete(p, true);
       BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(bm);
       // The scrubber may not have removed the polled blocks yet.
       try {
-        GenericTestUtils.waitFor(() -> bm.getTotalBlocks() == 0, 100, 10000);
+        GenericTestUtils.waitFor(() -> getTotalBlocks() == 0, 100, 10000);
       } catch (TimeoutException e) {
         // Fall through: the assertion below reports the block count.
       }
@@ -1294,7 +1294,7 @@ public class TestFileTruncate {
       recoveryLatch.countDown();
       DataNodeFaultInjector.set(originInjector);
     }
-    assertEquals(0, bm.getTotalBlocks(), "block num should 0");
+    assertEquals(0, getTotalBlocks(), "block num should 0");
     status = dfsadmin.run(new String[]{"-rollingUpgrade", "finalize"});
     assertEquals(0, status, "could not finalize rolling upgrade");
   }
@@ -1361,13 +1361,35 @@ public class TestFileTruncate {
    */
   static void waitForBlockNotPresent(Block blk) throws InterruptedException {
     try {
-      GenericTestUtils.waitFor(
-          () -> cluster.getNamesystem().getStoredBlock(blk) == null,
-          100, 10000);
+      GenericTestUtils.waitFor(() -> !isBlockStored(blk), 100, 10000);
     } catch (TimeoutException e) {
       // Fall through: the assertion below reports the block.
     }
     assertBlockNotPresent(blk);
+  }
+
+  /**
+   * Look up the block under the BM read lock: the scrubber removes blocks
+   * from the BlocksMap under the BM write lock.
+   */
+  private static boolean isBlockStored(Block blk) {
+    final FSNamesystem fsn = cluster.getNamesystem();
+    fsn.readLock(RwLockMode.BM);
+    try {
+      return fsn.getStoredBlock(blk) != null;
+    } finally {
+      fsn.readUnlock(RwLockMode.BM, "isBlockStored");
+    }
+  }
+
+  private static long getTotalBlocks() {
+    final FSNamesystem fsn = cluster.getNamesystem();
+    fsn.readLock(RwLockMode.BM);
+    try {
+      return fsn.getBlockManager().getTotalBlocks();
+    } finally {
+      fsn.readUnlock(RwLockMode.BM, "getTotalBlocks");
+    }
   }
 
   static void assertFileLength(Path file, long length) throws IOException {
