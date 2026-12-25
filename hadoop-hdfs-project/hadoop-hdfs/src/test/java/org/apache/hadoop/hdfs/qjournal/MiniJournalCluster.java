@@ -161,7 +161,7 @@ public final class MiniJournalCluster implements Closeable {
   public URI getQuorumJournalURI(String jid) {
     List<String> addrs = Lists.newArrayList();
     for (JNInfo info : nodes) {
-      addrs.add("127.0.0.1:" + info.ipcAddr.getPort());
+      addrs.add(MiniDFSCluster.DEFAULT_BIND_HOST + ":" + info.ipcAddr.getPort());
     }
     String addrsVal = Joiner.on(";").join(addrs);
     LOG.debug("Setting logger addresses to: " + addrsVal);

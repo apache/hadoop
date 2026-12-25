@@ -161,7 +161,7 @@ public class MiniDFSCluster implements AutoCloseable {
 
   private static final String NAMESERVICE_ID_PREFIX = "nameserviceId";
   // With IPv6 preferred, clients resolve localhost to ::1, so bind to the same address.
-  private static final String DEFAULT_BIND_HOST =
+  public static final String DEFAULT_BIND_HOST =
       Boolean.getBoolean("java.net.preferIPv6Addresses") ? "localhost" : "127.0.0.1";
   private static final Logger LOG =
       LoggerFactory.getLogger(MiniDFSCluster.class);

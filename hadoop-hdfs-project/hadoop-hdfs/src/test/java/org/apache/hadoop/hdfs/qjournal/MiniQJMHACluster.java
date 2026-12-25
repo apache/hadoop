@@ -174,7 +174,7 @@ public class MiniQJMHACluster implements AutoCloseable {
     List<String> nns = new ArrayList<>(builder.numNNs);
     int port = basePort;
     for (int i = 0; i < builder.numNNs; i++) {
-      nns.add("127.0.0.1:" + port);
+      nns.add(MiniDFSCluster.DEFAULT_BIND_HOST + ":" + port);
       // increment by 2 each time to account for the http port in the config setting
       port += 2;
     }
