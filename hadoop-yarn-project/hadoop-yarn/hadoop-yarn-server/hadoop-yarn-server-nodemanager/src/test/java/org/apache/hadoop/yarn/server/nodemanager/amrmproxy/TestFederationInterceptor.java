@@ -1083,6 +1083,9 @@ public class TestFederationInterceptor extends BaseAMRMProxyTest {
           getContainersAndAssert(numberOfContainers, numberOfContainers);
       assertNotNull(containers);
       assertEquals(3, containers.size());
+      // The heartbeat callback updates the last response time of SC-1 after
+      // the response is delivered, wait for it so that SC-1 is not timed out
+      interceptor.drainAllAsyncQueue(true);
 
       // with sc2 active
       SubClusterId subClusterId2 = SubClusterId.newInstance("SC-2");
