@@ -582,6 +582,20 @@ public class FiCaSchedulerApp extends SchedulerApplicationAttempt {
         reReservation =
             (!schedulerContainer.isAllocated()) && (rmContainer.getState()
                 == RMContainerState.RESERVED);
+        // The reservation may have been removed after accept.
+        if (reReservation) {
+          FiCaSchedulerNode schedulerNode = schedulerContainer.getSchedulerNode();
+          Map<NodeId, RMContainer> reservationsByNode =
+              reservedContainers.get(schedulerContainer.getSchedulerRequestKey());
+          RMContainer appReservedContainer = reservationsByNode == null
+              ? null : reservationsByNode.get(schedulerNode.getNodeID());
+          if (schedulerNode.getReservedContainer() != rmContainer
+              || appReservedContainer != rmContainer) {
+            LOG.debug("Rejecting stale re-reservation for container {} on node {}",
+                rmContainer.getContainerId(), schedulerNode.getNodeID());
+            return false;
+          }
+        }
 
         // Generate new containerId if it is not an allocation for increasing
         // Or re-reservation
