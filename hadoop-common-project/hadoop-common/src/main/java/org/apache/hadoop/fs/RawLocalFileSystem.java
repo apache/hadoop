@@ -937,6 +937,9 @@ public class RawLocalFileSystem extends FileSystem {
       Files.createDirectory(dir.toPath(), PosixFilePermissions
           .asFileAttribute(PosixFilePermissions.fromString(mode)));
       return true;
+    } catch (java.nio.file.FileAlreadyExistsException e) {
+      // Created concurrently, or not a directory; the caller checks which.
+      return false;
     } catch (InvalidPathException e) {
       // java.io accepts names that the file name encoding lacks.
       return dir.mkdir();
@@ -975,7 +978,11 @@ public class RawLocalFileSystem extends FileSystem {
             + parent);
       }
     }
-    if (p2f.exists() && !p2f.isDirectory()) {
+    if (p2f.exists()) {
+      if (p2f.isDirectory()) {
+        // Common, as create() calls mkdirs on the parent of every file.
+        return true;
+      }
       throw new FileAlreadyExistsException("Destination exists" +
               " and is not a directory: " + p2f.getCanonicalPath());
     }
@@ -1249,13 +1256,15 @@ public class RawLocalFileSystem extends FileSystem {
 
   /**
    * Use the command chmod to set permission. The setgid bit of a directory,
-   * which {@link FsPermission} cannot express, is left unchanged.
+   * which {@link FsPermission} cannot express, is kept. Linux still clears it
+   * when the mode changes and the caller is not in the group of the directory.
    */
   @Override
   public void setPermission(Path p, FsPermission permission)
     throws IOException {
+    File file = pathToFile(p);
     int mode = permission.toShort();
-    int setgidDirMode = getSetgidDirMode(pathToFile(p));
+    int setgidDirMode = getSetgidDirMode(file);
     if (setgidDirMode != 0) {
       mode |= S_ISGID;
       if (mode == setgidDirMode) {
@@ -1265,11 +1274,11 @@ public class RawLocalFileSystem extends FileSystem {
       }
     }
     if (NativeIO.isAvailable()) {
-      NativeIO.POSIX.chmod(pathToFile(p).getCanonicalPath(), mode);
+      NativeIO.POSIX.chmod(file.getCanonicalPath(), mode);
     } else {
       String perm = String.format("%04o", mode);
       Shell.execCommand(Shell.getSetPermissionCommand(perm, false,
-        FileUtil.makeShellPath(pathToFile(p), true)));
+        FileUtil.makeShellPath(file, true)));
     }
   }
 
