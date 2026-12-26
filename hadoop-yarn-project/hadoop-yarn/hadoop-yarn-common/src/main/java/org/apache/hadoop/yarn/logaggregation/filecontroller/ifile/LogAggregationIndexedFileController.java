@@ -473,6 +473,7 @@ public class LogAggregationIndexedFileController
               (newLength-fileLength) +" bytes.");
         }
         session.logAggregationSuccessfullyInThisCyCle = true;
+        logValue.addUploadedFile(logFile);
       } catch (IOException e) {
         String message = logErrorMessage(logFile, e);
         if (outputStreamState != null &&
@@ -717,7 +718,8 @@ public class LogAggregationIndexedFileController
               logRequest.getContainerId().equals(currentContainerId))) {
             continue;
           }
-          logMetaFiles.put(currentContainerId, new ArrayList<>());
+          logMetaFiles.computeIfAbsent(currentContainerId,
+              k -> new ArrayList<>());
           for (IndexedFileLogMeta aMeta : log.getValue()) {
             ContainerLogFileInfo file = new ContainerLogFileInfo();
             file.setFileName(aMeta.getFileName());

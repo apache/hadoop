@@ -36,7 +36,11 @@ import org.apache.hadoop.yarn.event.EventHandler;
 import org.apache.hadoop.yarn.logaggregation.AggregatedLogFormat.LogKey;
 import org.apache.hadoop.yarn.logaggregation.AggregatedLogFormat.LogValue;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationDFSException;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileController;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.LogAggregationFileControllerContext;
+import org.apache.hadoop.yarn.logaggregation.filecontroller.ifile.LogAggregationIndexedFileController;
 import org.apache.hadoop.yarn.logaggregation.filecontroller.tfile.LogAggregationTFileController;
+import org.apache.hadoop.yarn.security.ContainerTokenIdentifier;
 import org.apache.hadoop.yarn.server.api.ContainerLogContext;
 import org.apache.hadoop.yarn.server.api.ContainerType;
 import org.apache.hadoop.yarn.server.nodemanager.Context;
@@ -44,6 +48,8 @@ import org.apache.hadoop.yarn.server.nodemanager.DeletionService;
 import org.apache.hadoop.yarn.server.nodemanager.LocalDirsHandlerService;
 import org.apache.hadoop.yarn.server.nodemanager.NodeManager;
 import org.apache.hadoop.yarn.server.nodemanager.NodeManager.NMContext;
+import org.apache.hadoop.yarn.server.nodemanager.containermanager.application.Application;
+import org.apache.hadoop.yarn.server.nodemanager.containermanager.container.Container;
 import org.apache.hadoop.yarn.server.nodemanager.containermanager.deletion.task.FileDeletionTask;
 import org.apache.hadoop.yarn.server.nodemanager.logaggregation.tracker.NMLogAggregationStatusTracker;
 import org.apache.hadoop.yarn.server.nodemanager.recovery.NMNullStateStoreService;
@@ -62,6 +68,7 @@ import org.mockito.stubbing.Answer;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -69,12 +76,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests of AppLogAggregatorImpl class.
@@ -304,6 +316,21 @@ public class TestAppLogAggregatorImpl {
         context, fakeLfs, recoveredLogInitedTimeMillis, tFileController);
   }
 
+  private static AppLogAggregatorImpl createRollingAppLogAggregator(
+      ApplicationId applicationId, YarnConfiguration config, Context context,
+      DeletionService deletionService,
+      LogAggregationFileController fileController,
+      LogAggregationContext logAggregationContext, Path remoteLogDirForApp)
+      throws IOException {
+    final UserGroupInformation ugi =
+        UserGroupInformation.createRemoteUser("AppLogAggregatorTest");
+    return new AppLogAggregatorImpl(createNullDispatcher(), deletionService,
+        config, applicationId, ugi, NodeId.newInstance("localhost", 0),
+        createLocalDirsHandlerService(config, LOCAL_LOG_DIR.getAbsolutePath()),
+        remoteLogDirForApp, new HashMap<>(), logAggregationContext, context,
+        mock(FileContext.class), 1, -1, fileController);
+  }
+
   /**
    * Create a deletionService that verifies the paths of container log files
    * passed to the delete method of DeletionService by AppLogAggregatorImpl.
@@ -479,5 +506,110 @@ public class TestAppLogAggregatorImpl {
       filesUploaded.add(file.getAbsolutePath());
     }
     verifyFilesUploaded(filesUploaded, Collections.emptySet());
+  }
+
+  @Test
+  public void testIFileRollingDoesNotReuploadAndDeletesUploadedFiles()
+      throws Exception {
+    RollingFixture fixture = new RollingFixture();
+    fixture.runCycle();
+    fixture.verifyUploadedAndScheduledForDeletion(1);
+
+    // the file is not modified, so it must not be uploaded again
+    fixture.runCycle();
+    assertEquals(Arrays.asList(1, 0), fixture.pendingFileCounts,
+        "Unmodified file should not be uploaded in the second cycle");
+    verify(fixture.deletionService, times(1)).delete(
+        any(FileDeletionTask.class));
+  }
+
+  @Test
+  public void testIFileRollingReuploadsFilesWhenCycleFails()
+      throws Exception {
+    RollingFixture fixture = new RollingFixture();
+    doThrow(new IOException("injected postWrite failure"))
+        .doCallRealMethod().when(fixture.controller).postWrite(
+            any(LogAggregationFileControllerContext.class));
+
+    fixture.runCycle();
+    verify(fixture.deletionService, never()).delete(
+        any(FileDeletionTask.class));
+
+    // the failed cycle must not mark the file as uploaded
+    fixture.runCycle();
+    assertEquals(Arrays.asList(1, 1), fixture.pendingFileCounts,
+        "File of the failed cycle should be uploaded again");
+    fixture.verifyUploadedAndScheduledForDeletion(1);
+  }
+
+  /**
+   * One running container with one rolled log file, aggregated by an
+   * IFile controller in rolling mode, driven cycle by cycle.
+   */
+  private static final class RollingFixture {
+    private final DeletionService deletionService = mock(DeletionService.class);
+    private final LogAggregationIndexedFileController controller;
+    private final AppLogAggregatorImpl aggregator;
+    private final File logFile;
+    private final List<Integer> pendingFileCounts = new ArrayList<>();
+
+    RollingFixture() throws Exception {
+      ApplicationId appId =
+          ApplicationId.newInstance(System.currentTimeMillis(), 0);
+      ContainerId containerId = ContainerId.newContainerId(
+          ApplicationAttemptId.newInstance(appId, 0), 0);
+      File containerLogDir = new File(
+          new File(LOCAL_LOG_DIR, appId.toString()), containerId.toString());
+      containerLogDir.mkdirs();
+      logFile = new File(containerLogDir, "rolled.log");
+      FileUtils.writeStringToFile(logFile, "some log content", "UTF-8");
+
+      YarnConfiguration config = new YarnConfiguration();
+      config.set(YarnConfiguration.NM_REMOTE_APP_LOG_DIR,
+          REMOTE_LOG_FILE.getAbsolutePath());
+      controller = spy(new LogAggregationIndexedFileController());
+      controller.initialize(config, "IFile");
+      doAnswer(invocation -> {
+        LogValue value = invocation.getArgument(1);
+        pendingFileCounts.add(
+            value.getPendingLogFilesToUploadForThisContainer().size());
+        return invocation.callRealMethod();
+      }).when(controller).write(any(LogKey.class), any(LogValue.class));
+
+      NodeManager.NMContext context = (NMContext) createContext(config);
+      context.setNMLogAggregationStatusTracker(
+          Mockito.mock(NMLogAggregationStatusTracker.class));
+      Application app = mock(Application.class);
+      Container container = mock(Container.class);
+      ContainerTokenIdentifier tokenId = mock(ContainerTokenIdentifier.class);
+      when(tokenId.getContainerType()).thenReturn(ContainerType.TASK);
+      when(container.getContainerId()).thenReturn(containerId);
+      when(container.getContainerTokenIdentifier()).thenReturn(tokenId);
+      when(app.getContainers()).thenReturn(
+          Collections.singletonMap(containerId, container));
+      context.getApplications().put(appId, app);
+
+      REMOTE_LOG_FILE.mkdirs();
+      aggregator = createRollingAppLogAggregator(appId, config, context,
+          deletionService, controller,
+          LogAggregationContext.newInstance(".*", "", "rolled.*", ""),
+          new Path(REMOTE_LOG_FILE.getAbsolutePath(), "node_0"));
+    }
+
+    void runCycle() throws Exception {
+      aggregator.uploadLogsForContainers(false);
+    }
+
+    void verifyUploadedAndScheduledForDeletion(int expectedTasks) {
+      ArgumentCaptor<FileDeletionTask> captor =
+          ArgumentCaptor.forClass(FileDeletionTask.class);
+      verify(deletionService, times(expectedTasks)).delete(captor.capture());
+      Set<String> paths = new HashSet<>();
+      for (Path path : captor.getValue().getBaseDirs()) {
+        paths.add(new File(path.toUri().getRawPath()).getAbsolutePath());
+      }
+      assertEquals(Collections.singleton(logFile.getAbsolutePath()), paths,
+          "Uploaded file should be scheduled for local deletion");
+    }
   }
 }
