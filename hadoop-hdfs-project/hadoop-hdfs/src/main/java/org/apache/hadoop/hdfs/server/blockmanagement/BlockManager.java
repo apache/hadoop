@@ -3249,8 +3249,8 @@ public class BlockManager implements BlockStatsMXBean {
     }
     int numBlocksLogged = 0;
     for (BlockInfoToAdd b : toAdd) {
-      addStoredBlock(b.stored, b.reported, storageInfo, null,
-          numBlocksLogged < maxNumBlocksToLog);
+      addStoredBlock(b.stored, b.reported, ReplicaState.FINALIZED,
+          storageInfo, null, numBlocksLogged < maxNumBlocksToLog);
       numBlocksLogged++;
     }
     if (numBlocksLogged > maxNumBlocksToLog) {
@@ -3268,8 +3268,7 @@ public class BlockManager implements BlockStatsMXBean {
   }
 
   /**
-   * Mark block replicas as corrupt except those on the storages in 
-   * newStorages list.
+   * Reconcile replica metadata with the storages synchronized by recovery.
    */
   public void markBlockReplicasAsCorrupt(Block oldBlock,
       BlockInfo block,
@@ -3295,6 +3294,10 @@ public class BlockManager implements BlockStatsMXBean {
         for (DatanodeStorageInfo newStorage : newStorages) {
           if (newStorage!= null && storage.equals(newStorage)) {
             isCorrupt = false;
+            corruptReplicas.removeFromCorruptReplicasMap(block, storage.getDatanodeDescriptor(),
+                Reason.GENSTAMP_MISMATCH);
+            corruptReplicas.removeFromCorruptReplicasMap(block, storage.getDatanodeDescriptor(),
+                Reason.SIZE_MISMATCH);
             break;
           }
         }
@@ -3775,7 +3778,8 @@ public class BlockManager implements BlockStatsMXBean {
     if (ucBlock.reportedState == ReplicaState.FINALIZED && (
         block.findStorageInfo(storageInfo) < 0) || corruptReplicas
         .isReplicaCorrupt(block, storageInfo.getDatanodeDescriptor())) {
-      addStoredBlock(block, ucBlock.reportedBlock, storageInfo, null, true);
+      addStoredBlock(block, ucBlock.reportedBlock, ucBlock.reportedState,
+          storageInfo, null, true);
     }
   } 
 
@@ -3796,7 +3800,8 @@ public class BlockManager implements BlockStatsMXBean {
     assert (storedBlock != null && namesystem.hasWriteLock(RwLockMode.GLOBAL));
     if (!namesystem.isInStartupSafeMode()
         || isPopulatingReplQueues()) {
-      addStoredBlock(storedBlock, reported, storageInfo, null, false);
+      addStoredBlock(storedBlock, reported, ReplicaState.FINALIZED,
+          storageInfo, null, false);
       return;
     }
 
@@ -3824,6 +3829,7 @@ public class BlockManager implements BlockStatsMXBean {
    */
   private Block addStoredBlock(final BlockInfo block,
                                final Block reportedBlock,
+                               ReplicaState reportedState,
                                DatanodeStorageInfo storageInfo,
                                DatanodeDescriptor delNodeHint,
                                boolean logEveryBlock)
@@ -3848,6 +3854,17 @@ public class BlockManager implements BlockStatsMXBean {
 
     // add block to the datanode
     AddBlockResult result = storageInfo.addBlock(storedBlock, reportedBlock);
+
+    final boolean validatedFinalized =
+        reportedState == ReplicaState.FINALIZED
+            && storedBlock.isCompleteOrCommitted();
+    if (validatedFinalized && result != AddBlockResult.ADDED
+        && corruptReplicas.isReplicaCorrupt(storedBlock, node)) {
+      corruptReplicas.removeFromCorruptReplicasMap(storedBlock, node,
+          Reason.GENSTAMP_MISMATCH);
+      corruptReplicas.removeFromCorruptReplicasMap(storedBlock, node,
+          Reason.SIZE_MISMATCH);
+    }
 
     int curReplicaDelta;
     if (result == AddBlockResult.ADDED) {
@@ -4727,8 +4744,8 @@ public class BlockManager implements BlockStatsMXBean {
     }
     long numBlocksLogged = 0;
     for (BlockInfoToAdd b : toAdd) {
-      addStoredBlock(b.stored, b.reported, storageInfo, delHintNode,
-          numBlocksLogged < maxNumBlocksToLog);
+      addStoredBlock(b.stored, b.reported, ReplicaState.FINALIZED,
+          storageInfo, delHintNode, numBlocksLogged < maxNumBlocksToLog);
       numBlocksLogged++;
     }
     if (numBlocksLogged > maxNumBlocksToLog) {

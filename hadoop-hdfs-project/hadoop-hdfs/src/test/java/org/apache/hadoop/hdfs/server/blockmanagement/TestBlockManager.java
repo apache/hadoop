@@ -62,6 +62,7 @@ import org.apache.hadoop.hdfs.server.datanode.InternalDataNodeTestUtils;
 import org.apache.hadoop.hdfs.server.datanode.ReplicaBeingWritten;
 import org.apache.hadoop.hdfs.server.namenode.CacheManager;
 import org.apache.hadoop.hdfs.server.namenode.CachedBlock;
+import org.apache.hadoop.hdfs.server.namenode.FSDirectory;
 import org.apache.hadoop.hdfs.server.namenode.FSNamesystem;
 import org.apache.hadoop.hdfs.server.namenode.INodeFile;
 import org.apache.hadoop.hdfs.server.namenode.INodeId;
@@ -1405,6 +1406,158 @@ public class TestBlockManager {
     assertEquals(0, bm.neededReconstruction.size(),
         "UC block was incorrectly added to needed Replications");
     bm.setInitializedReplQueues(false);
+  }
+
+  @Test
+  public void testStripedRecoveryClearsStaleSizeMismatches() throws IOException {
+    when(fsn.getFSDirectory()).thenReturn(mock(FSDirectory.class));
+    bm.setInitializedReplQueues(true);
+    int cellSize = 1024 * 1024;
+    ErasureCodingPolicy policy =
+        new ErasureCodingPolicy(new ECSchema("rs", 4, 2), cellSize);
+    long groupId = Long.MIN_VALUE;
+    BlockInfo group = addEcBlockToBM(groupId, policy);
+    BlockCollection file = mock(BlockCollection.class);
+    when(file.getLastBlock()).thenReturn(group);
+    DatanodeStorageInfo[] targets = storages.clone();
+    targets[3] = null;
+    group.setGenerationStamp(1);
+    group.convertToBlockUnderConstruction(UNDER_CONSTRUCTION, targets);
+    Block committed = new Block(groupId, 8L * cellSize, 1);
+    bm.commitOrCompleteLastBlock(file, committed, null);
+
+    // Both parity blocks are short while one data block is missing.
+    for (int i = 0; i < targets.length; i++) {
+      if (targets[i] != null) {
+        long length = i < policy.getNumDataUnits() ? 2L * cellSize : cellSize;
+        bm.addBlock(targets[i], new Block(groupId + i, length, 1), null);
+      }
+    }
+    assertEquals(3, bm.countNodes(group).liveReplicas());
+    assertEquals(2, bm.countNodes(group).corruptReplicas());
+    for (int i = policy.getNumDataUnits(); i < targets.length; i++) {
+      assertEquals(CorruptReplicasMap.Reason.SIZE_MISMATCH.toString(),
+          bm.getCorruptReason(group, nodes.get(i)));
+    }
+
+    // The parity blocks match the recovered length even before new reports arrive.
+    bm.addBlockRecoveryAttempt(group);
+    group.getUnderConstructionFeature().initializeBlockRecovery(group, 2, false);
+    group.setGenerationStamp(2);
+    group.setNumBytes(4L * cellSize);
+    group.convertToBlockUnderConstruction(UNDER_CONSTRUCTION, targets);
+    bm.markBlockReplicasAsCorrupt(committed, group,
+        committed.getGenerationStamp(), committed.getNumBytes(), targets);
+    bm.commitOrCompleteLastBlock(file, group, null);
+    bm.successfulBlockRecovery(group);
+
+    assertTrue(group.isComplete());
+    assertEquals(0, bm.getMissingECBlockGroups());
+    assertEquals(5, bm.countNodes(group).liveReplicas());
+    assertEquals(0, bm.getCorruptECBlockGroups());
+  }
+
+  @Test
+  public void testStripedRecoveryPreservesReportedCorruption()
+      throws IOException {
+    ErasureCodingPolicy policy = StripedFileTestUtil.getDefaultECPolicy();
+    BlockInfo group = addEcBlockToBM(Long.MIN_VALUE, policy);
+    group.setGenerationStamp(2);
+    group.setNumBytes((long) policy.getNumDataUnits() * policy.getCellSize());
+    storages[0].addBlock(group, group);
+    storages[1].addBlock(group, new Block(group.getBlockId() + 1));
+    storages[2].addBlock(group, new Block(group.getBlockId() + 2));
+    storages[3].addBlock(group, new Block(group.getBlockId() + 3));
+    bm.corruptReplicas.addToCorruptReplicasMap(group, nodes.get(0), "Bad checksum",
+        CorruptReplicasMap.Reason.CORRUPTION_REPORTED, true);
+    bm.corruptReplicas.addToCorruptReplicasMap(group, nodes.get(2), "Old GS",
+        CorruptReplicasMap.Reason.GENSTAMP_MISMATCH, true);
+    bm.corruptReplicas.addToCorruptReplicasMap(group, nodes.get(3), "Old size",
+        CorruptReplicasMap.Reason.SIZE_MISMATCH, true);
+
+    Block old = new Block(group.getBlockId(), 2 * group.getNumBytes(), 1);
+    bm.markBlockReplicasAsCorrupt(old, group, old.getGenerationStamp(),
+        old.getNumBytes(),
+        new DatanodeStorageInfo[] {
+            storages[0], null, storages[2], storages[3]});
+    assertEquals(CorruptReplicasMap.Reason.CORRUPTION_REPORTED.toString(),
+        bm.getCorruptReason(group, nodes.get(0)));
+    assertEquals(CorruptReplicasMap.Reason.GENSTAMP_MISMATCH.toString(),
+        bm.getCorruptReason(group, nodes.get(1)));
+    assertNull(bm.getCorruptReason(group, nodes.get(2)));
+    assertNull(bm.getCorruptReason(group, nodes.get(3)));
+  }
+
+  @Test
+  public void testValidatedReportClearsStaleSizeMismatch() throws IOException {
+    ErasureCodingPolicy policy = StripedFileTestUtil.getDefaultECPolicy();
+    BlockInfo group = addEcBlockToBM(Long.MIN_VALUE, policy);
+    int cell = policy.getCellSize();
+    group.setNumBytes((long) policy.getNumDataUnits() * cell);
+    group.setGenerationStamp(2);
+    long parityId = group.getBlockId() + policy.getNumDataUnits();
+    Block parity = new Block(parityId, cell, 2);
+    bm.addBlock(storages[0], new Block(parityId, cell - 1, 2), null);
+    assertEquals(CorruptReplicasMap.Reason.SIZE_MISMATCH.toString(),
+        bm.getCorruptReason(group, nodes.get(0)));
+
+    bm.addBlock(storages[0], parity, null);
+    assertEquals(1, bm.countNodes(group).liveReplicas());
+    assertEquals(0, bm.getCorruptECBlockGroups());
+
+    bm.corruptReplicas.addToCorruptReplicasMap(group, nodes.get(0), "Bad checksum",
+        CorruptReplicasMap.Reason.CORRUPTION_REPORTED, true);
+    // A delayed report must not replace a checksum failure with a transient mismatch.
+    bm.addBlock(storages[0], new Block(parityId, cell - 1, 2), null);
+    bm.addBlock(storages[0], new Block(parityId, cell, 1), null);
+    bm.addBlock(storages[0], parity, null);
+    assertEquals(CorruptReplicasMap.Reason.CORRUPTION_REPORTED.toString(),
+        bm.getCorruptReason(group, nodes.get(0)));
+  }
+
+  @Test
+  public void testValidatedReportClearsSizeMismatchAfterStorageReplace()
+      throws IOException {
+    ErasureCodingPolicy policy = StripedFileTestUtil.getDefaultECPolicy();
+    BlockInfo group = addEcBlockToBM(Long.MIN_VALUE, policy);
+    int cell = policy.getCellSize();
+    group.setNumBytes((long) policy.getNumDataUnits() * cell);
+    group.setGenerationStamp(2);
+    long parityId = group.getBlockId() + policy.getNumDataUnits();
+    Block parity = new Block(parityId, cell, 2);
+
+    bm.addBlock(storages[0], new Block(parityId, cell - 1, 2), null);
+    assertEquals(CorruptReplicasMap.Reason.SIZE_MISMATCH.toString(),
+        bm.getCorruptReason(group, nodes.get(0)));
+
+    DatanodeStorageInfo replacementStorage = new DatanodeStorageInfo(
+        nodes.get(0), new DatanodeStorage("replacement-storage"));
+    bm.addBlock(replacementStorage, parity, null);
+    assertEquals(1, bm.countNodes(group).liveReplicas());
+    assertEquals(0, bm.getCorruptECBlockGroups());
+    assertNull(bm.getCorruptReason(group, nodes.get(0)));
+  }
+
+  @Test
+  public void testUnvalidatedReportsKeepSizeMismatch() throws IOException {
+    when(fsn.getFSDirectory()).thenReturn(mock(FSDirectory.class));
+    BlockInfo block = addUcBlockToBM(42);
+    block.setGenerationStamp(1);
+    Block report = new Block(42, BLOCK_SIZE, 1);
+    storages[0].addBlock(block, report);
+    bm.corruptReplicas.addToCorruptReplicasMap(block, nodes.get(0), "Wrong size",
+        CorruptReplicasMap.Reason.SIZE_MISMATCH, false);
+
+    // A finalized report for an open block has no committed length to validate.
+    bm.addBlock(storages[0], report, null);
+    assertTrue(bm.isReplicaCorrupt(block, nodes.get(0)));
+    block.commitBlock(report);
+    bm.addStoredBlockUnderConstruction(new BlockManager.StatefulBlockInfo(
+        block, report, HdfsServerConstants.ReplicaState.RBW), storages[0]);
+    assertTrue(bm.isReplicaCorrupt(block, nodes.get(0)));
+
+    bm.addBlock(storages[0], report, null);
+    assertFalse(bm.isReplicaCorrupt(block, nodes.get(0)));
   }
 
   private BlockInfo addEcBlockToBM(long blkId, ErasureCodingPolicy ecPolicy) {
