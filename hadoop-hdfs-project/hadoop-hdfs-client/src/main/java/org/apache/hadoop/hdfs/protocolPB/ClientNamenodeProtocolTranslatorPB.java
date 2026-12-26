@@ -159,6 +159,7 @@ import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetSto
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetStoragePoliciesResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.GetStoragePolicyRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.HAServiceStateRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.HAServiceStateResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.IsFileClosedRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.ListCacheDirectivesRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.ListCacheDirectivesResponseProto;
@@ -273,6 +274,7 @@ import static org.apache.hadoop.ipc.internal.ShadedProtobufHelper.ipc;
 public class ClientNamenodeProtocolTranslatorPB implements
     ProtocolMetaInterface, ClientProtocol, Closeable, ProtocolTranslator {
   final private ClientNamenodeProtocolPB rpcProxy;
+  private volatile boolean standbyReadsEnabled;
 
   protected static final GetServerDefaultsRequestProto VOID_GET_SERVER_DEFAULT_REQUEST =
       GetServerDefaultsRequestProto.newBuilder().build();
@@ -1653,12 +1655,18 @@ public class ClientNamenodeProtocolTranslatorPB implements
   }
 
   @Override
+  public boolean isStandbyReadEnabled() {
+    return standbyReadsEnabled;
+  }
+
+  @Override
   public HAServiceProtocol.HAServiceState getHAServiceState()
       throws IOException {
     HAServiceStateRequestProto req =
         HAServiceStateRequestProto.newBuilder().build();
-    HAServiceStateProto res =
-        ipc(() -> rpcProxy.getHAServiceState(null, req)).getState();
+    HAServiceStateResponseProto response = ipc(() -> rpcProxy.getHAServiceState(null, req));
+    standbyReadsEnabled = response.getStandbyReadsEnabled();
+    HAServiceStateProto res = response.getState();
     switch(res) {
     case ACTIVE:
       return HAServiceProtocol.HAServiceState.ACTIVE;

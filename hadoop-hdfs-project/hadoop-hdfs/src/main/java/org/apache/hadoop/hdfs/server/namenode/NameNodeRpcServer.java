@@ -352,6 +352,7 @@ public class NameNodeRpcServer implements NamenodeProtocols {
     BlockingService reconfigurationPbService = ReconfigurationProtocolService
         .newReflectiveBlockingService(reconfigurationProtocolXlator);
 
+    GlobalStateIdContext stateIdContext = createStateIdContext(conf, namesystem);
     InetSocketAddress serviceRpcAddr = nn.getServiceRpcServerAddress(conf);
     if (serviceRpcAddr != null) {
       String bindHost = nn.getServiceRpcServerBindHost(conf);
@@ -373,6 +374,7 @@ public class NameNodeRpcServer implements NamenodeProtocols {
           .setNumHandlers(serviceHandlerCount)
           .setVerbose(false)
           .setSecretManager(namesystem.getDelegationTokenSecretManager())
+          .setAlignmentContext(nn.isStandbyReadEnabled() ? stateIdContext : null)
           .build();
 
       // Add all the RPC protocols that the namenode implements
@@ -453,16 +455,6 @@ public class NameNodeRpcServer implements NamenodeProtocols {
       bindHost = rpcAddr.getHostString();
     }
     LOG.info("RPC server is binding to " + bindHost + ":" + rpcAddr.getPort());
-
-    boolean enableStateContext = conf.getBoolean(
-        DFS_NAMENODE_STATE_CONTEXT_ENABLED_KEY,
-        DFS_NAMENODE_STATE_CONTEXT_ENABLED_DEFAULT);
-    LOG.info("Enable NameNode state context:" + enableStateContext);
-
-    GlobalStateIdContext stateIdContext = null;
-    if (enableStateContext) {
-      stateIdContext = new GlobalStateIdContext(namesystem);
-    }
 
     clientRpcServer = new RPC.Builder(conf)
         .setProtocol(
@@ -1494,6 +1486,19 @@ public class NameNodeRpcServer implements NamenodeProtocols {
   public void msync() throws IOException {
     // Check for write access to ensure that msync only happens on active
     namesystem.checkOperation(OperationCategory.WRITE);
+  }
+
+  private static GlobalStateIdContext createStateIdContext(Configuration conf,
+      FSNamesystem namesystem) {
+    boolean enabled = conf.getBoolean(DFS_NAMENODE_STATE_CONTEXT_ENABLED_KEY,
+        DFS_NAMENODE_STATE_CONTEXT_ENABLED_DEFAULT);
+    LOG.info("Enable NameNode state context: {}", enabled);
+    return enabled ? new GlobalStateIdContext(namesystem) : null;
+  }
+
+  @Override
+  public boolean isStandbyReadEnabled() {
+    return nn.isStandbyReadEnabled();
   }
 
   @Override // ClientProtocol
