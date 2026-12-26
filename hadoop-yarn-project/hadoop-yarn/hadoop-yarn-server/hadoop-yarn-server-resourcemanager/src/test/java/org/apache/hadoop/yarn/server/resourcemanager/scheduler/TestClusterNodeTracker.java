@@ -17,10 +17,17 @@
  */
 package org.apache.hadoop.yarn.server.resourcemanager.scheduler;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.test.GenericTestUtils;
+import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.api.records.Resource;
 import org.apache.hadoop.yarn.api.records.ResourceRequest;
@@ -33,8 +40,13 @@ import org.apache.hadoop.yarn.util.resource.ResourceUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test class to verify ClusterNodeTracker. Using FSSchedulerNode without
@@ -96,6 +108,122 @@ public class TestClusterNodeTracker {
         "Incorrect number of nodes matching node");
   }
 
+  @ParameterizedTest
+  @CsvSource({"false, host0", "true, host0", "false, rack0", "true, rack0"})
+  @Timeout(30)
+  public void testResourceNameLookupDuringNodeRemoval(boolean nodeIds,
+      String resourceName) throws Exception {
+    MockNodes.resetHostIds();
+    CountDownLatch removalStarted = new CountDownLatch(1);
+    CountDownLatch resumeRemoval = new CountDownLatch(1);
+    AtomicBoolean pauseRemoval = new AtomicBoolean();
+    RMNode rmNode = MockNodes.newNodes(1, 1,
+        Resource.newInstance(4096, 4)).get(0);
+    FSSchedulerNode node = new FSSchedulerNode(rmNode, false) {
+      @Override
+      public String getNodeName() {
+        if (pauseRemoval.get()) {
+          removalStarted.countDown();
+          await(resumeRemoval);
+        }
+        return super.getNodeName();
+      }
+    };
+    nodeTracker.addNode(node);
+    FutureTask<FSSchedulerNode> removal = new FutureTask<>(
+        () -> nodeTracker.removeNode(node.getNodeID()));
+    FutureTask<List<?>> lookup = new FutureTask<>(() -> nodeIds
+        ? nodeTracker.getNodeIdsByResourceName(resourceName)
+        : nodeTracker.getNodesByResourceName(resourceName));
+    Thread remover = new Thread(removal, "node-remover");
+    Thread reader = new Thread(lookup, "node-reader");
+    try {
+      // Pause removal after the NodeId index changes, before the name and rack
+      // indexes change. Lookups must wait for the complete update.
+      pauseRemoval.set(true);
+      remover.start();
+      assertTrue(removalStarted.await(10, TimeUnit.SECONDS));
+      reader.start();
+      waitForBlockedOrCompleted(reader, lookup);
+      resumeRemoval.countDown();
+
+      assertSame(node, removal.get(10, TimeUnit.SECONDS));
+      assertEquals(Collections.emptyList(), lookup.get(10, TimeUnit.SECONDS));
+    } finally {
+      resumeRemoval.countDown();
+      removal.cancel(true);
+      lookup.cancel(true);
+      remover.join(10000);
+      reader.join(10000);
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  public void testRackNodeIdLookupDuringNodeRemoval() throws Exception {
+    MockNodes.resetHostIds();
+    CountDownLatch iterationStarted = new CountDownLatch(1);
+    CountDownLatch resumeIteration = new CountDownLatch(1);
+    List<FSSchedulerNode> nodes = new ArrayList<>();
+    for (RMNode rmNode : MockNodes.newNodes(1, 3,
+        Resource.newInstance(4096, 4))) {
+      FSSchedulerNode node = new FSSchedulerNode(rmNode, false) {
+        @Override
+        public NodeId getNodeID() {
+          if (Thread.currentThread().getName().equals("rack-node-reader")) {
+            iterationStarted.countDown();
+            await(resumeIteration);
+          }
+          return super.getNodeID();
+        }
+      };
+      nodes.add(node);
+      nodeTracker.addNode(node);
+    }
+    FutureTask<List<NodeId>> lookup = new FutureTask<>(
+        () -> nodeTracker.getNodeIdsByResourceName("rack0"));
+    FutureTask<FSSchedulerNode> removal = new FutureTask<>(
+        () -> nodeTracker.removeNode(nodes.get(1).getNodeID()));
+    Thread reader = new Thread(lookup, "rack-node-reader");
+    Thread remover = new Thread(removal, "rack-node-remover");
+    try {
+      reader.start();
+      assertTrue(iterationStarted.await(10, TimeUnit.SECONDS));
+      remover.start();
+      waitForBlockedOrCompleted(remover, removal);
+      resumeIteration.countDown();
+
+      List<NodeId> expected = new ArrayList<>();
+      for (FSSchedulerNode node : nodes) {
+        expected.add(node.getNodeID());
+      }
+      assertEquals(expected, lookup.get(10, TimeUnit.SECONDS));
+      assertSame(nodes.get(1), removal.get(10, TimeUnit.SECONDS));
+      assertEquals(2, nodeTracker.nodeCount("rack0"));
+    } finally {
+      resumeIteration.countDown();
+      lookup.cancel(true);
+      removal.cancel(true);
+      reader.join(10000);
+      remover.join(10000);
+    }
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      assertTrue(latch.await(10, TimeUnit.SECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(e);
+    }
+  }
+
+  private static void waitForBlockedOrCompleted(Thread thread,
+      FutureTask<?> task) throws Exception {
+    GenericTestUtils.waitFor(() -> task.isDone()
+        || thread.getState() == Thread.State.WAITING, 10, 10000);
+  }
+
   @Test
   public void testMaxAllowedAllocation() {
     // Add a third resource
@@ -110,6 +238,7 @@ public class TestClusterNodeTracker {
         Collections.singletonMap("test1", 10L));
 
     nodeTracker.setConfiguredMaxAllocation(maximum);
+    nodeTracker.setForceConfiguredMaxAllocation(false);
 
     Resource result = nodeTracker.getMaxAllowedAllocation();
 
