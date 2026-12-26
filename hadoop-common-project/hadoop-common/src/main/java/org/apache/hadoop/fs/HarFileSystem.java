@@ -47,9 +47,12 @@ import static org.apache.hadoop.fs.impl.PathCapabilitiesSupport.validatePathCapa
  * real files. The index files are of the form _masterindex
  * and _index. The master index is a level of indirection 
  * in to the index file to make the look ups faster. the index
- * file is sorted with hash code of the paths that it contains 
- * and the master index contains pointers to the positions in 
+ * file is sorted with hash code of the paths that it contains
+ * and the master index contains pointers to the positions in
  * index for ranges of hashcodes.
+ * <p>
+ * The file system is read-only: create, append, delete, rename and the other
+ * write operations are not supported.
  */
 
 public class HarFileSystem extends FileSystem {
@@ -1307,11 +1310,34 @@ public class HarFileSystem extends FileSystem {
 
   @Override
   public FSDataOutputStreamBuilder createFile(Path path) {
-    return fs.createFile(path);
+    return new HarOutputStreamBuilder(path).create().overwrite(true);
   }
 
   @Override
   public FSDataOutputStreamBuilder appendFile(Path path) {
-    return fs.appendFile(path);
+    return new HarOutputStreamBuilder(path).append();
+  }
+
+  /**
+   * Reject writes at build time without consulting defaults for a virtual
+   * archive member, which may not have a backing file system path.
+   */
+  private static final class HarOutputStreamBuilder extends
+      FSDataOutputStreamBuilder<FSDataOutputStream, HarOutputStreamBuilder> {
+
+    private HarOutputStreamBuilder(Path path) {
+      super(path);
+    }
+
+    @Override
+    public HarOutputStreamBuilder getThisBuilder() {
+      return this;
+    }
+
+    @Override
+    public FSDataOutputStream build() throws IOException {
+      rejectUnknownMandatoryKeys(Collections.emptySet(), " for " + getPath());
+      throw new IOException("Har: write not allowed.");
+    }
   }
 }
