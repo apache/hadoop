@@ -122,11 +122,11 @@ public class GetApplicationHomeSubClusterRequestPBImpl
   @Override
   public void setApplicationId(ApplicationId applicationId) {
     maybeInitBuilder();
+    this.applicationId = applicationId;
     if (applicationId == null) {
       builder.clearApplicationId();
       return;
     }
-    this.applicationId = applicationId;
     builder.setApplicationId(convertToProtoFormat(applicationId));
   }
 

@@ -19,6 +19,7 @@ package org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb;
 
 import org.apache.commons.lang3.builder.EqualsBuilder;
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.FederationSubClusterProto;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.GetSubClustersResponseProtoOrBuilder;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.GetSubClustersResponseProto;
@@ -59,6 +60,7 @@ public class GetSubClustersResponsePBImpl extends GetSubClustersResponse {
       maybeInitBuilder();
     }
     if (this.federationSubClusters != null) {
+      builder.clearSubClusters();
       for (FederationSubCluster federationSubCluster : federationSubClusters) {
         FederationSubClusterPBImpl federationSubClusterPBImpl =
             (FederationSubClusterPBImpl) federationSubCluster;
@@ -122,10 +124,10 @@ public class GetSubClustersResponsePBImpl extends GetSubClustersResponse {
 
   @Override
   public void setFederationSubClusters(List<FederationSubCluster> pFederationSubClusters) {
-    if (federationSubClusters == null) {
-      federationSubClusters = new ArrayList<>();
-    }
-    federationSubClusters.clear();
-    federationSubClusters.addAll(pFederationSubClusters);
+    // Assign only after the replacement succeeds, so a null input keeps the proto.
+    List<FederationSubCluster> target =
+        federationSubClusters == null ? new ArrayList<>() : federationSubClusters;
+    ProtoUtils.replaceContents(target, pFederationSubClusters);
+    federationSubClusters = target;
   }
 }

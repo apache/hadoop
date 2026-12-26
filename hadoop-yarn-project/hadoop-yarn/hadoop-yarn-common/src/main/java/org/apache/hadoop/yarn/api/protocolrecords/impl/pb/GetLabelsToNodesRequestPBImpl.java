@@ -62,7 +62,7 @@ public class GetLabelsToNodesRequestPBImpl extends GetLabelsToNodesRequest {
   }
 
   private void mergeLocalToBuilder() {
-    if (nodeLabels != null && !nodeLabels.isEmpty()) {
+    if (nodeLabels != null) {
       builder.clearNodeLabels();
       builder.addAllNodeLabels(nodeLabels);
     }

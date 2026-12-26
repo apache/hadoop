@@ -117,11 +117,11 @@ public class GetReservationsHomeSubClusterResponsePBImpl
   public void setAppsHomeSubClusters(
       List<ReservationHomeSubCluster> appsHomeSubClusters) {
     maybeInitBuilder();
+    this.appsHomeSubCluster = appsHomeSubClusters;
     if (appsHomeSubClusters == null) {
       builder.clearAppSubclusterMap();
       return;
     }
-    this.appsHomeSubCluster = appsHomeSubClusters;
     addSubClustersInfoToProto();
   }
 

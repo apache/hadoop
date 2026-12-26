@@ -206,6 +206,7 @@ public class ResourceLocalizationRequestPBImpl
 
   @Override
   public void setLocalResources(Map<String, LocalResource> localResources) {
+    maybeInitBuilder();
     if (localResources == null) {
       this.localResources = null;
       builder.clearLocalResources();

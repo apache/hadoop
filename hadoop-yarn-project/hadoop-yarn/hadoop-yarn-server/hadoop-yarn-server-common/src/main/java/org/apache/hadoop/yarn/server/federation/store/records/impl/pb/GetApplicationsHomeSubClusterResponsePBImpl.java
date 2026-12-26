@@ -117,11 +117,11 @@ public class GetApplicationsHomeSubClusterResponsePBImpl
   public void setAppsHomeSubClusters(
       List<ApplicationHomeSubCluster> appsHomeSubClusters) {
     maybeInitBuilder();
+    this.appsHomeSubCluster = appsHomeSubClusters;
     if (appsHomeSubClusters == null) {
       builder.clearAppSubclusterMap();
       return;
     }
-    this.appsHomeSubCluster = appsHomeSubClusters;
     addSubClustersInfoToProto();
   }
 

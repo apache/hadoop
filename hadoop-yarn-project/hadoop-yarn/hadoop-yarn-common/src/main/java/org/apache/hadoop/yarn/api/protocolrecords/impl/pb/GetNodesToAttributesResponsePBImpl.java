@@ -21,6 +21,7 @@ package org.apache.hadoop.yarn.api.protocolrecords.impl.pb;
 import org.apache.hadoop.yarn.api.protocolrecords.GetNodesToAttributesResponse;
 import org.apache.hadoop.yarn.api.records.NodeAttribute;
 import org.apache.hadoop.yarn.api.records.impl.pb.NodeAttributePBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos;
 import org.apache.hadoop.yarn.proto.YarnServiceProtos;
 
@@ -169,8 +170,7 @@ public class GetNodesToAttributesResponsePBImpl
   @Override
   public void setNodeToAttributes(Map<String, Set<NodeAttribute>> map) {
     initNodesToAttributes();
-    nodesToAttributes.clear();
-    nodesToAttributes.putAll(map);
+    ProtoUtils.replaceContents(nodesToAttributes, map);
   }
 
   @Override
