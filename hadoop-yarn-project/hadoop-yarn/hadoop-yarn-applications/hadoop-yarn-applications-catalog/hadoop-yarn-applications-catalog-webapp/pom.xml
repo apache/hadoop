@@ -39,6 +39,48 @@
         <javascript.test>*Spec</javascript.test>
     </properties>
 
+  <dependencyManagement>
+    <!--
+        hadoop-project pins Jetty to ${jetty.version} so that one release
+        lands on each module's classpath. Here that release has to be Solr's:
+        Solr 8 calls Jetty 9.4 APIs even without a container, because
+        EmbeddedSolrServer's constructor loads HttpShardHandlerFactory, which
+        uses the Jetty 9.4 HTTP client. Nothing in this module uses Hadoop's
+        Jetty - it builds a war and runs Solr embedded - so the whole module
+        follows Solr: this import overrides the jetty-bom hadoop-project
+        imports at ${jetty.version}, the same pattern HADOOP-20081 applies to
+        the modules that share Hadoop's Jetty.
+    -->
+    <dependencies>
+      <!--
+        jetty-server stays an explicit entry, not just BOM-managed:
+        hadoop-project still manages it explicitly because its entry carries
+        exclusions, and a parent's direct entry would otherwise hold this
+        module's jetty-server at ${jetty.version} even under the BOM import
+        below (verified: dependency:tree with the parent pinned elsewhere
+        drifts jetty-server alone). Same exclusion, Solr's version.
+      -->
+      <dependency>
+        <groupId>org.eclipse.jetty</groupId>
+        <artifactId>jetty-server</artifactId>
+        <version>${solr.jetty.version}</version>
+        <exclusions>
+          <exclusion>
+            <groupId>org.eclipse.jetty</groupId>
+            <artifactId>javax.servlet-api</artifactId>
+          </exclusion>
+        </exclusions>
+      </dependency>
+      <dependency>
+        <groupId>org.eclipse.jetty</groupId>
+        <artifactId>jetty-bom</artifactId>
+        <version>${solr.jetty.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
   <dependencies>
     <dependency>
       <groupId>io.swagger</groupId>
@@ -156,20 +198,9 @@
             </exclusions>
         </dependency>
 
-        <!--
-          The tests reach Solr only through EmbeddedSolrServer, which runs no
-          servlet container. solr-test-framework brings solr-core, where
-          EmbeddedSolrServer lives, so it is the only Solr test dependency and
-          the one place that excludes Solr's own Jetty and servlet API:
-          the test classpath keeps only ${jetty.version}. Exclusions are
-          declared per artifact on purpose (HADOOP-19912): during the Jetty
-          9 -> 12-ee8 migration each Jetty module must stay visible in the
-          diff. Revisit collapsing these into wildcards or using the Jetty
-          BOMs once the migration is finished.
-        -->
         <dependency>
             <groupId>org.apache.solr</groupId>
-            <artifactId>solr-test-framework</artifactId>
+            <artifactId>solr-core</artifactId>
             <version>${solr.version}</version>
             <exclusions>
                 <exclusion>
@@ -215,50 +246,6 @@
                 <exclusion>
                     <groupId>org.eclipse.jetty.http2</groupId>
                     <artifactId>http2-http-client-transport</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-alpn-java-client</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-alpn-server</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-alpn-java-server</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-continuation</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-deploy</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-jmx</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-rewrite</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-security</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-servlets</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>org.eclipse.jetty.http2</groupId>
-                    <artifactId>http2-server</artifactId>
-                </exclusion>
-                <exclusion>
-                    <groupId>javax.servlet</groupId>
-                    <artifactId>javax.servlet-api</artifactId>
                 </exclusion>
             </exclusions>
             <scope>test</scope>
