@@ -96,9 +96,23 @@ public class BlocksWithLocations {
     final byte[] indices;
     final short dataBlockNum;
     final int cellSize;
+    final short parityBlockNum;
+    final boolean ecRackFaultToleranceEnabled;
 
     public StripedBlockWithLocations(BlockWithLocations blk, byte[] indices,
          short dataBlockNum, int cellSize) {
+      this(blk, indices, dataBlockNum, cellSize, (short) 0, false);
+    }
+
+    /**
+     * @param parityBlockNum the number of parity blocks of the group's erasure
+     *          coding policy, or 0 if unknown (e.g. sent by an older NameNode)
+     * @param ecRackFaultToleranceEnabled whether the NameNode protects this
+     *          group's placement with index-aware rack-loss checks
+     */
+    public StripedBlockWithLocations(BlockWithLocations blk, byte[] indices,
+         short dataBlockNum, int cellSize, short parityBlockNum,
+         boolean ecRackFaultToleranceEnabled) {
       super(blk.getBlock(), blk.getDatanodeUuids(), blk.getStorageIDs(),
           blk.getStorageTypes());
       Preconditions.checkArgument(
@@ -106,6 +120,8 @@ public class BlocksWithLocations {
       this.indices = indices;
       this.dataBlockNum = dataBlockNum;
       this.cellSize = cellSize;
+      this.parityBlockNum = parityBlockNum;
+      this.ecRackFaultToleranceEnabled = ecRackFaultToleranceEnabled;
     }
 
     public byte[] getIndices() {
@@ -118,6 +134,15 @@ public class BlocksWithLocations {
 
     public int getCellSize() {
       return cellSize;
+    }
+
+    /** @return the number of parity blocks, or 0 if unknown */
+    public short getParityBlockNum() {
+      return parityBlockNum;
+    }
+
+    public boolean isEcRackFaultToleranceEnabled() {
+      return ecRackFaultToleranceEnabled;
     }
   }
 
