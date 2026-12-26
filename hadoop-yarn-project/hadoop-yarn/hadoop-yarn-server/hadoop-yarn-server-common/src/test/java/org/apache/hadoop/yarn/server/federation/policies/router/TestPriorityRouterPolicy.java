@@ -18,7 +18,9 @@ package org.apache.hadoop.yarn.server.federation.policies.router;
 
 import static org.apache.hadoop.test.LambdaTestUtils.intercept;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.hadoop.util.Time;
@@ -75,6 +77,25 @@ public class TestPriorityRouterPolicy extends BaseRouterPoliciesTest {
     getPolicyInfo().setAMRMPolicyWeights(amrmWeights);
 
     setupContext();
+  }
+
+  /**
+   * setUp may omit the router weight of an active sub-cluster, and
+   * PriorityRouterPolicy only routes to sub-clusters with a positive weight.
+   */
+  @Override
+  protected List<SubClusterId> getRoutableSubClusters(
+      Map<SubClusterId, SubClusterInfo> activeSubClusters) {
+    Map<SubClusterIdInfo, Float> weights =
+        getPolicyInfo().getRouterPolicyWeights();
+    List<SubClusterId> routable = new ArrayList<>();
+    for (SubClusterId id : activeSubClusters.keySet()) {
+      Float weight = weights.get(new SubClusterIdInfo(id));
+      if (weight != null && weight > 0) {
+        routable.add(id);
+      }
+    }
+    return routable;
   }
 
   @Test

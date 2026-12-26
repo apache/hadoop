@@ -302,9 +302,8 @@ public class TestNodeManagerResync {
     NMContainerStatus report =
         createNMContainerStatus(2, ContainerState.COMPLETE);
     when(container.getNMContainerStatus()).thenReturn(report);
+    final AtomicInteger registerCount = new AtomicInteger(0);
     NodeManager nm = new NodeManager() {
-      int registerCount = 0;
-
       @Override
       protected NodeStatusUpdater createNodeStatusUpdater(Context context,
           Dispatcher dispatcher, NodeHealthCheckerService healthChecker) {
@@ -317,7 +316,7 @@ public class TestNodeManagerResync {
               public RegisterNodeManagerResponse registerNodeManager(
                   RegisterNodeManagerRequest request) throws YarnException,
                   IOException {
-                if (registerCount == 0) {
+                if (registerCount.get() == 0) {
                   // first register, no containers info.
                   try {
                     assertEquals(0, request.getNMContainerStatuses()
@@ -346,13 +345,23 @@ public class TestNodeManagerResync {
                     assertionFailedInThread.set(true);
                   }
                 }
-                registerCount++;
+                registerCount.incrementAndGet();
                 return super.registerNodeManager(request);
               }
 
+              private int heartbeatCount = 0;
+
               @Override
               public NodeHeartbeatResponse nodeHeartbeat(
-                  NodeHeartbeatRequest request) {
+                  NodeHeartbeatRequest request)
+                  throws YarnException, IOException {
+                if (heartbeatCount++ > 0) {
+                  // Heartbeats after the re-registration do not report the
+                  // completed container again, since it was already tracked
+                  // as recently stopped. Reply normally so that the NM does
+                  // not resync again.
+                  return super.nodeHeartbeat(request);
+                }
                 // first heartBeat contains the completed container info
                 List<ContainerStatus> statuses =
                     request.getNodeStatus().getContainersStatuses();
@@ -365,7 +374,7 @@ public class TestNodeManagerResync {
                   assertionFailedInThread.set(true);
                 }
 
-                // notify RESYNC on first heartbeat.
+                // notify RESYNC on the first heartbeat only.
                 return YarnServerBuilderUtils.newNodeHeartbeatResponse(1,
                   NodeAction.RESYNC, null, null, null, null, 1000L);
               }
@@ -384,6 +393,9 @@ public class TestNodeManagerResync {
       } catch (BrokenBarrierException e) {
       }
       assertFalse(assertionFailedInThread.get());
+      // The NM must register again on resync, otherwise the completed
+      // container check in registerNodeManager never runs.
+      assertEquals(2, registerCount.get());
     } finally {
       nm.stop();
     }

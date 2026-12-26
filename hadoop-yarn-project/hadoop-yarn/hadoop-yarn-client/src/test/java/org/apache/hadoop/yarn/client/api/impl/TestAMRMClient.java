@@ -554,9 +554,10 @@ public class TestAMRMClient extends BaseAMRMClientTest{
       amClient.addContainerRequest(storedContainer1);
       amClient.addContainerRequest(storedContainer3);
       // RM should allocate container within 2 calls to allocate()
+      int expectedContainerCount = 2;
       int allocatedContainerCount = 0;
       int iterationsLeft = 15;
-      while (allocatedContainerCount < 2
+      while (allocatedContainerCount < expectedContainerCount
           && iterationsLeft-- > 0) {
         LOG.info("Allocated " + allocatedContainerCount + " containers"
             + " with " + iterationsLeft + " iterations left");
@@ -581,13 +582,13 @@ public class TestAMRMClient extends BaseAMRMClientTest{
           // assign this container, use it and release it
           amClient.releaseAssignedContainer(container.getId());
         }
-        if(allocatedContainerCount < containersRequestedAny) {
+        if (allocatedContainerCount < expectedContainerCount) {
           // let NM heartbeat to RM and trigger allocations
           triggerSchedulingWithNMHeartBeat();
         }
       }
       
-      assertEquals(2, allocatedContainerCount);
+      assertEquals(expectedContainerCount, allocatedContainerCount);
       AllocateResponse allocResponse = amClient.allocate(0.1f);
       assertEquals(0, amClient.release.size());
       assertEquals(0, amClient.ask.size());
@@ -763,11 +764,11 @@ public class TestAMRMClient extends BaseAMRMClientTest{
         
       assertEquals(nodeCount, amClient.getClusterNodeCount());
       allocatedContainerCount += allocResponse.getAllocatedContainers().size();
-        
-      if(allocatedContainerCount == 0) {
-        // let NM heartbeat to RM and trigger allocations
-        triggerSchedulingWithNMHeartBeat();
-      }
+
+      // Let NM heartbeat to RM and trigger allocations. Do this even after
+      // some containers were allocated: FairScheduler assigns one container
+      // per node heartbeat, so the remaining ones need further heartbeats.
+      triggerSchedulingWithNMHeartBeat();
     }
     return allocatedContainerCount;
   }
