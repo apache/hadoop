@@ -96,8 +96,8 @@ public class BlocksWithLocations {
     final byte[] indices;
     final short dataBlockNum;
     final int cellSize;
-    final short parityBlockNum;
-    final boolean ecRackFaultToleranceEnabled;
+    private final short parityBlockNum;
+    private final boolean ecRackFaultToleranceEnabled;
 
     public StripedBlockWithLocations(BlockWithLocations blk, byte[] indices,
          short dataBlockNum, int cellSize) {

@@ -582,7 +582,7 @@ public class Dispatcher {
       return placementIndices;
     }
 
-    short getParityBlockNum() {
+    synchronized short getParityBlockNum() {
       return parityBlockNum;
     }
 
@@ -590,7 +590,7 @@ public class Dispatcher {
      * The number of internal blocks of the group: a group smaller than one
      * full stripe has fewer data blocks.
      */
-    int getRealTotalBlockNum() {
+    synchronized int getRealTotalBlockNum() {
       final long numBytes = getNumBytes();
       final int realData = (int) Math.min(dataBlockNum,
           (numBytes - 1) / cellSize + 1);
@@ -1564,8 +1564,8 @@ public class Dispatcher {
   }
 
   /** Reset all fields in order to prepare for the next iteration */
-  void reset(Configuration conf) {
-    cluster = NetworkTopology.getInstance(conf);
+  void reset(Configuration newConf) {
+    cluster = NetworkTopology.getInstance(newConf);
     storageGroupMap.clear();
     sources.clear();
 
