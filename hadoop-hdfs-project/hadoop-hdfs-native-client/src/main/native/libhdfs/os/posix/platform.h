@@ -20,6 +20,7 @@
 #define LIBHDFS_PLATFORM_H
 
 #include <pthread.h>
+#include <sys/types.h>
 
 /* Use gcc type-checked format arguments. */
 #define TYPE_CHECKED_PRINTF_FORMAT(formatArg, varArgs) \

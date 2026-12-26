@@ -25,19 +25,21 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/../libhdfs
     ${JNI_INCLUDE_DIRS}
     ${OS_DIR}
-    ../libhdfspp/lib
 )
 
-add_library(native_mini_dfs
+set(NATIVE_MINI_DFS_SOURCES
     native_mini_dfs.c
     ../libhdfs/exception.c
     ../libhdfs/jclasses.c
     ../libhdfs/jni_helper.c
     ${OS_DIR}/mutexes.c
     ${OS_DIR}/thread_local_storage.c
-    $<TARGET_OBJECTS:x_platform_obj>
-    $<TARGET_OBJECTS:x_platform_obj_c_api>
 )
+if(WIN32)
+    list(APPEND NATIVE_MINI_DFS_SOURCES ${OS_DIR}/dirent.c)
+endif()
+
+add_library(native_mini_dfs ${NATIVE_MINI_DFS_SOURCES})
 
 add_executable(test_native_mini_dfs test_native_mini_dfs.c)
 target_link_libraries(test_native_mini_dfs native_mini_dfs ${JAVA_JVM_LIBRARY})

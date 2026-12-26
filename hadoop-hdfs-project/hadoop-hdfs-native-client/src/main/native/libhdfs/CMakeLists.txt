@@ -29,7 +29,6 @@ include_directories(
     main/native
     main/native/libhdfs
     ${OS_DIR}
-    ../libhdfspp/lib
 )
 
 set(HDFS_SOURCES
@@ -40,17 +39,18 @@ set(HDFS_SOURCES
     ${OS_DIR}/mutexes.c
     ${OS_DIR}/thread_local_storage.c
 )
+if(WIN32)
+    list(APPEND HDFS_SOURCES ${OS_DIR}/dirent.c)
+endif()
 # We want to create an object library for hdfs
 # so that we can reuse it for the targets
-# (like get_jni_test), where we don't wish to
+# (like test_libhdfs_getjni), where we don't wish to
 # link to hdfs's publicly linked libraries
 # (like jvm)
 add_library(hdfs_obj OBJECT ${HDFS_SOURCES})
 set_target_properties(hdfs_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
 hadoop_add_dual_library(hdfs
     $<TARGET_OBJECTS:hdfs_obj>
-    $<TARGET_OBJECTS:x_platform_obj>
-    $<TARGET_OBJECTS:x_platform_obj_c_api>
 )
 if(NEED_LINK_DL)
    set(LIB_DL dl)
@@ -81,12 +81,30 @@ link_libhdfs_test(test_libhdfs_zerocopy hdfs_static native_mini_dfs ${OS_LINK_LI
 add_libhdfs_test(test_libhdfs_zerocopy hdfs_static)
 endif()
 
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
+# Link to all libraries of hdfs_static except jvm so the test can override JNI functions.
+get_target_property(HDFS_STATIC_LIBS_NO_JVM hdfs_static LINK_LIBRARIES)
+if(HDFS_STATIC_LIBS_NO_JVM)
+    list(REMOVE_ITEM HDFS_STATIC_LIBS_NO_JVM ${JAVA_JVM_LIBRARY})
+else()
+    set(HDFS_STATIC_LIBS_NO_JVM "")
+endif()
+add_executable(test_libhdfs_getjni
+    ${CMAKE_SOURCE_DIR}/main/native/libhdfs-tests/test_libhdfs_getjni.c
+    $<TARGET_OBJECTS:hdfs_obj>
+)
+target_include_directories(test_libhdfs_getjni PRIVATE
+    ${CMAKE_SOURCE_DIR}/main/native/libhdfs-tests
+)
+target_link_libraries(test_libhdfs_getjni ${HDFS_STATIC_LIBS_NO_JVM} ${CMAKE_THREAD_LIBS_INIT})
+add_test(test_libhdfs_getjni test_libhdfs_getjni)
+
 # Skip vecsum on Windows.  This could be made to work in the future by
 # introducing an abstraction layer over the sys/mman.h functions.
 if(NOT WIN32)
     build_libhdfs_test(test_libhdfs_vecsum hdfs vecsum.c)
-    set(THREADS_PREFER_PTHREAD_FLAG ON)
-    find_package(Threads REQUIRED)
     if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
         link_libhdfs_test(test_libhdfs_vecsum hdfs ${CMAKE_THREAD_LIBS_INIT})
     else()

@@ -19,9 +19,15 @@
 #ifndef LIBHDFS_PLATFORM_H
 #define LIBHDFS_PLATFORM_H
 
+#include <basetsd.h>
 #include <stdio.h>
 #include <windows.h>
 #include <winsock.h>
+
+/*
+ * Windows does not define ssize_t.
+ */
+typedef SSIZE_T ssize_t;
 
 /*
  * O_ACCMODE defined to match Linux definition.
