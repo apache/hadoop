@@ -1177,6 +1177,94 @@ public class TestCapacitySchedulerAsyncScheduling {
     rm1.close();
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @Timeout(value = 60)
+  public void testStaleReReservationIsRejected(boolean unreserve) throws Exception {
+    conf.setBoolean(
+        CapacitySchedulerConfiguration.SCHEDULE_ASYNCHRONOUSLY_ENABLE, false);
+    try (MockRM rm = new MockRM(conf)) {
+      rm.getRMContext().setNodeLabelManager(mgr);
+      rm.start();
+      MockNM nm = rm.registerNode("h1:1234", 8 * GB);
+      rm.registerNode("h2:1234", 8 * GB);
+      rm.drainEvents();
+      CapacityScheduler cs = (CapacityScheduler) rm.getResourceScheduler();
+      FiCaSchedulerNode schedulerNode = cs.getNode(nm.getNodeId());
+      LeafQueue queue = (LeafQueue) cs.getQueue("default");
+
+      MockRMAppSubmissionData data =
+          MockRMAppSubmissionData.Builder.createWithMemory(4 * GB, rm)
+              .withQueue("default")
+              .withUser("user")
+              .build();
+      RMApp app = MockRMAppSubmitter.submit(rm, data);
+      MockAM am = MockRM.launchAndRegisterAM(app, rm, nm);
+      Resource reservedResource = Resources.createResource(5 * GB);
+      am.allocate("*", (int) reservedResource.getMemorySize(), 1, 0,
+          new ArrayList<ContainerId>(), "");
+      cs.handle(new NodeUpdateSchedulerEvent(schedulerNode.getRMNode()));
+      FiCaSchedulerApp schedulerApp =
+          cs.getApplicationAttempt(am.getApplicationAttemptId());
+      RMContainer reservedContainer = schedulerNode.getReservedContainer();
+      assertNotNull(reservedContainer);
+      assertEquals(1, queue.getMetrics().getReservedContainers());
+
+      SchedulerContainer<FiCaSchedulerApp, FiCaSchedulerNode> schedulerContainer =
+          new SchedulerContainer<>(schedulerApp, schedulerNode,
+              reservedContainer, "", false);
+      ContainerAllocationProposal<FiCaSchedulerApp, FiCaSchedulerNode> proposal =
+          new ContainerAllocationProposal<>(schedulerContainer, null, null,
+              NodeType.OFF_SWITCH, NodeType.OFF_SWITCH,
+              SchedulingMode.RESPECT_PARTITION_EXCLUSIVITY, reservedResource);
+      ResourceCommitRequest<FiCaSchedulerApp, FiCaSchedulerNode> request =
+          new ResourceCommitRequest<>(null, Collections.singletonList(proposal), null);
+
+      // A reservation still owned by both the node and app can be renewed.
+      assertTrue(schedulerApp.accept(cs.getClusterResource(), request, true));
+      assertTrue(schedulerApp.apply(cs.getClusterResource(), request, true));
+      assertSame(reservedContainer, schedulerNode.getReservedContainer());
+      assertEquals(1, queue.getMetrics().getReservedContainers());
+
+      // Invalidate the reservation after accept and before apply.
+      assertTrue(schedulerApp.accept(cs.getClusterResource(), request, true));
+      if (unreserve) {
+        cs.killReservedContainer(reservedContainer);
+        assertEquals(RMContainerState.RESERVED, reservedContainer.getState());
+      } else {
+        schedulerNode.setReservedContainer(null);
+      }
+      try {
+        assertFalse(schedulerApp.apply(cs.getClusterResource(), request, true));
+        assertNull(schedulerNode.getReservedContainer());
+        assertEquals(unreserve ? 0 : 1, queue.getMetrics().getReservedContainers());
+        if (unreserve) {
+          assertTrue(schedulerApp.getReservedContainers().isEmpty());
+          // A node reference alone must not restore the app's reservation.
+          schedulerNode.setReservedContainer(reservedContainer);
+          try {
+            assertFalse(schedulerApp.apply(cs.getClusterResource(), request, true));
+            assertSame(reservedContainer, schedulerNode.getReservedContainer());
+            assertTrue(schedulerApp.getReservedContainers().isEmpty());
+            assertEquals(0, queue.getMetrics().getReservedContainers());
+          } finally {
+            schedulerNode.setReservedContainer(null);
+          }
+        } else {
+          assertSame(reservedContainer, schedulerApp.getReservedContainers().get(0));
+        }
+        assertEquals(1, schedulerApp.getOutstandingAsksCount(
+            reservedContainer.getAllocatedSchedulerKey()));
+        assertEquals(unreserve ? 0 : 5 * GB,
+            schedulerApp.getCurrentReservation().getMemorySize());
+      } finally {
+        if (!unreserve) {
+          schedulerNode.setReservedContainer(reservedContainer);
+        }
+      }
+    }
+  }
+
   @Test
   @Timeout(value = 30)
   public void testCommitProposalsForUnusableNode() throws Exception {
