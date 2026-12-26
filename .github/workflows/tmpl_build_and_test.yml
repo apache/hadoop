@@ -60,12 +60,14 @@ concurrency:
   group: >-
     build-and-test
     ${{ github.workflow }}
-    ${{ github.repository == 'apache/hadoop' && github.run_id || github.ref }}
+    ${{ github.ref }}
     ${{ inputs.java }}
     ${{ inputs.branch }}
     ${{ inputs.os }}
     ${{ inputs.jobs }}
-  cancel-in-progress: true
+  # Upstream, a run that has started always finishes, and a newer push only
+  # replaces a run that is still waiting. Forks cancel superseded runs.
+  cancel-in-progress: ${{ github.repository != 'apache/hadoop' }}
 
 env:
   BRANCH: ${{ inputs.branch }}
@@ -94,6 +96,7 @@ jobs:
   precondition:
     name: preparation
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       build_image_url: ${{ steps.variables.outputs.build_image_url }}
       uid: ${{ steps.variables.outputs.uid }}
@@ -113,6 +116,7 @@ jobs:
   build-image:
     if: contains(fromJSON(inputs.jobs), 'build')
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     needs: [ precondition ]
     # Security: this does not leak write access for our image repository to
     # forked repos.
@@ -180,6 +184,7 @@ jobs:
   build:
     if: contains(fromJSON(inputs.jobs), 'build')
     runs-on: ubuntu-24.04
+    timeout-minutes: 75
     needs: [ precondition, build-image ]
     container:
       image: ${{ needs.precondition.outputs.build_image_url }}
@@ -233,6 +238,7 @@ jobs:
     if: contains(fromJSON(inputs.jobs), 'test')
     name: test ${{ matrix.comment }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 240
     needs: [ precondition ]
     container:
       image: ${{ needs.precondition.outputs.build_image_url }}
