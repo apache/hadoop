@@ -44,6 +44,7 @@ import org.apache.hadoop.fs.azurebfs.utils.UriUtils;
 import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.BLOCKLIST;
 import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.EMPTY_STRING;
 import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.EQUAL;
+import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.SESSION;
 import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.TRUE;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.X_MS_META_HDI_ISFOLDER;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpQueryParams.QUERY_PARAM_COMP;
@@ -78,6 +79,7 @@ public abstract class AbfsHttpOperation implements AbfsPerfLoggable {
   private String expectedAppendPos = "";
   private ListResultSchema listResultSchema = null;
   private InputStream listResultStream = null;
+  private InputStream sessionResultStream = null;
   private List<String> blockIdList = null;
 
   // metrics
@@ -221,6 +223,10 @@ public abstract class AbfsHttpOperation implements AbfsPerfLoggable {
 
   public ListResultSchema getListResultSchema() {
     return listResultSchema;
+  }
+
+  public InputStream getSessionResultStream() {
+    return sessionResultStream;
   }
 
   public InputStream getListResultStream() {
@@ -406,12 +412,17 @@ public abstract class AbfsHttpOperation implements AbfsPerfLoggable {
 
         // this is a list operation and need to retrieve the data
         // need a better solution
-        if (AbfsHttpConstants.HTTP_METHOD_GET.equals(this.method) && buffer == null) {
+        if (AbfsHttpConstants.HTTP_METHOD_GET.equals(this.method)
+            && buffer == null) {
           if (url.toString().contains(QUERY_PARAM_COMP + EQUAL + BLOCKLIST)) {
             parseBlockListResponse(stream);
           } else {
             parseListPathResponse(stream);
           }
+        } else if (AbfsHttpConstants.HTTP_METHOD_POST.equals(this.method)
+            && url.toString().contains(QUERY_PARAM_COMP + EQUAL + SESSION)) {
+          // Create Session: capture the response body for client-side XML parsing.
+          totalBytesRead = parseSessionResponse(stream);
         } else {
           if (buffer != null) {
             while (totalBytesRead < length) {
@@ -522,6 +533,31 @@ public abstract class AbfsHttpOperation implements AbfsPerfLoggable {
         buffer.write(tempBuffer, 0, bytesRead);
       }
       listResultStream = new ByteArrayInputStream(buffer.toByteArray());
+    }
+  }
+
+  /**
+   * Parse the Create Session response from the network stream and save
+   * the response body into an in-memory buffer for later parsing.
+   *
+   * @param stream Create Session response stream.
+   * @return number of response bytes read from the network stream.
+   * @throws IOException if reading the response fails.
+   */
+  private int parseSessionResponse(final InputStream stream)
+      throws IOException {
+    if (stream == null || sessionResultStream != null) {
+      return 0;
+    }
+    try (ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
+      byte[] tempBuffer = new byte[CLEAN_UP_BUFFER_SIZE];
+      int bytesRead;
+
+      while ((bytesRead = stream.read(tempBuffer, 0, CLEAN_UP_BUFFER_SIZE)) != -1) {
+        buffer.write(tempBuffer, 0, bytesRead);
+      }
+      sessionResultStream = new ByteArrayInputStream(buffer.toByteArray());
+      return buffer.size();
     }
   }
 

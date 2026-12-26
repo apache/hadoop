@@ -69,6 +69,7 @@ import static org.apache.hadoop.util.Time.now;
 import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.HTTP_CONTINUE;
 import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.EGRESS_LIMIT_BREACH_ABBREVIATION;
 import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.INGRESS_LIMIT_BREACH_ABBREVIATION;
+import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.SESSION_INVALIDATION_ABBREVIATION;
 import static org.apache.hadoop.fs.azurebfs.services.RetryReasonConstants.TPS_LIMIT_BREACH_ABBREVIATION;
 
 /**
@@ -135,6 +136,44 @@ public class AbfsRestOperation {
    * Number of retries due to IOException.
    */
   private int apacheHttpClientIoExceptions = 0;
+
+  /**
+   * When {@code true}, this operation must not use session authentication
+   * even if it is otherwise enabled. Set on Create Session API call.
+   */
+  private boolean sessionAuthDisabledForOperation = false;
+
+  /**
+   * Tracks whether this operation has already been retried once after a
+   * session invalidation. Prevents infinite retry loops if the service
+   * keeps returning session-authentication failures.
+   */
+  private boolean retriedAfterSessionInvalidation = false;
+
+  /**
+   * Indicates that the next retry is caused by session invalidation
+   * and must not use the normal retry backoff.
+   */
+  private boolean immediateSessionRetry;
+
+  /**
+   * Session credentials used to sign the current HTTP attempt.
+   * Null when the attempt uses the underlying authentication.
+   */
+  private SessionKeyCredentials signedSessionCredentials;
+
+  /**
+   * Marks this operation as ineligible for session authentication. Used by
+   * the Create Session call itself so that it authenticates using OAuth
+   * rather than attempting to sign the request with a session that does
+   * not yet exist.
+   *
+   * @param disabled {@code true} to disable session authentication for
+   *     this operation.
+   */
+  public void setSessionAuthDisabledForOperation(final boolean disabled) {
+    this.sessionAuthDisabledForOperation = disabled;
+  }
 
   /**
    * Checks if there is non-null HTTP response.
@@ -246,7 +285,10 @@ public class AbfsRestOperation {
     this.intercept = client.getIntercept();
     this.tailLatencyTracker = client.getTailLatencyTracker();
     this.abfsConfiguration = abfsConfiguration;
-    this.retryPolicy = client.getExponentialRetryPolicy();
+    this.retryPolicy =
+        operationType == AbfsRestOperationType.CreateSession
+            ? client.getCreateSessionRetryPolicy()
+            : client.getExponentialRetryPolicy();
   }
 
   /**
@@ -327,7 +369,11 @@ public class AbfsRestOperation {
 
     // By Default Exponential Retry Policy Will be used
     retryCount = 0;
-    retryPolicy = client.getExponentialRetryPolicy();
+    // Create Session uses its dedicated retry policy.
+    retryPolicy =
+        operationType == AbfsRestOperationType.CreateSession
+            ? client.getCreateSessionRetryPolicy()
+            : client.getExponentialRetryPolicy();
     LOG.debug("First execution of REST operation - {}", operationType);
     if (abfsBackoffMetrics != null && !tracingContext.isMetricCall()) {
       synchronized (this) {
@@ -336,15 +382,24 @@ public class AbfsRestOperation {
     }
     while (!executeHttpOperation(retryCount, tracingContext)) {
       try {
+        // All retries, including session-invalidation retries,
+        // contribute to the REST retry count.
         ++retryCount;
         tracingContext.setRetryCount(retryCount);
-        long retryInterval = retryPolicy.getRetryInterval(retryCount);
+        // Session invalidation requires an immediate retry.
+        final long retryInterval = immediateSessionRetry
+            ? ZERO
+            : retryPolicy.getRetryInterval(retryCount);
+        // Consume the flag so subsequent retries use normal backoff.
+        immediateSessionRetry = false;
         LOG.debug("Rest operation {} failed with failureReason: {}. Retrying with retryCount = {}, retryPolicy: {} and sleepInterval: {}",
             operationType, failureReason, retryCount, retryPolicy.getAbbreviation(), retryInterval);
         if (abfsBackoffMetrics != null) {
           updateBackoffTimeMetrics(retryCount, retryInterval);
         }
-        Thread.sleep(retryInterval);
+        if (retryInterval > ZERO) {
+          Thread.sleep(retryInterval);
+        }
       } catch (InterruptedException ex) {
         Thread.currentThread().interrupt();
       }
@@ -414,9 +469,12 @@ public class AbfsRestOperation {
       // initialize the HTTP request and open the connection
       httpOperation = createHttpOperation();
       incrementCounter(AbfsStatistic.CONNECTIONS_MADE, 1);
+      if (operationType == AbfsRestOperationType.CreateSession) {
+        incrementCounter(AbfsStatistic.CREATE_SESSION_REQUESTS, 1);
+      }
       tracingContext.constructHeader(httpOperation, failureReason, retryPolicy.getAbbreviation());
 
-      signRequest(httpOperation, hasRequestBody ? bufferLength : 0, tracingContext.isMetricCall());
+      signRequest(httpOperation, hasRequestBody ? bufferLength : 0, tracingContext);
 
     } catch (IOException e) {
       LOG.debug("Auth failure: {}, {}", method, url);
@@ -465,12 +523,19 @@ public class AbfsRestOperation {
           }
         }
       }
-        incrementCounter(AbfsStatistic.GET_RESPONSES, 1);
+      incrementCounter(AbfsStatistic.GET_RESPONSES, 1);
+      if (operationType == AbfsRestOperationType.CreateSession) {
+        incrementCounter(AbfsStatistic.CREATE_SESSION_RESPONSES, 1);
+      }
       //Only increment bytesReceived counter when the status code is 2XX.
       if (httpOperation.getStatusCode() >= HttpURLConnection.HTTP_OK
           && httpOperation.getStatusCode() <= HttpURLConnection.HTTP_PARTIAL) {
         incrementCounter(AbfsStatistic.BYTES_RECEIVED,
             httpOperation.getBytesReceived());
+        if (operationType == AbfsRestOperationType.CreateSession) {
+          incrementCounter(AbfsStatistic.CREATE_SESSION_BYTES_RECEIVED,
+              httpOperation.getBytesReceived());
+        }
       } else if (httpOperation.getStatusCode() == HttpURLConnection.HTTP_UNAVAILABLE) {
         incrementCounter(AbfsStatistic.SERVER_UNAVAILABLE, 1);
       }
@@ -483,8 +548,13 @@ public class AbfsRestOperation {
       LOG.debug("HttpRequest: {}: {}", operationType, httpOperation);
 
       int status = httpOperation.getStatusCode();
+
+      if (handleSessionInvalidation401(status)) {
+        return false;
+      }
+
       failureReason = RetryReason.getAbbreviation(null, status, httpOperation.getStorageErrorMessage());
-      retryPolicy = client.getRetryPolicy(failureReason);
+      retryPolicy = getRetryPolicyForOperation(failureReason);
 
       if (retryPolicy.shouldRetry(retryCount, httpOperation.getStatusCode())) {
         return false;
@@ -498,7 +568,7 @@ public class AbfsRestOperation {
       String hostname = null;
       hostname = httpOperation.getHost();
       failureReason = RetryReason.getAbbreviation(ex, null, null);
-      retryPolicy = client.getRetryPolicy(failureReason);
+      retryPolicy = getRetryPolicyForOperation(failureReason);
       LOG.warn("Unknown host name: {}. Retrying to resolve the host name...",
           hostname);
       if (httpOperation instanceof AbfsAHCHttpOperation) {
@@ -525,7 +595,7 @@ public class AbfsRestOperation {
         }
       }
       failureReason = RetryReason.getAbbreviation(ex, -1, "");
-      retryPolicy = client.getRetryPolicy(failureReason);
+      retryPolicy = getRetryPolicyForOperation(failureReason);
       if (httpOperation instanceof AbfsAHCHttpOperation) {
         registerApacheHttpClientIoException();
         if (ex instanceof RequestAbortedException
@@ -578,15 +648,39 @@ public class AbfsRestOperation {
   }
 
   /**
-   * Sign an operation.
-   * @param httpOperation operation to sign
-   * @param bytesToSign how many bytes to sign for shared key auth.
-   * @throws IOException failure
+   * Returns whether session authentication should be used for this operation.
+   *
+   * <p>Session authentication is used only if it is enabled for the client,
+   * not disabled for this operation, and the session manager determines that
+   * the operation is eligible.
+   *
+   * @return {@code true} if session authentication should be used;
+   *     {@code false} otherwise.
+   */
+  private boolean shouldUseSessionAuth() {
+    if (sessionAuthDisabledForOperation) {
+      return false;
+    }
+    if (client == null || !client.isSessionAuthEnabled()) {
+      return false;
+    }
+    final AbfsSessionManager sessionManager = client.getSessionManager();
+    return sessionManager != null && sessionManager.isEligible(this);
+  }
+
+  /**
+   * Signs an operation using the appropriate authentication mechanism.
+   *
+   * @param httpOperation operation to sign.
+   * @param bytesToSign request body length to include in signing.
+   * @param tracingContext tracing context associated with the request.
+   * @throws IOException if request authentication fails.
    */
   @VisibleForTesting
-  public void signRequest(final AbfsHttpOperation httpOperation, int bytesToSign,
-      boolean isMetricCall) throws IOException {
-    if (isMetricCall && client.getAbfsMetricsManager() != null
+  public void signRequest(final AbfsHttpOperation httpOperation, int bytesToSign, TracingContext tracingContext) throws IOException {
+    // Reset session signing state for every HTTP attempt.
+    signedSessionCredentials = null;
+    if (tracingContext.isMetricCall() && client.getAbfsMetricsManager() != null
         && client.getAbfsMetricsManager().hasSeparateMetricAccount()) {
       client.getAbfsMetricsManager().getMetricSharedkeyCredentials()
           .signRequest(httpOperation, bytesToSign);
@@ -594,6 +688,19 @@ public class AbfsRestOperation {
       switch (client.getAuthType()) {
       case Custom:
       case OAuth:
+        if (shouldUseSessionAuth()) {
+          final SessionKeyCredentials sessionCredentials =
+              client.getSessionManager().getSessionCredentials(tracingContext);
+          if (sessionCredentials != null) {
+            LOG.debug("Signing request with session credentials");
+            sessionCredentials.signRequest(httpOperation, bytesToSign);
+            signedSessionCredentials = sessionCredentials;
+            break;
+          }
+          // Session unavailable (fallback window, transient failure, or
+          // feature disabled for this operation). Fall through to the
+          // existing OAuth authentication path.
+        }
         LOG.debug("Authenticating request with OAuth2 access token");
         httpOperation.setRequestProperty(HttpHeaderConfigurations.AUTHORIZATION,
             client.getAccessToken());
@@ -637,6 +744,17 @@ public class AbfsRestOperation {
 
   private boolean isApacheClientUsable() {
     return AbfsApacheHttpClient.usable();
+  }
+
+  /**
+   * Returns the retry policy applicable to this operation.
+   */
+  private AbfsRetryPolicy getRetryPolicyForOperation(
+      final String failureReason) {
+    if (operationType == AbfsRestOperationType.CreateSession) {
+      return client.getCreateSessionRetryPolicy();
+    }
+    return client.getRetryPolicy(failureReason);
   }
 
   @VisibleForTesting
@@ -750,6 +868,46 @@ public class AbfsRestOperation {
   }
 
   /**
+   * Handles session invalidation when a session-signed request
+   * receives an HTTP 401 response.
+   *
+   * <p>The credentials used to sign the failing request are invalidated
+   * only if they still match the currently cached session. The operation
+   * is then retried immediately using fresh session credentials or the
+   * underlying OAuth credentials if session creation fails.
+   *
+   * <p>At most one session-invalidation retry is permitted per REST
+   * operation. This retry bypasses the normal retry-policy decision
+   * and backoff, even if the normal retry budget is exhausted.
+   *
+   * <p>The session-invalidation retry increments the normal REST retry
+   * count and therefore contributes to the retry budget evaluated
+   * for subsequent failures.
+   *
+   * @param statusCode the HTTP status code observed on the response.
+   * @return true if an immediate session-invalidation retry is required.
+   */
+  @VisibleForTesting
+  boolean handleSessionInvalidation401(final int statusCode) {
+    if (statusCode != HttpURLConnection.HTTP_UNAUTHORIZED
+        || signedSessionCredentials == null
+        || retriedAfterSessionInvalidation) {
+      return false;
+    }
+    LOG.debug("Received 401 on a session-signed request; invalidating "
+        + "cached session and retrying once.");
+
+    client.getSessionManager().invalidateCurrentSession(signedSessionCredentials);
+
+    retriedAfterSessionInvalidation = true;
+    immediateSessionRetry = true;
+    signedSessionCredentials = null;
+    failureReason = SESSION_INVALIDATION_ABBREVIATION;
+
+    return true;
+  }
+
+  /**
    * Creates a new Tracing context before entering the retry loop of a rest operation.
    * This will ensure all rest operations have unique
    * tracing context that will be used for all the retries.
@@ -772,5 +930,9 @@ public class AbfsRestOperation {
 
   int getRetryCount() {
     return retryCount;
+  }
+
+  public String getMethod() {
+    return method;
   }
 }

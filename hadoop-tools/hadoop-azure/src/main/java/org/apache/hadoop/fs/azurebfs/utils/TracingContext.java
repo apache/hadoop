@@ -184,6 +184,9 @@ public class TracingContext {
 
   public void setOperation(FSOperationType operation) {
     this.opType = operation;
+    if (listener != null) {
+      listener.setOperation(operation);
+    }
   }
 
   public int getRetryCount() {

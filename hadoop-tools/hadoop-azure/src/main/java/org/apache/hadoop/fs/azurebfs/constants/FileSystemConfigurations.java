@@ -326,6 +326,15 @@ public final class FileSystemConfigurations {
    * Disabled by default to preserve existing behavior.
    */
   public static final boolean DEFAULT_FS_AZURE_RBAC_ONLY_MODE = false;
+  public static final String DEFAULT_FS_AZURE_SESSION_AUTHENTICATION_TYPE = "HMAC";
+  public static final boolean DEFAULT_FS_AZURE_ENABLE_SESSION_AUTH = false;
+  public static final int DEFAULT_FS_AZURE_SESSION_REFRESH_THRESHOLD_SECONDS = 60;
+  public static final int DEFAULT_FS_AZURE_SESSION_FALLBACK_DURATION_SECONDS = 300;
+  public static final int DEFAULT_FS_AZURE_SESSION_MAX_RETRY_COUNT = 3;
+  public static final int DEFAULT_FS_AZURE_SESSION_RETRY_INTERVAL_SECONDS = 30;
+  public static final int MAX_SESSION_REFRESH_THRESHOLD_SECONDS = 300;
+  public static final int MAX_SESSION_FALLBACK_DURATION_SECONDS = 3600;
+  public static final int MAX_SESSION_RETRY_INTERVAL_SECONDS = 600;
 
   private FileSystemConfigurations() {}
 }

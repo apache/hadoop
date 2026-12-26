@@ -27,6 +27,7 @@ import org.apache.hadoop.fs.azurebfs.services.retryReasonCategories.ConnectionTi
 import org.apache.hadoop.fs.azurebfs.services.retryReasonCategories.ReadTimeoutRetryReason;
 import org.apache.hadoop.fs.azurebfs.services.retryReasonCategories.RetryReasonCategory;
 import org.apache.hadoop.fs.azurebfs.services.retryReasonCategories.ServerErrorRetryReason;
+import org.apache.hadoop.fs.azurebfs.services.retryReasonCategories.SessionInvalidationRetryReason;
 import org.apache.hadoop.fs.azurebfs.services.retryReasonCategories.TailLatencyRequestTimeoutRetryReason;
 import org.apache.hadoop.fs.azurebfs.services.retryReasonCategories.UnknownHostRetryReason;
 import org.apache.hadoop.fs.azurebfs.services.retryReasonCategories.UnknownIOExceptionRetryReason;
@@ -71,6 +72,7 @@ final class RetryReason {
     add(new TailLatencyRequestTimeoutRetryReason());
     add(new UnknownHostRetryReason());
     add(new ConnectionResetRetryReason());
+    add(new SessionInvalidationRetryReason());
   }};
 
   private RetryReason() {
