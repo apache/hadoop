@@ -19,9 +19,12 @@ package org.apache.hadoop.fs;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.attribute.FileTime;
 import java.util.regex.Pattern;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.test.StatUtils;
 import org.apache.hadoop.util.NativeCodeLoader;
@@ -31,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import org.slf4j.Logger;
@@ -201,6 +205,79 @@ public class TestRawLocalFileSystemContract extends FileSystemContractBaseTest {
       assertEquals(false, fsNIO.getPermission().getStickyBit());
       assertEquals(false, fsnonNIO.getPermission().getStickyBit());
     }
+  }
+
+  @Test
+  public void testMkdirsInheritsSetgid() throws Exception {
+    // Other platforms do not pass the bit on to new directories.
+    assumeTrue(Shell.LINUX);
+    Path parent = new Path(getTestBaseDir(), "testMkdirsSetgid");
+    assertTrue(fs.mkdirs(parent));
+    setMode(parent, 02775);
+
+    assertTrue(fs.mkdirs(new Path(parent, "a/b")));
+    assertMode(02755, new Path(parent, "a"));
+    assertMode(02755, new Path(parent, "a/b"));
+
+    Path explicit = new Path(parent, "explicit");
+    assertTrue(fs.mkdirs(explicit, new FsPermission((short) 0710)));
+    assertMode(02710, explicit);
+  }
+
+  @Test
+  public void testSetPermissionAndSetgid() throws Exception {
+    assumeTrue(Shell.LINUX);
+    Path dir = new Path(getTestBaseDir(), "testSetPermissionSetgid");
+    assertTrue(fs.mkdirs(dir));
+    setMode(dir, 03775);
+    // The sticky bit is part of FsPermission, so it is cleared.
+    fs.setPermission(dir, new FsPermission((short) 0755));
+    assertMode(02755, dir);
+    fs.setPermission(dir, new FsPermission((short) 0755));
+    assertMode(02755, dir);
+
+    setMode(dir, 0775);
+    fs.setPermission(dir, new FsPermission((short) 0755));
+    assertMode(0755, dir);
+
+    Path file = new Path(dir, "file");
+    assertTrue(fs.createNewFile(file));
+    setMode(file, 02755);
+    fs.setPermission(file, new FsPermission((short) 0755));
+    assertMode(0755, file);
+  }
+
+  @Test
+  public void testSetPermissionSkipsChmodWhenModeMatches() throws Exception {
+    assumeTrue(Shell.LINUX);
+    Path dir = new Path(getTestBaseDir(), "testSetPermissionSkipChmod");
+    assertTrue(fs.mkdirs(dir));
+    setMode(dir, 02755);
+
+    File dirFile = ((RawLocalFileSystem) fs).pathToFile(dir);
+    FileTime ctime = getCtime(dirFile);
+    // Let a chmod be distinguishable by a later ctime.
+    Thread.sleep(20);
+    fs.setPermission(dir, new FsPermission((short) 0755));
+    assertEquals(ctime, getCtime(dirFile), "chmod was not skipped");
+    assertMode(02755, dir);
+  }
+
+  private void setMode(Path path, int mode) throws IOException {
+    Files.setAttribute(((RawLocalFileSystem) fs).pathToFile(path).toPath(),
+        "unix:mode", mode);
+    assertMode(mode, path);
+  }
+
+  private void assertMode(int expected, Path path) throws IOException {
+    int mode = (Integer) Files.getAttribute(
+        ((RawLocalFileSystem) fs).pathToFile(path).toPath(), "unix:mode");
+    assertEquals(Integer.toOctalString(expected),
+        Integer.toOctalString(mode & 07777), path.toString());
+  }
+
+  private static FileTime getCtime(File file) throws IOException {
+    return (FileTime) Files.getAttribute(file.toPath(), "unix:ctime");
   }
 
 }
