@@ -40,17 +40,6 @@
       <artifactId>hadoop-client-api</artifactId>
       <scope>runtime</scope>
     </dependency>
-    <!-- This is the api's compile dependency, but we don't want it to be compile dependency here too. -->
-    <dependency>
-      <groupId>org.xerial.snappy</groupId>
-      <artifactId>snappy-java</artifactId>
-      <scope>runtime</scope>
-    </dependency>
-    <dependency>
-      <groupId>com.github.luben</groupId>
-      <artifactId>zstd-jni</artifactId>
-      <scope>runtime</scope>
-    </dependency>
     <!-- Only the NodeManager's NEC device plugin uses JNA, to access libudev. -->
     <dependency>
       <groupId>net.java.dev.jna</groupId>
@@ -441,28 +430,7 @@
     <!-- skip jakarta.servlet:jakarta.servlet-api because it's in client -->
     <!-- skip jakarta.ws.rs-api:jakarta.ws.rs because it's in client -->
     <!-- Skip commons-logging:commons-logging-api because it looks like nothing actually included it -->
-    <dependency>
-      <groupId>org.glassfish.jersey.core</groupId>
-      <artifactId>jersey-common</artifactId>
-      <exclusions>
-        <exclusion>
-          <groupId>jakarta.ws.rs</groupId>
-          <artifactId>jakarta.ws.rs-api</artifactId>
-        </exclusion>
-      </exclusions>
-      <optional>true</optional>
-    </dependency>
-    <dependency>
-      <groupId>org.glassfish.jersey.core</groupId>
-      <artifactId>jersey-client</artifactId>
-      <exclusions>
-        <exclusion>
-          <groupId>jakarta.ws.rs</groupId>
-          <artifactId>jakarta.ws.rs-api</artifactId>
-        </exclusion>
-      </exclusions>
-      <optional>true</optional>
-    </dependency>
+    <!-- skip jersey-common and jersey-client because they're in runtime -->
     <dependency>
       <groupId>org.glassfish.jersey.core</groupId>
       <artifactId>jersey-server</artifactId>
@@ -729,30 +697,55 @@
                       <!-- Fine to expose our purposefully not-shaded deps as dependencies -->
                       <exclude>org.slf4j:slf4j-api</exclude>
                       <exclude>commons-logging:commons-logging</exclude>
-                      <exclude>junit:junit</exclude>
                       <exclude>com.google.code.findbugs:jsr305</exclude>
+                      <exclude>org.jspecify:jspecify</exclude>
                       <exclude>ch.qos.reload4j:reload4j</exclude>
                       <exclude>org.eclipse.jetty.websocket:websocket-common</exclude>
                       <exclude>org.eclipse.jetty.websocket:websocket-api</exclude>
                       <!-- We need a filter that matches just those things that are included in the above artiacts -->
                       <!-- Leave bouncycastle unshaded because it's signed with a special Oracle certificate so it can be a custom JCE security provider -->
                       <exclude>org.bouncycastle:*</exclude>
-                      <!-- Leave snappy/zstd-jni that includes native methods which cannot be relocated. -->
+                      <!-- These JNI dependencies use their original class names. -->
                       <exclude>org.xerial.snappy:*</exclude>
                       <exclude>com.github.luben:zstd-jni</exclude>
                       <!-- JLine's terminal provider descriptors and the JNA and leveldbjni native libraries name their original classes. -->
                       <exclude>org.jline:jline</exclude>
                       <exclude>net.java.dev.jna:jna</exclude>
                       <exclude>${leveldbjni.group}:leveldbjni-all</exclude>
+                      <!-- The runtime JAR supplies Jettison, the Jersey client and the annotation APIs below. -->
+                      <exclude>org.codehaus.jettison:jettison</exclude>
                       <exclude>org.glassfish.jersey:*</exclude>
+                      <exclude>org.glassfish.jersey.core:jersey-common</exclude>
+                      <exclude>org.glassfish.jersey.core:jersey-client</exclude>
+                      <exclude>org.glassfish.hk2.external:jakarta.inject</exclude>
+                      <exclude>javax.inject:javax.inject</exclude>
+                      <exclude>jakarta.annotation:jakarta.annotation-api</exclude>
+                      <!-- hadoop-client-runtime supplies the JAXB and Activation APIs. -->
+                      <exclude>javax.xml.bind:jaxb-api</exclude>
+                      <exclude>javax.activation:javax.activation-api</exclude>
+                      <exclude>jakarta.xml.bind:jakarta.xml.bind-api</exclude>
+                      <exclude>jakarta.activation:jakarta.activation-api</exclude>
+                      <!-- Hadoop needs only the Activation API. -->
+                      <exclude>com.sun.activation:jakarta.activation</exclude>
+                      <!-- org.glassfish:javax.json supplies both the JSON-P API and its implementation. -->
+                      <exclude>jakarta.json:jakarta.json-api</exclude>
                     </excludes>
                   </artifactSet>
                   <filters>
+                    <!-- Caffeine's Jandex index names classes in their original packages. -->
+                    <filter>
+                      <artifact>com.github.ben-manes.caffeine:caffeine</artifact>
+                      <excludes>
+                        <exclude>META-INF/jandex.idx</exclude>
+                      </excludes>
+                    </filter>
                     <!-- Some of our dependencies include source, so remove it. -->
                     <filter>
                       <artifact>*:*</artifact>
                       <excludes>
                         <exclude>**/*.java</exclude>
+                        <!-- Jersey's GraalVM metadata refers to its original package names. -->
+                        <exclude>META-INF/native-image/org.glassfish.jersey.*/**</exclude>
                       </excludes>
                     </filter>
                     <!-- Some of our dependencies include html, so remove it. -->
@@ -801,6 +794,16 @@
                         <exclude>org/hamcrest/*.class</exclude>
                         <exclude>org/objenesis/**/*.class</exclude>
                         <exclude>org/objenesis/*.class</exclude>
+                      </excludes>
+                    </filter>
+                    <!-- Hadoop does not use these services. They would register relocated classes with
+                         the application's XJC and BlockHound, and Jersey's test framework is incomplete here. -->
+                    <filter>
+                      <artifact>*:*</artifact>
+                      <excludes>
+                        <exclude>META-INF/services/com.sun.tools.xjc.Plugin</exclude>
+                        <exclude>META-INF/services/reactor.blockhound.integration.BlockHoundIntegration</exclude>
+                        <exclude>META-INF/services/org.glassfish.jersey.test.spi.TestContainerFactory</exclude>
                       </excludes>
                     </filter>
                     <!-- Additional filters to exclude unexpected contents -->
@@ -865,12 +868,18 @@
                       </excludes>
                     </filter>
 
-                    <!-- remove .xsd from ehcache -->
+                    <!-- Leave classpath-wide JNDI defaults to the application. -->
                     <filter>
-                      <artifact>org.ehcache</artifact>
+                      <artifact>org.eclipse.jetty:jetty-jndi</artifact>
                       <excludes>
-                        <exclude>ehcache-107ext.xsd</exclude>
-                        <exclude>ehcache-core.xsd</exclude>
+                        <exclude>jndi.properties</exclude>
+                      </excludes>
+                    </filter>
+                    <!-- These component descriptors belong to Ehcache's standalone OSGi bundle. -->
+                    <filter>
+                      <artifact>org.ehcache:ehcache</artifact>
+                      <excludes>
+                        <exclude>OSGI-INF/**</exclude>
                       </excludes>
                     </filter>
                     <filter>
@@ -922,6 +931,11 @@
                     <relocation>
                       <pattern>org/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.org.</shadedPattern>
+                      <!-- Checked before the excludes, so names outside the prefix skip them.
+                           Together, these prefix includes make shading ~2.5x faster. -->
+                      <includes>
+                        <include>org/**</include>
+                      </includes>
                       <excludes>
                         <exclude>org/apache/hadoop/*</exclude>
                         <exclude>org/apache/hadoop/**/*</exclude>
@@ -933,11 +947,12 @@
                         <exclude>org/apache/log4j/*</exclude>
                         <exclude>org/apache/log4j/**/*</exclude>
                         <exclude>**/pom.xml</exclude>
-                        <!-- Our non-shaded JUnit library -->
+                        <!-- JUnit and the optional WildFly OpenSSL provider come from the caller. -->
                         <exclude>org/junit/*</exclude>
                         <exclude>org/junit/**/*</exclude>
-                        <!-- Not the org/ packages that are a part of the jdk -->
-
+                        <exclude>org/wildfly/openssl/*</exclude>
+                        <exclude>org/wildfly/openssl/**/*</exclude>
+                        <!-- Preserve these JDK package names. -->
                         <exclude>org/ietf/jgss/*</exclude>
                         <exclude>org/omg/**/*</exclude>
                         <exclude>org/w3c/dom/*</exclude>
@@ -957,24 +972,25 @@
                         <!-- Exclude snappy-java -->
                         <exclude>org/xerial/snappy/*</exclude>
                         <exclude>org/xerial/snappy/**/*</exclude>
+                        <!-- Keep JSpecify annotations, the successor to JSR-305, under their original names. -->
+                        <exclude>org/jspecify/*</exclude>
+                        <exclude>org/jspecify/**/*</exclude>
                         <!-- Exclude JLine -->
                         <exclude>org/jline/*</exclude>
                         <exclude>org/jline/**/*</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
-                      <pattern>contribs/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.contribs.</shadedPattern>
-                      <excludes>
-                        <exclude>**/pom.xml</exclude>
-                      </excludes>
-                    </relocation>
-                    <relocation>
                       <pattern>com/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.com.</shadedPattern>
+                      <!-- Checked before the excludes, so names outside the prefix skip them.
+                           Together, these prefix includes make shading ~2.5x faster. -->
+                      <includes>
+                        <include>com/**</include>
+                      </includes>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
-                        <!-- Not the com/ packages that are a part of particular jdk implementations -->
+                        <!-- Preserve package names used by JDK implementations. -->
                         <exclude>com/sun/tools/*</exclude>
                         <exclude>com/sun/javadoc/*</exclude>
                         <exclude>com/sun/security/*</exclude>
@@ -1000,6 +1016,11 @@
                     <relocation>
                       <pattern>io/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.io.</shadedPattern>
+                      <!-- Checked before the excludes, so names outside the prefix skip them.
+                           Together, these prefix includes make shading ~2.5x faster. -->
+                      <includes>
+                        <include>io/**</include>
+                      </includes>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                         <!-- Exclude config keys for Hadoop that look like package names -->
@@ -1017,23 +1038,51 @@
                       </excludes>
                     </relocation>
                     <relocation>
-                      <pattern>javassist/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.javassist.</shadedPattern>
+                      <pattern>net/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.net.</shadedPattern>
+                      <!-- Checked before the excludes, so names outside the prefix skip them.
+                           Together, these prefix includes make shading ~2.5x faster. -->
+                      <includes>
+                        <include>net/**</include>
+                      </includes>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
+                        <!-- Exclude config keys for Hadoop that look like package names -->
+                        <exclude>net/topology/*</exclude>
+                        <exclude>net/topology/**/*</exclude>
+                        <!-- Exclude lz4-java -->
+                        <exclude>net/jpountz/*</exclude>
+                        <exclude>net/jpountz/**/*</exclude>
                       </excludes>
                     </relocation>
                     <!-- JSRs that haven't made it to inclusion in J2SE -->
                     <relocation>
-                      <pattern>javax/el/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.javax.el.</shadedPattern>
+                      <pattern>javax/annotation/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.annotation.</shadedPattern>
+                      <!-- Relocate the Common Annotations API and preserve external JSR-305 names. -->
+                      <includes>
+                        <include>javax/annotation/Generated</include>
+                        <include>javax/annotation/ManagedBean</include>
+                        <include>javax/annotation/PostConstruct</include>
+                        <include>javax/annotation/PreDestroy</include>
+                        <include>javax/annotation/Priority</include>
+                        <include>javax/annotation/Resource</include>
+                        <include>javax/annotation/Resource$*</include>
+                        <include>javax/annotation/Resources</include>
+                        <include>javax/annotation/security/*</include>
+                        <include>javax/annotation/sql/*</include>
+                      </includes>
+                    </relocation>
+                    <relocation>
+                      <pattern>javax/cache/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.cache.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
-                      <pattern>javax/cache/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.javax.cache.</shadedPattern>
+                      <pattern>javax/el/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.el.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
@@ -1046,8 +1095,23 @@
                       </excludes>
                     </relocation>
                     <relocation>
+                      <pattern>javax/json/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.json.</shadedPattern>
+                    </relocation>
+                    <relocation>
                       <pattern>javax/servlet/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.javax.servlet.</shadedPattern>
+                      <excludes>
+                        <exclude>**/pom.xml</exclude>
+                      </excludes>
+                    </relocation>
+                    <relocation>
+                      <pattern>javax/validation/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.validation.</shadedPattern>
+                    </relocation>
+                    <relocation>
+                      <pattern>javax/websocket/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javax.websocket.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
@@ -1060,37 +1124,25 @@
                       </excludes>
                     </relocation>
                     <relocation>
-                      <pattern>javax/websocket/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.javax.websocket.</shadedPattern>
+                      <pattern>contribs/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.contribs.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
-                      <pattern>javax/annotation/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.javax.websocket.</shadedPattern>
+                      <pattern>javassist/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.javassist.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
                       </excludes>
                     </relocation>
                     <relocation>
-                      <pattern>jersey/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.jersey.</shadedPattern>
+                      <!-- Preserve Jersey's public jersey.config.* property names. -->
+                      <pattern>jersey/repackaged/</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.jersey.repackaged.</shadedPattern>
                       <excludes>
                         <exclude>**/pom.xml</exclude>
-                      </excludes>
-                    </relocation>
-                    <relocation>
-                      <pattern>net/</pattern>
-                      <shadedPattern>${shaded.dependency.prefix}.net.</shadedPattern>
-                      <excludes>
-                        <exclude>**/pom.xml</exclude>
-                        <!-- Exclude config keys for Hadoop that look like package names -->
-                        <exclude>net/topology/*</exclude>
-                        <exclude>net/topology/**/*</exclude>
-                        <!-- Exclude lz4-java -->
-                        <exclude>net/jpountz/*</exclude>
-                        <exclude>net/jpountz/**/*</exclude>
                       </excludes>
                     </relocation>
                     <!-- okio declares a top level package instead of nested -->
@@ -1098,9 +1150,40 @@
                       <pattern>okio/</pattern>
                       <shadedPattern>${shaded.dependency.prefix}.okio.</shadedPattern>
                     </relocation>
+                    <!-- Shade does not move multi-release class copies. Move them with their base classes. -->
+                    <relocation>
+                      <pattern>^(META-INF/versions/[0-9]+/)(?=(com/fasterxml|com/sun/istack|com/sun/xml|net/bytebuddy|org/glassfish)/)</pattern>
+                      <shadedPattern>$1org/apache/hadoop/shaded/</shadedPattern>
+                      <rawString>true</rawString>
+                    </relocation>
+                    <!-- Keep version discovery independent of the application's Netty. -->
+                    <relocation>
+                      <pattern>META-INF/</pattern>
+                      <shadedPattern>META-INF/hadoop/</shadedPattern>
+                      <includes>
+                        <include>META-INF/io.netty.versions.properties</include>
+                      </includes>
+                    </relocation>
+                    <!-- Move Ehcache's root schemas and their absolute resource lookups together. -->
+                    <relocation>
+                      <pattern>ehcache-</pattern>
+                      <shadedPattern>${shaded.dependency.prefix}.ehcache-</shadedPattern>
+                      <includes>
+                        <include>ehcache-*.xsd</include>
+                      </includes>
+                    </relocation>
                   </relocations>
                   <transformers>
+                    <!-- Load the relocated Byte Buddy and JAXB multi-release classes on newer JDKs. -->
+                    <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                      <manifestEntries>
+                        <Multi-Release>true</Multi-Release>
+                      </manifestEntries>
+                    </transformer>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                    <transformer implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
+                      <resource>META-INF/hadoop/io.netty.versions.properties</resource>
+                    </transformer>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheLicenseResourceTransformer"/>
                     <transformer implementation="org.apache.maven.plugins.shade.resource.DontIncludeResourceTransformer">
                       <resources>
