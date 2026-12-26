@@ -26,7 +26,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.BlockLocation;
-import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
@@ -107,7 +106,6 @@ public class FrameworkUploader implements Runnable {
   List<Pattern> blacklistedFiles = new LinkedList<>();
 
   private OutputStream targetStream = null;
-  private FSDataOutputStream fsDataStream = null;
   private String alias = null;
 
   @VisibleForTesting
@@ -217,7 +215,6 @@ public class FrameworkUploader implements Runnable {
         fileSystem.setPermission(targetPath, FRAMEWORK_PERMISSION);
       }
 
-      fsDataStream = (FSDataOutputStream) targetStream;
       if (targetPath.getName().endsWith("gz") ||
           targetPath.getName().endsWith("tgz")) {
         LOG.info("Creating GZip");
@@ -263,6 +260,9 @@ public class FrameworkUploader implements Runnable {
     FileSystem fileSystem = targetPath.getFileSystem(conf);
     FileStatus status = fileSystem.getFileStatus(targetPath);
     long length = status.getLen();
+    if (length == 0) {
+      return 0;
+    }
     HashMap<Long, Integer> blockCount = new HashMap<>();
 
     // Start with 0s for each offset
@@ -343,16 +343,10 @@ public class FrameworkUploader implements Runnable {
           out.closeArchiveEntry();
         }
       }
-
-      // Necessary to see proper replication counts in endUpload()
-      fsDataStream.hflush();
-
-      endUpload();
-    } finally {
-      if (targetStream != null) {
-        targetStream.close();
-      }
     }
+    // Closing the archive writes the final tar blocks and makes its length
+    // visible to the NameNode before replication is checked.
+    endUpload();
   }
 
   private void parseLists() throws UploaderException {

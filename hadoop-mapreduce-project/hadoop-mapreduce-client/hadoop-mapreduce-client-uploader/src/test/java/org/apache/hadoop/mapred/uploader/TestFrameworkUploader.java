@@ -496,6 +496,31 @@ public class TestFrameworkUploader {
   }
 
   @Test
+  void testReplicationOfSmallArchive() throws Exception {
+    Configuration conf = new HdfsConfiguration();
+    try (MiniDFSCluster cluster = new MiniDFSCluster.Builder(conf)
+        .numDataNodes(1).build()) {
+      cluster.waitActive();
+      DistributedFileSystem fs = cluster.getFileSystem();
+      Path target = new Path("/framework.tar");
+      FrameworkUploader uploader = new FrameworkUploader();
+      uploader.setConf(conf);
+      uploader.target = fs.makeQualified(target).toString();
+      uploader.initialReplication = 1;
+      uploader.acceptableReplication = 1;
+      uploader.finalReplication = 1;
+
+      // With no matching input jars, the tar end records are the only data.
+      uploader.buildPackage();
+
+      FileStatus status = fs.getFileStatus(target);
+      assertTrue(status.getLen() > 0);
+      assertEquals(1, fs.getFileBlockLocations(status, 0, status.getLen())[0]
+          .getHosts().length);
+    }
+  }
+
+  @Test
   void testPermissionSettingsOnRestrictiveUmask()
       throws Exception {
     File parent = new File(testDir);
