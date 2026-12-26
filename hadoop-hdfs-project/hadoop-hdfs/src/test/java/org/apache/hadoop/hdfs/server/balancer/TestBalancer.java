@@ -48,6 +48,7 @@ import org.junit.jupiter.api.AfterAll;
 import static org.apache.hadoop.hdfs.server.datanode.SimulatedFSDataset.CONFIG_PROPERTY_NONDFSUSED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -62,6 +63,7 @@ import static org.mockito.Mockito.when;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.security.PrivilegedExceptionAction;
@@ -77,6 +79,7 @@ import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -99,6 +102,7 @@ import org.apache.hadoop.hdfs.MiniDFSCluster;
 import org.apache.hadoop.hdfs.NameNodeProxies;
 import org.apache.hadoop.hdfs.StripedFileTestUtil;
 import org.apache.hadoop.hdfs.protocol.Block;
+import org.apache.hadoop.hdfs.protocol.BlockListAsLongs;
 import org.apache.hadoop.hdfs.protocol.ClientProtocol;
 import org.apache.hadoop.hdfs.protocol.DatanodeID;
 import org.apache.hadoop.hdfs.protocol.DatanodeInfo;
@@ -109,6 +113,8 @@ import org.apache.hadoop.hdfs.protocol.LocatedBlock;
 import org.apache.hadoop.hdfs.protocol.LocatedBlocks;
 import org.apache.hadoop.hdfs.server.balancer.Balancer.Cli;
 import org.apache.hadoop.hdfs.server.balancer.Balancer.Result;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil;
+import org.apache.hadoop.hdfs.server.common.HdfsServerConstants;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.StartupOption;
 import org.apache.hadoop.hdfs.server.datanode.DataNode;
 import org.apache.hadoop.hdfs.server.datanode.SimulatedFSDataset;
@@ -213,6 +219,11 @@ public class TestBalancer {
   private final int dataBlocks = ecPolicy.getNumDataUnits();
   private final int parityBlocks = ecPolicy.getNumParityUnits();
   private final int groupSize = dataBlocks + parityBlocks;
+  /**
+   * Datanode report taken when the balancer exits with NO_MOVE_BLOCK or
+   * NO_MOVE_PROGRESS.
+   */
+  private DatanodeInfo[] datanodeReportOnNoMove;
   private final int cellSize = ecPolicy.getCellSize();
   private final int stripesPerBlock = 4;
   private final int defaultBlockSize = cellSize * stripesPerBlock;
@@ -543,7 +554,11 @@ public class TestBalancer {
           break;
         }
       }
-      assertEquals(expectedExcludedNodes, actualExcludedNodeCount);
+      // The loop above stops at the first unbalanced node, so the count is
+      // complete only when every node was checked.
+      if (balanced) {
+        assertEquals(expectedExcludedNodes, actualExcludedNodeCount);
+      }
     } while (!balanced);
   }
 
@@ -605,8 +620,12 @@ public class TestBalancer {
           break;
         }
       }
-      assertEquals(expectedExcludedSourceNodes, actualExcludedSourceNodeCount);
-      assertEquals(expectedExcludedTargetNodes, actualExcludedTargetNodeCount);
+      // The loop above stops at the first unbalanced node, so the counts are
+      // complete only when every node was checked.
+      if (balanced) {
+        assertEquals(expectedExcludedSourceNodes, actualExcludedSourceNodeCount);
+        assertEquals(expectedExcludedTargetNodes, actualExcludedTargetNodeCount);
+      }
     } while (!balanced);
   }
 
@@ -900,9 +919,14 @@ public class TestBalancer {
           == 0) {
         assertEquals(ExitStatus.NO_MOVE_PROGRESS.getExitCode(), run);
         return;
-      } else if(run == ExitStatus.NO_MOVE_BLOCK.getExitCode()) {
+      } else if (run == ExitStatus.NO_MOVE_BLOCK.getExitCode()
+          || run == ExitStatus.NO_MOVE_PROGRESS.getExitCode()) {
         LOG.error("Exit status returned: " + run);
-        throw new Exception(String.valueOf(ExitStatus.NO_MOVE_BLOCK.getExitCode()));
+        // doTest shuts down the cluster before the caller can check where the
+        // blocks were moved, so keep a datanode report for it.
+        cluster.triggerHeartbeats();
+        datanodeReportOnNoMove = client.getDatanodeReport(DatanodeReportType.ALL);
+        throw new Exception(String.valueOf(run));
       } else {
         assertEquals(ExitStatus.SUCCESS.getExitCode(), run);
       }
@@ -1836,8 +1860,11 @@ public class TestBalancer {
     Configuration conf = new Configuration();
     initConfWithStripe(conf);
     NameNodeConnector.setWrite2IdFile(true);
-    doTestBalancerWithStripedFile(conf);
-    NameNodeConnector.setWrite2IdFile(false);
+    try {
+      doTestBalancerWithStripedFile(conf);
+    } finally {
+      NameNodeConnector.setWrite2IdFile(false);
+    }
   }
 
   private void doTestBalancerWithStripedFile(Configuration conf) throws Exception {
@@ -1872,17 +1899,21 @@ public class TestBalancer {
       // fill up the cluster with 30% data. It'll be 45% full plus parity.
       long fileLen = totalCapacity * 3 / 10;
       long totalUsedSpace = fileLen * (dataBlocks + parityBlocks) / dataBlocks;
-      FileSystem fs = cluster.getFileSystem(0);
+      DistributedFileSystem fs = cluster.getFileSystem(0);
       DFSTestUtil.createFile(fs, filePath, fileLen, (short) 3, r.nextLong());
+      // close() returns once minReplication is met; wait for all internal
+      // blocks to be reported.
+      StripedFileTestUtil.waitBlockGroupsReported(fs, fileName);
 
       // verify locations of striped blocks
       LocatedBlocks locatedBlocks = client.getBlockLocations(fileName, 0, fileLen);
       StripedFileTestUtil.verifyLocatedStripedBlocks(locatedBlocks, groupSize);
 
-      // add datanodes in new rack
-      String newRack = "/rack" + (++numOfRacks);
+      // Add datanodes in existing racks. A new rack would make every block
+      // group mis-placed, and the NameNode would then reconstruct internal
+      // blocks on the new rack while the balancer moves them.
       cluster.startDataNodes(conf, 2, true, null,
-          new String[]{newRack, newRack}, null,
+          new String[]{"/rack0", "/rack1"}, null,
           new long[]{capacity, capacity});
       totalCapacity += capacity*2;
       cluster.triggerHeartbeats();
@@ -1891,13 +1922,8 @@ public class TestBalancer {
       BalancerParameters p = BalancerParameters.DEFAULT;
       runBalancer(conf, totalUsedSpace, totalCapacity, p, 0);
 
-      // namenode will ask datanode to delete replicas in heartbeat response
-      cluster.triggerHeartbeats();
-      // namenode will update block locations according to the report
-      cluster.triggerDeletionReports();
-
       // verify locations of striped blocks
-      locatedBlocks = client.getBlockLocations(fileName, 0, fileLen);
+      locatedBlocks = waitForStripedBlockLocations(fileLen);
       StripedFileTestUtil.verifyLocatedStripedBlocks(locatedBlocks, groupSize);
 
       // Test handling NPE with striped blocks
@@ -1913,8 +1939,11 @@ public class TestBalancer {
     Configuration conf = new Configuration();
     initConfWithStripe(conf);
     NameNodeConnector.setWrite2IdFile(true);
-    doTestBalancerWithExcludeListWithStripedFile(conf);
-    NameNodeConnector.setWrite2IdFile(false);
+    try {
+      doTestBalancerWithExcludeListWithStripedFile(conf);
+    } finally {
+      NameNodeConnector.setWrite2IdFile(false);
+    }
   }
 
   private void doTestBalancerWithExcludeListWithStripedFile(Configuration conf) throws Exception {
@@ -1947,8 +1976,11 @@ public class TestBalancer {
       // fill up the cluster with 30% data. It'll be 45% full plus parity.
       long fileLen = totalCapacity * 3 / 10;
       long totalUsedSpace = fileLen * (dataBlocks + parityBlocks) / dataBlocks;
-      FileSystem fs = cluster.getFileSystem(0);
+      DistributedFileSystem fs = cluster.getFileSystem(0);
       DFSTestUtil.createFile(fs, filePath, fileLen, (short) 3, r.nextLong());
+      // close() returns once minReplication is met; wait for all internal
+      // blocks to be reported.
+      StripedFileTestUtil.waitBlockGroupsReported(fs, fileName);
 
       // verify locations of striped blocks
       LocatedBlocks locatedBlocks = client.getBlockLocations(fileName, 0, fileLen);
@@ -1961,19 +1993,41 @@ public class TestBalancer {
         totalBlocks += dn.getNumBlocks();
       }
 
-      // add datanode in new rack
-      String newRack = "/rack" + (++numOfRacks);
+      // Add datanodes in existing racks. A new rack would make every block
+      // group mis-placed, and the NameNode would then reconstruct internal
+      // blocks on the new rack while the balancer moves them.
       cluster.startDataNodes(conf, 2, true, null,
-          new String[]{newRack, newRack}, null,
+          new String[]{"/rack2", "/rack3"}, null,
           new long[]{capacity, capacity});
       totalCapacity += capacity*2;
       cluster.triggerHeartbeats();
 
-      // add datanode to exclude list
+      // Exclude a datanode on a rack with 3 datanodes. Excluding one on a rack
+      // with 2 datanodes leaves a single datanode on that rack that the
+      // balancer can see; none of its internal blocks can be moved without
+      // reducing the number of racks of the block group.
       Set<String> excludedList = new HashSet<>();
-      excludedList.add(datanodeReport[0].getXferAddr());
+      for (DatanodeInfo dn : datanodeReport) {
+        if (dn.getNetworkLocation().equals("/rack0")) {
+          excludedList.add(dn.getXferAddr());
+          break;
+        }
+      }
+      assertEquals(1, excludedList.size());
+      String excludedDatanode = excludedList.iterator().next();
+      Set<Long> blocksOnExcludedDatanode =
+          getFileBlockIds(excludedDatanode);
+      assertFalse(blocksOnExcludedDatanode.isEmpty());
       BalancerParameters.Builder pBuilder = new BalancerParameters.Builder();
       pBuilder.setExcludedNodes(excludedList);
+
+      // The balancer does not see the internal blocks on the excluded
+      // datanode, so a move can leave a block group on fewer racks. The
+      // NameNode would then reconstruct internal blocks to fix the placement,
+      // changing the block counts and locations checked below. Stop NameNode
+      // reconstruction for the rest of the test.
+      BlockManagerTestUtil.setNodeReplicationLimit(
+          cluster.getNamesystem().getBlockManager(), 0);
 
       // start balancer and check the failed num of moving task
       runBalancer(conf, totalUsedSpace, 0, totalCapacity, pBuilder.build(),
@@ -1997,12 +2051,78 @@ public class TestBalancer {
       }, 3000, 60000);
 
       // verify locations of striped blocks
-      locatedBlocks = client.getBlockLocations(fileName, 0, fileLen);
+      locatedBlocks = waitForStripedBlockLocations(fileLen);
       StripedFileTestUtil.verifyLocatedStripedBlocks(locatedBlocks, groupSize);
+
+      // the balancer must not move blocks from or to the excluded datanode
+      assertEquals(blocksOnExcludedDatanode,
+          getFileBlockIds(excludedDatanode));
 
     } finally {
       cluster.shutdown();
     }
+  }
+
+  /**
+   * Wait until every block group of the file has exactly groupSize locations.
+   * Moved replicas are added before the NameNode processes the deletion
+   * reports of their sources, so a block group can briefly have more.
+   */
+  private LocatedBlocks waitForStripedBlockLocations(long fileLen)
+      throws Exception {
+    final AtomicReference<LocatedBlocks> located = new AtomicReference<>();
+    GenericTestUtils.waitFor(() -> {
+      try {
+        // namenode will ask datanode to delete replicas in heartbeat response
+        cluster.triggerHeartbeats();
+        // namenode will update block locations according to the report
+        cluster.triggerDeletionReports();
+        LocatedBlocks lbs = client.getBlockLocations(fileName, 0, fileLen);
+        located.set(lbs);
+        for (LocatedBlock lb : lbs.getLocatedBlocks()) {
+          if (lb.getLocations().length != groupSize) {
+            return false;
+          }
+        }
+        return true;
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }, 500, 60000);
+    return located.get();
+  }
+
+  /**
+   * Returns the IDs of the internal blocks of fileName stored on the given
+   * datanode. Other replicas, such as those of the balancer ID file, are
+   * ignored: the datanode may still hold them after the file is deleted.
+   */
+  private Set<Long> getFileBlockIds(String xferAddr) throws IOException {
+    Set<Long> blockGroupIds = new HashSet<>();
+    for (LocatedBlock lb
+        : client.getBlockLocations(fileName, 0, Long.MAX_VALUE)
+            .getLocatedBlocks()) {
+      blockGroupIds.add(lb.getBlock().getBlockId());
+    }
+    String bpid = cluster.getNamesystem().getBlockPoolId();
+    List<DataNode> datanodes = cluster.getDataNodes();
+    for (int i = 0; i < datanodes.size(); i++) {
+      if (datanodes.get(i).getDatanodeId().getXferAddr().equals(xferAddr)) {
+        Set<Long> ids = new HashSet<>();
+        for (BlockListAsLongs report
+            : cluster.getBlockReport(bpid, i).values()) {
+          for (BlockListAsLongs.BlockReportReplica replica : report) {
+            long id = replica.getBlockId();
+            if (blockGroupIds.contains(
+                id & ~HdfsServerConstants.BLOCK_GROUP_INDEX_MASK)) {
+              ids.add(id);
+            }
+          }
+        }
+        return ids;
+      }
+    }
+    throw new IllegalArgumentException("No datanode " + xferAddr);
   }
 
   private void testNullStripedBlocks(Configuration conf) throws IOException {
@@ -2116,6 +2236,41 @@ public class TestBalancer {
   }
 
   /**
+   * Each block of these tests has one replica on /rack0 and one on /rack1, and
+   * all new nodes are on /rack2, so at most one replica of a block can be
+   * moved to the new nodes. Depending on which replicas were moved first, the
+   * last iteration either finds no source and target pair (NO_MOVE_BLOCK) or
+   * finds a pair without a block that can be moved (NO_MOVE_PROGRESS).
+   */
+  private static void assertNoMoveBlockOrNoMoveProgress(Exception e) {
+    String msg = e.getMessage();
+    assertTrue(
+        msg.equals(String.valueOf(ExitStatus.NO_MOVE_BLOCK.getExitCode()))
+            || msg.equals(String.valueOf(ExitStatus.NO_MOVE_PROGRESS.getExitCode())),
+        "Unexpected exit status: " + msg);
+  }
+
+  /**
+   * NO_MOVE_PROGRESS is also returned if no block was moved at all, so check
+   * that the allowed targets received blocks and the other new node did not.
+   */
+  private void assertBlocksMovedOnlyTo(Set<String> targets,
+      String excludedTarget) {
+    assertNotNull(datanodeReportOnNoMove);
+    int checked = 0;
+    for (DatanodeInfo dn : datanodeReportOnNoMove) {
+      if (targets.contains(dn.getHostName())) {
+        assertTrue(dn.getDfsUsed() > 0, dn + " did not receive blocks");
+        checked++;
+      } else if (dn.getHostName().equals(excludedTarget)) {
+        assertEquals(0, dn.getDfsUsed(), dn + " received blocks");
+        checked++;
+      }
+    }
+    assertEquals(targets.size() + 1, checked);
+  }
+
+  /**
    * Test balancer with excluded target nodes.
    * One of three added nodes is excluded in the target nodes list.
    * Balancer should only move blocks to the two included nodes.
@@ -2138,8 +2293,9 @@ public class TestBalancer {
           false, false, p);
     });
 
-    assertTrue(exception.getMessage()
-        .contains(String.valueOf(ExitStatus.NO_MOVE_BLOCK.getExitCode())));
+    assertNoMoveBlockOrNoMoveProgress(exception);
+    assertBlocksMovedOnlyTo(
+        new HashSet<>(Arrays.asList("datanodeX", "datanodeY")), "datanodeZ");
   }
 
   /**
@@ -2166,8 +2322,8 @@ public class TestBalancer {
           false, false, p);
     });
 
-    assertTrue(exception.getMessage()
-        .contains(String.valueOf(ExitStatus.NO_MOVE_BLOCK.getExitCode())));
+    assertNoMoveBlockOrNoMoveProgress(exception);
+    assertBlocksMovedOnlyTo(includeTargetNodes, "datanodeX");
   }
 
   /**
