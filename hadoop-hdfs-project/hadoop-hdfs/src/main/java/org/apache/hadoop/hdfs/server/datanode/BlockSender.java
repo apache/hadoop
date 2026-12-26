@@ -257,7 +257,7 @@ class BlockSender implements java.io.Closeable {
       ChunkChecksum chunkChecksum = null;
       final long replicaVisibleLength;
       try (AutoCloseableLock lock = datanode.getDataSetLockManager().readLock(
-          LockLevel.BLOCK_POOl, block.getBlockPoolId())) {
+          LockLevel.BLOCK_POOL, block.getBlockPoolId())) {
         replica = getReplica(block, datanode);
         replicaVisibleLength = replica.getVisibleLength();
       }

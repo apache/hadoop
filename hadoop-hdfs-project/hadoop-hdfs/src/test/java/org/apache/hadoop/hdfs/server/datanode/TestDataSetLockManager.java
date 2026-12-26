@@ -37,12 +37,12 @@ public class TestDataSetLockManager {
   @Test
   @Timeout(value = 5)
   public void testBaseFunc() {
-    manager.addLock(LockLevel.BLOCK_POOl, "BPtest");
+    manager.addLock(LockLevel.BLOCK_POOL, "BPtest");
     manager.addLock(LockLevel.VOLUME, "BPtest", "Volumetest");
     manager.addLock(LockLevel.DIR, "BPtest", "Volumetest", "SubDirtest");
 
-    AutoCloseDataSetLock lock = manager.writeLock(LockLevel.BLOCK_POOl, "BPtest");
-    AutoCloseDataSetLock lock1 = manager.readLock(LockLevel.BLOCK_POOl, "BPtest");
+    AutoCloseDataSetLock lock = manager.writeLock(LockLevel.BLOCK_POOL, "BPtest");
+    AutoCloseDataSetLock lock1 = manager.readLock(LockLevel.BLOCK_POOL, "BPtest");
     lock1.close();
     lock.close();
 
@@ -57,7 +57,7 @@ public class TestDataSetLockManager {
     manager.lockLeakCheck();
     assertNull(manager.getLastException());
 
-    AutoCloseDataSetLock lock4 = manager.writeLock(LockLevel.BLOCK_POOl, "BPtest");
+    AutoCloseDataSetLock lock4 = manager.writeLock(LockLevel.BLOCK_POOL, "BPtest");
     AutoCloseDataSetLock lock5 = manager.readLock(LockLevel.VOLUME, "BPtest", "Volumetest");
     lock5.close();
     lock4.close();
@@ -65,7 +65,7 @@ public class TestDataSetLockManager {
     manager.lockLeakCheck();
     assertNull(manager.getLastException());
 
-    AutoCloseDataSetLock lock6 = manager.writeLock(LockLevel.BLOCK_POOl, "BPtest");
+    AutoCloseDataSetLock lock6 = manager.writeLock(LockLevel.BLOCK_POOL, "BPtest");
     AutoCloseDataSetLock lock7 = manager.readLock(LockLevel.VOLUME, "BPtest", "Volumetest");
     AutoCloseDataSetLock lock8 = manager.readLock(LockLevel.DIR,
         "BPtest", "Volumetest", "SubDirtest");
@@ -86,8 +86,8 @@ public class TestDataSetLockManager {
   @Timeout(value = 5)
   public void testAcquireWriteLockError() throws InterruptedException {
     Thread t = new Thread(() -> {
-      manager.readLock(LockLevel.BLOCK_POOl, "test");
-      manager.writeLock(LockLevel.BLOCK_POOl, "test");
+      manager.readLock(LockLevel.BLOCK_POOL, "test");
+      manager.writeLock(LockLevel.BLOCK_POOL, "test");
     });
     t.start();
     Thread.sleep(1000);
@@ -99,7 +99,7 @@ public class TestDataSetLockManager {
   @Test
   @Timeout(value = 5)
   public void testLockLeakCheck() {
-    manager.writeLock(LockLevel.BLOCK_POOl, "test");
+    manager.writeLock(LockLevel.BLOCK_POOL, "test");
     manager.lockLeakCheck();
     Exception lastException = manager.getLastException();
     assertEquals(lastException.getMessage(), "lock Leak");
