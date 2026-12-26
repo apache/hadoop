@@ -38,8 +38,9 @@ import org.apache.hadoop.yarn.server.resourcemanager.nodelabels.FileSystemNodeAt
 import static org.apache.hadoop.yarn.server.resourcemanager.MockNM.createMockNodeStatus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -1947,6 +1948,49 @@ public class TestResourceTrackerService extends NodeLabelTestBase {
     assertEquals(5120, rmNode.getTotalCapability().getMemorySize());
     assertEquals(5120 + 15360, metrics.getAvailableMB());
 
+  }
+
+  @Test
+  public void testReconnectNodeStuckInNewState() throws Exception {
+    rm = new MockRM() {
+      @Override
+      protected EventHandler<SchedulerEvent> createSchedulerEventDispatcher() {
+        return new EventDispatcher<SchedulerEvent>(this.scheduler,
+            this.scheduler.getClass().getName()) {
+          @Override
+          public void handle(SchedulerEvent event) {
+            scheduler.handle(event);
+          }
+        };
+      }
+    };
+    rm.start();
+
+    MockNM nm1 = new MockNM("host1:1234", 5120,
+        rm.getResourceTrackerService());
+
+    // Simulate the failure scenario seen in production: registerNodeManager
+    // created a new RMNode and put it into rmNodes, but the corresponding
+    // RMNodeStartedEvent was never processed (e.g. the event dispatcher
+    // thread was stalled), leaving a stale RMNode stuck in the NEW state.
+    // A RMNodeReconnectEvent cannot be handled by the NEW state, so without
+    // this fix the node would stay stuck in NEW forever.
+    RMNode staleNode = new RMNodeImpl(nm1.getNodeId(),
+        rm.getRMContext(), "host1", 1234, 80, null,
+        Resource.newInstance(5120, 1), "version");
+    rm.getRMContext().getRMNodes().put(nm1.getNodeId(), staleNode);
+    assertEquals(NodeState.NEW, staleNode.getState());
+
+    // The node manager registers with a running application.
+    List<ApplicationId> runningApps = new ArrayList<ApplicationId>();
+    runningApps.add(ApplicationId.newInstance(1, 0));
+    nm1 = rm.registerNode("host1:1234", 5120, 1, runningApps);
+    NodeHeartbeatResponse response = nm1.nodeHeartbeat(true);
+    rm.drainEvents();
+    assertTrue(NodeAction.NORMAL.equals(response.getNodeAction()));
+    RMNode rmNode = rm.getRMContext().getRMNodes().get(nm1.getNodeId());
+    assertNotSame(staleNode, rmNode);
+    assertEquals(NodeState.RUNNING, rmNode.getState());
   }
 
   @Test
