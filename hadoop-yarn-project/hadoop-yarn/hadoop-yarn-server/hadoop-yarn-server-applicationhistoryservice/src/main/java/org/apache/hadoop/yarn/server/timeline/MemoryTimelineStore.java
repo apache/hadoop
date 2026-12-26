@@ -122,4 +122,22 @@ public class MemoryTimelineStore extends KeyValueBasedTimelineStore {
     domainsByOwner = new HashMapStoreAdapter<>();
   }
 
+  @Override
+  public long evictOldOwners(long minTimestamp) throws IOException {
+    // MemoryTimelineStore does not support eviction of old owners
+    return 0;
+  }
+
+  @Override
+  public long evictOldStartTimes(long minStartTime) throws IOException {
+    // MemoryTimelineStore does not support eviction of old start times
+    return 0;
+  }
+
+  @Override
+  public long evictOldDomains(long minTimestamp) throws IOException {
+    // MemoryTimelineStore does not support eviction of old domains
+    return 0;
+  }
+
 }

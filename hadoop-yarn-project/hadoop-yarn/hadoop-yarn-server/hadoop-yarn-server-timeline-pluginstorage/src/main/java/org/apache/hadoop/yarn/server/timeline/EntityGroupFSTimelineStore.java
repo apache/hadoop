@@ -1253,6 +1253,24 @@ public class EntityGroupFSTimelineStore extends CompositeService
     summaryStore.put(domain);
   }
 
+  @Override
+  public long evictOldStartTimes(long minStartTime) throws IOException {
+    // EntityGroupFSTimelineStore does not support eviction of old start times
+    return 0;
+  }
+
+  @Override
+  public long evictOldOwners(long minTimestamp) throws IOException {
+    // EntityGroupFSTimelineStore does not support eviction of old owners
+    return 0;
+  }
+
+  @Override
+  public long evictOldDomains(long minTimestamp) throws IOException {
+    // EntityGroupFSTimelineStore does not support eviction of old domains
+    return 0;
+  }
+
   /**
    * This is a special remote iterator whose {@link #hasNext()} method
    * returns false if {@link #stopExecutors} is true.

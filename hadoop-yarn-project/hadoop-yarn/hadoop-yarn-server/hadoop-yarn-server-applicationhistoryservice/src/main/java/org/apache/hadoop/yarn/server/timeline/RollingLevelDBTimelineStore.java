@@ -1499,7 +1499,7 @@ public class RollingLevelDBTimelineStore extends AbstractService implements
   }
 
   @VisibleForTesting
-  long evictOldStartTimes(long minStartTime) throws IOException {
+    public long evictOldStartTimes(long minStartTime) throws IOException {
     LOG.info("Searching for start times to evict earlier than " + minStartTime);
 
     long batchSize = 0;
@@ -1555,6 +1555,126 @@ public class RollingLevelDBTimelineStore extends AbstractService implements
   }
 
   /**
+   * Evicts domain entries with timestamps earlier than the given threshold.
+   *
+   * @param minTimestamp the minimum timestamp to keep
+   * @return number of domains evicted
+   * @throws IOException if there is an error accessing the database
+   */
+  @VisibleForTesting
+  public long evictOldDomains(long minTimestamp) throws IOException {
+    LOG.info("Searching for domain entries to evict earlier than " + minTimestamp);
+
+    long batchSize = 0;
+    long totalCount = 0;
+    long domainsCount = 0;
+
+    WriteBatch writeBatch = null;
+
+    ReadOptions readOptions = new ReadOptions();
+    readOptions.fillCache(false);
+    try (DBIterator iterator = domaindb.iterator(readOptions)) {
+      iterator.seekToFirst();
+      writeBatch = domaindb.createWriteBatch();
+
+      while (iterator.hasNext()) {
+        Map.Entry<byte[], byte[]> current = iterator.next();
+        byte[] domainKey = current.getKey();
+        byte[] domainValue = current.getValue();
+        long modifiedTime = readReverseOrderedLong(domainValue, 8);
+
+        if (modifiedTime < minTimestamp) {
+          ++batchSize;
+          ++domainsCount;
+          writeBatch.delete(domainKey);
+
+          if (batchSize >= writeBatchSize) {
+            LOG.debug("Preparing to delete a batch of {} old domain entries",
+                batchSize);
+            domaindb.write(writeBatch);
+            LOG.debug("Deleted batch of {}. Total domain entries deleted"
+                + " so far this cycle: {}", batchSize, domainsCount);
+            IOUtils.cleanupWithLogger(LOG, writeBatch);
+            writeBatch = domaindb.createWriteBatch();
+            batchSize = 0;
+          }
+        }
+        ++totalCount;
+      }
+      LOG.debug("Preparing to delete a batch of {} old domain entries",
+          batchSize);
+      domaindb.write(writeBatch);
+      LOG.debug("Deleted batch of {}. Total domain entries deleted so far"
+          + " this cycle: {}", batchSize, domainsCount);
+      LOG.info("Deleted " + domainsCount + "/" + totalCount
+          + " domain entries earlier than " + minTimestamp);
+    } finally {
+      IOUtils.cleanupWithLogger(LOG, writeBatch);
+    }
+    return domainsCount;
+  }
+
+  /**
+   * Evicts owner lookup entries with timestamps earlier than the given threshold.
+   *
+   * @param minTimestamp the minimum timestamp to keep
+   * @return number of owner entries evicted
+   * @throws IOException if there is an error accessing the database
+   */
+  @VisibleForTesting
+  public long evictOldOwners(long minTimestamp) throws IOException {
+    LOG.info("Searching for owner entries to evict earlier than " + minTimestamp);
+
+    long batchSize = 0;
+    long totalCount = 0;
+    long ownersCount = 0;
+
+    WriteBatch writeBatch = null;
+
+    ReadOptions readOptions = new ReadOptions();
+    readOptions.fillCache(false);
+    try (DBIterator iterator = ownerdb.iterator(readOptions)) {
+      iterator.seekToFirst();
+      writeBatch = ownerdb.createWriteBatch();
+
+      while (iterator.hasNext()) {
+        Map.Entry<byte[], byte[]> current = iterator.next();
+        byte[] ownerKey = current.getKey();
+        byte[] ownerValue = current.getValue();
+        long modifiedTime = readReverseOrderedLong(ownerValue, 8);
+
+        if (modifiedTime < minTimestamp) {
+          ++batchSize;
+          ++ownersCount;
+          writeBatch.delete(ownerKey);
+
+          if (batchSize >= writeBatchSize) {
+            LOG.debug("Preparing to delete a batch of {} old owner entries",
+                batchSize);
+            ownerdb.write(writeBatch);
+            LOG.debug("Deleted batch of {}. Total owner entries deleted"
+                + " so far this cycle: {}", batchSize, ownersCount);
+            IOUtils.cleanupWithLogger(LOG, writeBatch);
+            writeBatch = ownerdb.createWriteBatch();
+            batchSize = 0;
+          }
+        }
+        ++totalCount;
+      }
+      LOG.debug("Preparing to delete a batch of {} old owner entries",
+          batchSize);
+      ownerdb.write(writeBatch);
+      LOG.debug("Deleted batch of {}. Total owner entries deleted so far"
+          + " this cycle: {}", batchSize, ownersCount);
+      LOG.info("Deleted " + ownersCount + "/" + totalCount
+          + " owner entries earlier than " + minTimestamp);
+    } finally {
+      IOUtils.cleanupWithLogger(LOG, writeBatch);
+    }
+    return ownersCount;
+  }
+
+  /**
    * Discards entities with start timestamp less than or equal to the given
    * timestamp.
    */
@@ -1565,6 +1685,8 @@ public class RollingLevelDBTimelineStore extends AbstractService implements
     long t1 = System.currentTimeMillis();
     try {
       totalCount += evictOldStartTimes(timestamp);
+      totalCount += evictOldDomains(timestamp);
+      totalCount += evictOldOwners(timestamp);
       indexdb.evictOldDBs();
       entitydb.evictOldDBs();
     } finally {
