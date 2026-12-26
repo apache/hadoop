@@ -18,7 +18,6 @@
 package org.apache.hadoop.crypto.key.kms;
 
 import org.apache.commons.codec.binary.Base64;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.classification.InterfaceAudience;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.crypto.key.KeyProvider;
@@ -34,6 +33,7 @@ import org.apache.hadoop.security.ProviderUtils;
 import org.apache.hadoop.security.SecurityUtil;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.authentication.client.ConnectionConfigurator;
+import org.apache.hadoop.security.authentication.util.ResponseDetail;
 import org.apache.hadoop.security.ssl.SSLFactory;
 import org.apache.hadoop.security.token.Token;
 import org.apache.hadoop.security.token.TokenIdentifier;
@@ -633,10 +633,16 @@ public class KMSClientProvider extends KeyProvider implements CryptoExtension,
       throw ex;
     }
 
-    if ((conn.getResponseCode() == HttpURLConnection.HTTP_FORBIDDEN
-        && (!StringUtils.isEmpty(conn.getResponseMessage())
-            && (conn.getResponseMessage().equals(ANONYMOUS_REQUESTS_DISALLOWED)
-            || conn.getResponseMessage().contains(INVALID_SIGNATURE))))
+    String forbiddenDetail = null;
+    if (conn.getResponseCode() == HttpURLConnection.HTTP_FORBIDDEN) {
+      // Reads the reason a 403 carries in its body. A non-JSON body is
+      // consumed here, and the JDK hands the error stream out only once,
+      // so what was read is kept for the exception below rather than
+      // being read again from the closed stream.
+      forbiddenDetail = ResponseDetail.of(conn);
+    }
+    if ((forbiddenDetail != null
+        && isAuthenticationFailure(forbiddenDetail))
         || conn.getResponseCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
       // Ideally, this should happen only when there is an Authentication
       // failure. Unfortunately, the AuthenticationFilter returns 403 when it
@@ -665,6 +671,18 @@ public class KMSClientProvider extends KeyProvider implements CryptoExtension,
             authRetryCount - 1);
       }
     }
+    if (forbiddenDetail != null
+        && !isJsonErrorBody(conn)
+        && conn.getResponseCode() != expectedResponse) {
+      // A 403 that is not worth re-authenticating for and whose error page
+      // was already consumed while looking for a marker:
+      // HttpExceptionUtils#validateResponse would trip over the closed
+      // stream and lose the reason, so raise the exception from the
+      // detail in hand instead.
+      throw new IOException(String.format(
+          "HTTP status [%d], message [%s], URL [%s]",
+          conn.getResponseCode(), forbiddenDetail, conn.getURL()));
+    }
     HttpExceptionUtils.validateResponse(conn, expectedResponse);
     if (conn.getContentType() != null
         && conn.getContentType().trim().toLowerCase()
@@ -691,6 +709,47 @@ public class KMSClientProvider extends KeyProvider implements CryptoExtension,
       }
     }
     return ret;
+  }
+
+  /**
+   * Whether a 403 is the AuthenticationFilter refusing to authenticate the
+   * caller, rather than the KMS refusing to authorize an authenticated one.
+   * Only the former is worth resetting the token and retrying for.
+   * <p>
+   * The filter reports why through
+   * {@link javax.servlet.http.HttpServletResponse#sendError}. On Jetty 12 the
+   * HTTP reason phrase is always the canonical text for the status code and
+   * that detail is only in the body, so read it from there. An
+   * authorization denial arrives instead as the JSON
+   * envelope {@link HttpExceptionUtils} writes, which
+   * {@link ResponseDetail#of} leaves untouched - so a
+   * denial neither matches here nor has its body consumed before
+   * {@link HttpExceptionUtils#validateResponse} below rebuilds the exception
+   * from it.
+   * <p>
+   * {@link #ANONYMOUS_REQUESTS_DISALLOWED} is matched on a substring rather
+   * than on the whole value because the container wraps the reason in an error
+   * page.
+   *
+   * @param responseDetail the reason a 403 carries, already read from the
+   *        response through {@link ResponseDetail#of}
+   * @return true when the response names an authentication failure
+   */
+  private static boolean isAuthenticationFailure(String responseDetail) {
+    return responseDetail.contains(ANONYMOUS_REQUESTS_DISALLOWED)
+        || responseDetail.contains(INVALID_SIGNATURE);
+  }
+
+  /**
+   * Whether the response body is the JSON envelope an authorization denial
+   * arrives in, which {@link HttpExceptionUtils#validateResponse} parses.
+   * Such a body was not consumed while reading the reason, so the denial
+   * is still rebuilt from the body itself.
+   */
+  private static boolean isJsonErrorBody(HttpURLConnection conn) {
+    String contentType = conn.getContentType();
+    return contentType != null
+        && contentType.trim().toLowerCase().startsWith(APPLICATION_JSON_MIME);
   }
 
   public static class KMSKeyVersion extends KeyVersion {
