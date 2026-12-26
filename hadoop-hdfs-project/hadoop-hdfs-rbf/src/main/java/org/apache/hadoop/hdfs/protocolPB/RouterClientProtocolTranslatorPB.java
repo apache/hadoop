@@ -143,6 +143,7 @@ import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.Modify
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.MsyncRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.OpenFilesBatchResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RecoverLeaseRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RefreshTopologyRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RemoveCacheDirectiveRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RemoveCachePoolRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.Rename2RequestProto;
@@ -809,6 +810,20 @@ public class RouterClientProtocolTranslatorPB extends ClientNamenodeProtocolTran
     }
     asyncIpcClient(() -> rpcProxy.refreshNodes(null, VOID_REFRESH_NODES_REQUEST),
         res -> null, Void.class);
+  }
+
+  @Override
+  public boolean refreshTopology(String ipAddr) throws IOException {
+    if (!Client.isAsynchronousMode()) {
+      return super.refreshTopology(ipAddr);
+    }
+    RefreshTopologyRequestProto req = RefreshTopologyRequestProto
+        .newBuilder()
+        .setIpAddr(ipAddr)
+        .build();
+
+    return asyncIpcClient(() -> rpcProxy.refreshTopology(null, req),
+        res -> res.getResult(), Boolean.class);
   }
 
   @Override
