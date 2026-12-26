@@ -25,6 +25,10 @@ them from the excluded list once they are stable. Stability assessment: when del
 tests from `exclude-tests.txt`, the GHA workflow was successfully executed 5 times
 consecutively.
 
+Tests that fail only on a JVM that prefers IPv6 go to `exclude-tests-ipv6.txt`
+instead. A test job with `ipv6: true` excludes them in addition to
+`exclude-tests.txt`. Remove a test from it once its IPv6 issue is fixed.
+
 ### Slow tests
 
 Test classes takes more than 60s to complete in module `hadoop-hdfs-project/hadoop-hdfs`
