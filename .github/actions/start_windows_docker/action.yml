@@ -1,0 +1,93 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+name: Start Docker on a Windows runner
+description: >-
+  Starts the Docker engine on a GitHub-hosted Windows runner, with its data
+  root on the D: drive when there is one, and waits until it answers.
+
+runs:
+  using: composite
+  steps:
+    # D: is larger than C: on every Windows runner that has it, and pulls are
+    # faster there. Moving the data root hides the images that the runner
+    # image pre-pulls on C:, which this workflow does not use.
+    - name: Start Docker
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $service = Get-Service -Name docker -ErrorAction SilentlyContinue
+        if (-not $service) {
+          Write-Host '::error title=infra::The Docker service is not installed on this runner'
+          exit 1
+        }
+        # A service that is still starting has already read the old
+        # daemon.json, so let it settle before changing the configuration.
+        for ($i = 0; $i -lt 36 -and $service.Status -in 'StartPending', 'StopPending'; $i++) {
+          Start-Sleep -Seconds 5
+          $service.Refresh()
+        }
+
+        $expectedRoot = 'C:\ProgramData\docker'
+        if (Test-Path 'D:\') {
+          $configDir = 'C:\ProgramData\docker\config'
+          $configFile = Join-Path $configDir 'daemon.json'
+          New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+          $config = @{}
+          if (Test-Path $configFile) {
+            $existing = Get-Content -Raw $configFile | ConvertFrom-Json -AsHashtable
+            if ($existing) { $config = $existing }
+          }
+          $config['data-root'] = 'D:\docker'
+          $expectedRoot = 'D:\docker'
+          $config | ConvertTo-Json -Depth 5 | Set-Content -Path $configFile -Encoding ascii
+          Get-Content $configFile | Write-Host
+        }
+
+        $service.Refresh()
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+          try {
+            if ($service.Status -eq 'Running') { Restart-Service -Name docker -Force } else { Start-Service -Name docker }
+            break
+          } catch {
+            Write-Host "::warning title=infra::Starting Docker failed (attempt $attempt): $_"
+            if ($attempt -eq 3) { exit 1 }
+            Start-Sleep -Seconds 10
+            $service.Refresh()
+          }
+        }
+
+        # actions/runner-images#13729: the engine sometimes takes minutes to
+        # answer after it starts.
+        $ErrorActionPreference = 'Continue'
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($sw.Elapsed.TotalMinutes -lt 5) {
+          docker version --format '{{.Server.Version}}' 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { break }
+          Start-Sleep -Seconds 5
+        }
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host '::error title=infra::The Docker engine did not answer within 5 minutes'
+          exit 1
+        }
+        $root = (docker info --format '{{.DockerRootDir}}').Trim()
+        if ($root -ne $expectedRoot) {
+          Write-Host "::error title=infra::The Docker data root is $root, not $expectedRoot"
+          exit 1
+        }
+        Write-Host "Docker answered after $([math]::Round($sw.Elapsed.TotalSeconds)) s, data root $root"
+        exit 0

@@ -1,0 +1,447 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+
+name: "Build (Windows)"
+
+# Builds Hadoop with native Windows support on a GitHub-hosted Windows runner,
+# inside the Windows build image (dev-support/docker/Dockerfile_windows_10),
+# then runs the native smoke test and the Windows-specific unit tests. The
+# steps inside the container are in dev-support/bin/win-ci-build.cmd, which
+# also reproduces a run locally.
+#
+# Like build_and_test.yml, it runs on every push in a contributor's fork. In
+# apache/hadoop it runs nightly and on dispatch, not on push, to stay within
+# the ASF's GitHub Actions budget. To turn it off in a fork, set the
+# repository variable HADOOP_WINDOWS_CI to false.
+#
+# The image is tagged with a hash of the files it is built from. The workflow
+# uses apache/hadoop's image if it exists, or else the fork's own, and builds
+# and pushes one (about 45 minutes) only when neither exists. So a fork builds
+# its own image only before apache/hadoop's nightly run has published one, or
+# when the fork changes those files.
+#
+# Security: write privileges are safe since this is triggered only by `push`,
+# `schedule` and `workflow_dispatch`, which run code that a user with write
+# access to the repository pushed or chose. Only the image job can write
+# packages. The workflow checks out only this repository, uses only actions/*
+# pinned by commit, and passes no secret but the GITHUB_TOKEN.
+on:
+  push:
+    branches:
+      - "**"
+      - "!dependabot/**"
+  schedule:
+    # Nightly, on an odd minute away from the top-of-the-hour peak.
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# As in the Linux "Build" workflow, a new push to a fork's branch cancels the
+# run for the previous push. Runs in apache/hadoop are never cancelled.
+concurrency:
+  group: >-
+    build-windows
+    ${{ github.repository == 'apache/hadoop' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolve:
+    name: Find the build image
+    if: >-
+      vars.HADOOP_WINDOWS_CI != 'false'
+      && ((github.repository == 'apache/hadoop' && github.event_name != 'push')
+          || (github.repository != 'apache/hadoop' && github.event_name != 'schedule'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      repository: ${{ steps.tag.outputs.repository }}
+      found: ${{ steps.lookup.outputs.found }}
+      image: ${{ steps.lookup.outputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: dev-support/docker
+
+      # The tag must change whenever the image would, so it hashes every file
+      # the Dockerfile copies, and fails if the Dockerfile copies one that is
+      # not in this list, or does not pin its base image by digest.
+      - name: Compute the image tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dev-support/docker
+          inputs=(
+            Dockerfile_windows_10
+            vcpkg/vcpkg.json
+            pkg-resolver/install-python.ps1
+            pkg-resolver/install-pip.ps1
+            pkg-resolver/requirements-windows.txt
+          )
+          if ! grep -qE '^ARG WINDOWS_BASE_IMAGE=[^[:space:]]+@sha256:[0-9a-f]{64}[[:space:]]*$' Dockerfile_windows_10; then
+            echo "::error::Pin the default WINDOWS_BASE_IMAGE in Dockerfile_windows_10 by digest, so that the image tag changes with it"
+            exit 1
+          fi
+          # Instructions start at column 0; indented lines continue a RUN.
+          if grep -qiE '^(COPY|ADD)[[:space:]].*\\[[:space:]]*$' Dockerfile_windows_10; then
+            echo "::error::Write each COPY and ADD in Dockerfile_windows_10 on one line, so this job can check its sources"
+            exit 1
+          fi
+          unhashed=$(awk '/^[^ \t]/ && (toupper($1) == "COPY" || toupper($1) == "ADD") { for (i = 2; i < NF; i++) if ($i !~ /^--/) print $i }' Dockerfile_windows_10 |
+            while read -r f; do printf '%s\n' "${inputs[@]}" | grep -qxF -- "$f" || echo "$f"; done)
+          if [ -n "$unhashed" ]; then
+            echo "::error::Add these files that Dockerfile_windows_10 copies to the inputs of the image tag: $unhashed"
+            exit 1
+          fi
+          tag=$(for f in "${inputs[@]}"; do git rev-parse "HEAD:dev-support/docker/$f"; done | sha256sum | cut -c1-16)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "repository=${GITHUB_REPOSITORY,,}/gha-build-windows_10" >> "$GITHUB_OUTPUT"
+          echo "Image tag $tag"
+
+      # Looks up apache/hadoop's image anonymously, as it is public, then the
+      # fork's own with the job's token. Any answer but 200 is a miss: the
+      # worst case is an unnecessary image build.
+      - name: Look for the image
+        id: lookup
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          OWN: ${{ steps.tag.outputs.repository }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          accept='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+          lookup() {
+            local repo="$1" token code digest
+            local auth=()
+            if [ "${2:-}" = auth ]; then auth=(-u "${GITHUB_ACTOR}:${GHCR_TOKEN}"); fi
+            token=$(curl -sS --retry 3 "${auth[@]}" "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" | jq -r '.token // empty')
+            if [ -z "$token" ]; then
+              echo "ghcr.io/${repo}: no such package, or no access" >&2
+              return 1
+            fi
+            code=$(curl -sS --retry 3 --head -o /dev/null -D headers.txt -w '%{http_code}' \
+              -H "Authorization: Bearer ${token}" -H "Accept: ${accept}" \
+              "https://ghcr.io/v2/${repo}/manifests/${TAG}") || code=000
+            if [ "$code" != 200 ]; then
+              echo "ghcr.io/${repo}:${TAG}: HTTP ${code}" >&2
+              return 1
+            fi
+            digest=$(tr -d '\r' < headers.txt | awk 'tolower($1) == "docker-content-digest:" { print $2 }')
+            [ -n "$digest" ] || return 1
+            echo "ghcr.io/${repo}@${digest}"
+          }
+          if image=$(lookup apache/hadoop/gha-build-windows_10) || image=$(lookup "$OWN" auth); then
+            echo "Using ${image} (tag ${TAG})"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "image=${image}" >> "$GITHUB_OUTPUT"
+          else
+            echo "No image with tag ${TAG}; this run builds ghcr.io/${OWN}:${TAG}"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  image:
+    name: Build the image
+    needs: resolve
+    if: needs.resolve.outputs.found == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # Windows containers need the classic builder.
+      DOCKER_BUILDKIT: "0"
+      IMAGE_REF: ghcr.io/${{ needs.resolve.outputs.repository }}:${{ needs.resolve.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            dev-support/docker
+            .github/actions/start_windows_docker
+
+      - name: Start Docker
+        timeout-minutes: 15
+        uses: ./.github/actions/start_windows_docker
+
+      - name: Build the image
+        timeout-minutes: 300
+        run: |
+          docker build `
+            --label "org.opencontainers.image.source=$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY" `
+            --label "org.opencontainers.image.revision=$env:GITHUB_SHA" `
+            --tag $env:IMAGE_REF `
+            --file dev-support/docker/Dockerfile_windows_10 `
+            dev-support/docker
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::docker build failed with exit code $LASTEXITCODE"; exit 1 }
+
+      - name: Push the image
+        id: push
+        timeout-minutes: 60
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $env:GHCR_TOKEN | docker login ghcr.io --username $env:GITHUB_ACTOR --password-stdin
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error title=infra::docker login to ghcr.io failed'; exit 1 }
+          docker push $env:IMAGE_REF
+          $rc = $LASTEXITCODE
+          docker logout ghcr.io
+          if ($rc -ne 0) { Write-Host "::error title=infra::docker push failed with exit code $rc"; exit 1 }
+          $image = (docker image inspect $env:IMAGE_REF --format '{{index .RepoDigests 0}}').Trim()
+          Write-Host "Pushed $image"
+          "image=$image" >> $env:GITHUB_OUTPUT
+
+  build:
+    name: Build and test
+    needs: [ resolve, image ]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success'
+      && (needs.image.result == 'success' || needs.image.result == 'skipped')
+    runs-on: windows-2022
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # Pulled by digest: the image that resolve found, or the one image pushed.
+      IMAGE: ${{ needs.image.outputs.image || needs.resolve.outputs.image }}
+    steps:
+      - name: Enable long paths for git
+        run: git config --system core.longpaths true
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Make the work directories
+        run: |
+          $root = if (Test-Path 'D:\') { 'D:\ci' } else { 'C:\ci' }
+          foreach ($d in 'm2', 'out', 'logs') { New-Item -ItemType Directory -Force -Path (Join-Path $root $d) | Out-Null }
+          "M2_DIR=$root\m2" >> $env:GITHUB_ENV
+          "OUT_DIR=$root\out" >> $env:GITHUB_ENV
+          "LOGS=$root\logs" >> $env:GITHUB_ENV
+
+      - name: Start Docker
+        timeout-minutes: 15
+        uses: ./.github/actions/start_windows_docker
+
+      - name: Restore the Maven repository
+        id: m2
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ env.M2_DIR }}
+          key: windows-m2-v1-${{ hashFiles('**/pom.xml') }}
+          restore-keys: windows-m2-v1-
+
+      # The build runs as the image's HadoopBuilder user. Under process
+      # isolation, its access to the mounted directories is checked against
+      # their ACLs on the host, so grant Authenticated Users and Users.
+      - name: Grant the container user access to the mounts
+        run: |
+          $failed = @()
+          foreach ($sid in '*S-1-5-11', '*S-1-5-32-545') {
+            foreach ($dir in $env:M2_DIR, $env:OUT_DIR) {
+              icacls $dir /grant "${sid}:(OI)(CI)M" /Q | Out-Null
+              if ($LASTEXITCODE -ne 0) { $failed += "$dir $sid" }
+            }
+            icacls $env:GITHUB_WORKSPACE /grant "${sid}:(OI)(CI)RX" /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { $failed += "$env:GITHUB_WORKSPACE $sid" }
+          }
+          if ($failed) { Write-Host "::error title=infra::icacls failed for: $($failed -join '; ')"; exit 1 }
+
+      - name: Pull the image
+        timeout-minutes: 45
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $env:GHCR_TOKEN | docker login ghcr.io --username $env:GITHUB_ACTOR --password-stdin
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            docker pull $env:IMAGE
+            $rc = $LASTEXITCODE
+            if ($rc -eq 0) { break }
+            Write-Host "::warning title=infra::Pulling the image failed with exit code $rc (attempt $attempt)"
+            Start-Sleep -Seconds 30
+          }
+          docker logout ghcr.io
+          if ($rc -ne 0) { Write-Host "::error title=infra::Could not pull $env:IMAGE"; exit 1 }
+          "PULL_MINUTES=$([math]::Round($sw.Elapsed.TotalMinutes, 1))" >> $env:GITHUB_ENV
+
+      # Process isolation is faster, but needs a host whose Windows version
+      # can run the image's. Hyper-V isolation runs it on any host.
+      - name: Choose the container isolation
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Continue'
+          docker run --rm --isolation=process $env:IMAGE /c exit 3
+          $rc = $LASTEXITCODE
+          if ($rc -eq 3) {
+            "ISOLATION=process" >> $env:GITHUB_ENV
+            exit 0
+          }
+          Write-Host "::warning title=infra::The image did not start under process isolation (exit code $rc); using Hyper-V isolation, which is slower"
+          docker run --rm --isolation=hyperv --cpu-count 4 $env:IMAGE /c exit 3
+          $rc = $LASTEXITCODE
+          if ($rc -ne 3) { Write-Host "::error title=infra::The image did not start under Hyper-V isolation either (exit code $rc)"; exit 1 }
+          "ISOLATION=hyperv" >> $env:GITHUB_ENV
+          exit 0
+
+      # The step only records the script's exit code. "Check the results"
+      # decides whether the job passes, and runs after a step timeout too.
+      - name: Build Hadoop and run the tests in the container
+        id: build
+        timeout-minutes: 240
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $runArgs = @("--isolation=$env:ISOLATION")
+          if ($env:ISOLATION -eq 'hyperv') {
+            $runArgs += '--cpu-count', '4', '--memory', '12g'
+          } else {
+            $runArgs += '--memory', '14g'
+          }
+          docker run --rm @runArgs `
+            --volume "$($env:GITHUB_WORKSPACE):C:\src:ro" `
+            --volume "$($env:M2_DIR):C:\Users\HadoopBuilder\.m2\repository" `
+            --volume "$($env:OUT_DIR):C:\out" `
+            $env:IMAGE /c C:\src\dev-support\bin\win-ci-build.cmd 2>&1 |
+            Tee-Object -FilePath (Join-Path $env:LOGS 'container.log')
+          $rc = $LASTEXITCODE
+          Write-Host "win-ci-build.cmd exited with $rc"
+          "CONTAINER_RC=$rc" >> $env:GITHUB_ENV
+          exit 0
+
+      # After a step timeout the container keeps running without its client.
+      - name: Stop leftover containers
+        if: always()
+        timeout-minutes: 5
+        run: |
+          $ids = @(docker ps -q 2>$null)
+          if ($ids) { docker stop --time 30 @ids | Out-Null }
+          exit 0
+
+      # Guards against a green run that tested nothing: the distribution must
+      # contain the native binaries, the smoke test must log that hadoop.dll
+      # loaded, and every listed test class must have run tests.
+      - name: Check the results
+        if: always() && steps.build.outcome != 'skipped'
+        run: |
+          $problems = @()
+          if ($env:CONTAINER_RC -ne '0') { $problems += "win-ci-build.cmd exited with '$env:CONTAINER_RC' (10 build, 20 smoke test, 30 unit tests)" }
+
+          $bin = Join-Path $env:OUT_DIR 'bin'
+          $inDist = @(Get-ChildItem -Path $bin -Recurse -File -Include winutils.exe, hadoop.dll, hdfs.dll -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\hadoop-dist\\target\\hadoop-[^\\]+\\' })
+          $missing = @('winutils.exe', 'hadoop.dll', 'hdfs.dll' | Where-Object { $_ -notin $inDist.Name })
+          if ($missing) { $problems += "not in the distribution: $($missing -join ', ')" }
+
+          $reports = Join-Path $env:OUT_DIR 'reports'
+          $smoke = Get-ChildItem -Path $reports -Recurse -File -Filter 'TEST-org.apache.hadoop.fs.TestHdfsNativeCodeLoader.xml' -ErrorAction SilentlyContinue | Select-Object -First 1
+          # The test passes without loading anything when -Drequire.test.libhadoop
+          # does not reach it, so look for its log line too.
+          $loaded = $smoke -and [bool](Get-ChildItem -Path $smoke.DirectoryName -File -Filter '*TestHdfsNativeCodeLoader*' |
+            Select-String -SimpleMatch 'TestHdfsNativeCodeLoader: libhadoop.so is loaded' -List)
+          if (-not $loaded) { $problems += 'the native smoke test did not log that hadoop.dll loaded' }
+
+          $expected = 'TestHdfsNativeCodeLoader', 'TestWinUtils', 'TestNativeIO', 'TestNativeCrc32', 'TestShell', 'TestFileUtil',
+            'TestLocalFileSystem', 'TestPath', 'TestPathData', 'TestFsShellCopy', 'TestSymlinkLocalFSFileSystem',
+            'TestAtomicFileOutputStream', 'TestWindowsBasedProcessTree'
+          $rows = @()
+          $seen = @()
+          foreach ($r in (Get-ChildItem -Path $reports -Recurse -File -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            try { $s = ([xml](Get-Content -Raw $r.FullName)).testsuite } catch { continue }
+            if (-not $s) { continue }
+            # A class whose tests were all skipped did not run.
+            if ([int]$s.tests - [int]$s.skipped -gt 0) { $seen += ($s.name -split '\.')[-1] }
+            $rows += "| $($s.name) | $([int]$s.tests) | $([int]$s.failures) | $([int]$s.errors) | $([int]$s.skipped) |"
+          }
+          $notRun = @($expected | Where-Object { $_ -notin $seen })
+          if ($notRun) { $problems += "no tests ran in: $($notRun -join ', ')" }
+
+          $md = @('### Build (Windows)', '',
+            "Image ``$env:IMAGE``, pulled in $env:PULL_MINUTES min, $env:ISOLATION isolation.", '',
+            '| Test class | Tests | Failures | Errors | Skipped |', '|---|---|---|---|---|') + $rows
+          $timeline = Join-Path $env:OUT_DIR 'timeline.txt'
+          if (Test-Path $timeline) { $md += '', '```'; $md += @(Get-Content $timeline); $md += '```' }
+          if ($problems) { $md += '', "**Failed:** $($problems -join '; ')" }
+          $md -join "`n" >> $env:GITHUB_STEP_SUMMARY
+
+          if ($problems) { Write-Host "::error::$($problems -join '; ')"; exit 1 }
+          Write-Host 'The build, the native binaries, the smoke test and the Windows unit tests passed'
+
+      - name: Upload logs and test reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: build-windows-attempt${{ github.run_attempt }}
+          path: |
+            ${{ env.LOGS }}
+            ${{ env.OUT_DIR }}
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # Saves the repository only after the Maven build completed (exit codes
+      # 0, 20 and 30). Hadoop's own snapshots are dropped, so the cache never
+      # serves stale ones. format() keeps the comparison a string one: GitHub
+      # turns null, '' and '0' all into the number 0.
+      - name: Prune the Maven repository
+        id: prune
+        if: >-
+          !cancelled() && steps.m2.outputs.cache-hit != 'true'
+          && contains(fromJSON('["0", "20", "30"]'), format('{0}', env.CONTAINER_RC))
+        run: |
+          $hadoop = Join-Path $env:M2_DIR 'org\apache\hadoop'
+          @(Get-ChildItem -Path $hadoop -Directory -Recurse -Filter '*-SNAPSHOT' -ErrorAction SilentlyContinue) |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          $bytes = (Get-ChildItem -Path $env:M2_DIR -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+          $mb = [math]::Round([double]$bytes / 1MB)
+          Write-Host "Maven repository to save: $mb MB"
+          if ($mb -lt 500) {
+            Write-Host "::warning::Only $mb MB in the Maven repository; not saving it"
+            'save=false' >> $env:GITHUB_OUTPUT
+          } else {
+            'save=true' >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Save the Maven repository
+        if: ${{ !cancelled() && steps.prune.outputs.save == 'true' }}
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ env.M2_DIR }}
+          key: ${{ steps.m2.outputs.cache-primary-key }}
