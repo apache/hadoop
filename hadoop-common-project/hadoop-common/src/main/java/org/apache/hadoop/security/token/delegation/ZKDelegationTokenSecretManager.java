@@ -670,10 +670,9 @@ public abstract class ZKDelegationTokenSecretManager<TokenIdent extends Abstract
 
   @Override
   protected DelegationTokenInformation getTokenInfo(TokenIdent ident) {
-    // First check if I have this..
     DelegationTokenInformation tokenInfo = currentTokens.get(ident);
-    // Then query ZK
-    if (tokenInfo == null) {
+    // A peer may have renewed the token since our last cache update.
+    if (tokenInfo == null || tokenInfo.getRenewDate() < now()) {
       try {
         tokenInfo = getTokenInfoFromZK(ident);
         if (tokenInfo != null) {
