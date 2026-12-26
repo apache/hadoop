@@ -1004,7 +1004,7 @@ public class SimulatedFSDataset implements FsDatasetSpi<FsVolumeSpi> {
       if (binfo == null) {
         return null;
       }
-      return new Block(blkid, binfo.getGenerationStamp(), binfo.getNumBytes());
+      return new Block(blkid, binfo.getNumBytes(), binfo.getGenerationStamp());
     } catch (IOException ioe) {
       return null;
     }
