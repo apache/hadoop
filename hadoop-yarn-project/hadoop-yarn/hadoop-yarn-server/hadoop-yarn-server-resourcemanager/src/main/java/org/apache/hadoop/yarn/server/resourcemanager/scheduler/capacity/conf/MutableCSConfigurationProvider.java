@@ -47,7 +47,14 @@ public class MutableCSConfigurationProvider implements CSConfigurationProvider,
   public static final Logger LOG =
       LoggerFactory.getLogger(MutableCSConfigurationProvider.class);
 
+  private static final int MAX_INIT_RETRIES = 3;
+  // A failed transition to active sends the RM to standby, and the election
+  // retries it. The reload runs on the elector thread, under the AdminService
+  // monitor, so it re-initializes the store only once.
+  private static final int MAX_RELOAD_REINITS = 1;
+
   private Configuration schedConf;
+  private Configuration yarnConf;
   private Configuration oldConf;
   private YarnConfigurationStore confStore;
   private ConfigurationMutationACLPolicy aclMutationPolicy;
@@ -72,6 +79,7 @@ public class MutableCSConfigurationProvider implements CSConfigurationProvider,
   public void init(Configuration config) throws IOException {
     this.confStore = YarnConfigurationStoreFactory.getStore(config);
     initializeSchedConf();
+    this.yarnConf = config;
     try {
       confStore.initialize(config, schedConf, rmContext);
       confStore.checkVersion();
@@ -80,10 +88,41 @@ public class MutableCSConfigurationProvider implements CSConfigurationProvider,
     }
     // After initializing confStore, the store may already have an existing
     // configuration. Use this one.
-    schedConf = confStore.retrieve();
+    schedConf = retrieveOrReinitialize(MAX_INIT_RETRIES);
     this.aclMutationPolicy = ConfigurationMutationACLPolicyFactory
         .getPolicy(config);
     aclMutationPolicy.init(config, rmContext);
+  }
+
+  /**
+   * Retrieves the configuration from the store. The store may have been
+   * removed concurrently (e.g. by a format command), so it is re-initialized
+   * up to maxReinits times before giving up.
+   */
+  private Configuration retrieveOrReinitialize(int maxReinits)
+      throws IOException {
+    Configuration retrieved = confStore.retrieve();
+    for (int attempt = 1; retrieved == null && attempt <= maxReinits;
+        attempt++) {
+      LOG.warn("The configuration store returned no scheduler configuration "
+          + "(see the preceding error), probably because it was removed "
+          + "concurrently. Re-initializing the store, which is seeded from {} "
+          + "if it is absent. (Attempt {} of {})",
+          YarnConfiguration.CS_CONFIGURATION_FILE, attempt, maxReinits);
+      try {
+        confStore.initialize(yarnConf, loadInitSchedConf(), rmContext);
+        confStore.checkVersion();
+      } catch (Exception e) {
+        throw new IOException(e);
+      }
+      retrieved = confStore.retrieve();
+    }
+    if (retrieved == null) {
+      throw new IOException("The configuration store returned no scheduler "
+          + "configuration after " + maxReinits + " re-initialization"
+          + (maxReinits == 1 ? "" : "s") + "; see the preceding errors.");
+    }
+    return retrieved;
   }
 
   @Override
@@ -172,14 +211,19 @@ public class MutableCSConfigurationProvider implements CSConfigurationProvider,
   }
 
   private void initializeSchedConf() {
+    this.schedConf = loadInitSchedConf();
+  }
+
+  private Configuration loadInitSchedConf() {
     Configuration initialSchedConf = getInitSchedulerConfig();
-    this.schedConf = new Configuration(false);
+    Configuration initConf = new Configuration(false);
     // We need to explicitly set the key-values in schedConf, otherwise
     // these configuration keys cannot be deleted when
     // configuration is reloaded.
     for (Map.Entry<String, String> kv : initialSchedConf) {
-      schedConf.set(kv.getKey(), kv.getValue());
+      initConf.set(kv.getKey(), kv.getValue());
     }
+    return initConf;
   }
 
   @Override
@@ -213,11 +257,13 @@ public class MutableCSConfigurationProvider implements CSConfigurationProvider,
 
   @Override
   public void reloadConfigurationFromStore() throws Exception {
-    formatLock.readLock().lock();
+    // The write lock is needed, because this may re-initialize the store
+    // like format and revert do.
+    formatLock.writeLock().lock();
     try {
-      schedConf = confStore.retrieve();
+      schedConf = retrieveOrReinitialize(MAX_RELOAD_REINITS);
     } finally {
-      formatLock.readLock().unlock();
+      formatLock.writeLock().unlock();
     }
   }
 }
