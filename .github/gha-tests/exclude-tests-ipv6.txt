@@ -44,7 +44,6 @@
 **/org/apache/hadoop/hdfs/TestFileCreation.java
 **/org/apache/hadoop/hdfs/TestMaintenanceWithStriped.java
 **/org/apache/hadoop/hdfs/TestSlowDatanodeReport.java
-**/org/apache/hadoop/hdfs/TestViewDistributedFileSystem.java
 **/org/apache/hadoop/hdfs/qjournal/client/TestIPCLoggerChannel.java
 **/org/apache/hadoop/hdfs/qjournal/server/TestJournalNodeRespectsBindHostKeys.java
 **/org/apache/hadoop/hdfs/server/blockmanagement/TestHostFileManager.java
@@ -67,6 +66,7 @@
 **/org/apache/hadoop/hdfs/server/namenode/TestNameNodeRespectsBindHostKeys.java
 **/org/apache/hadoop/hdfs/server/namenode/TestNameNodeRpcServer.java
 **/org/apache/hadoop/hdfs/server/namenode/TestNetworkTopologyServlet.java
+**/org/apache/hadoop/hdfs/server/sps/TestExternalStoragePolicySatisfier.java
 **/org/apache/hadoop/hdfs/tools/TestDFSAdmin.java
 **/org/apache/hadoop/hdfs/tools/TestDFSZKFailoverController.java
 **/org/apache/hadoop/hdfs/web/TestWebHdfsTokens.java
