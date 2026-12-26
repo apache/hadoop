@@ -20,6 +20,7 @@ package org.apache.hadoop.util;
 
 import org.apache.hadoop.io.erasurecode.ErasureCodeNative;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.crypto.OpensslAesCtrCryptoCodec;
 import org.apache.hadoop.crypto.OpensslCipher;
 import org.apache.hadoop.io.compress.bzip2.Bzip2Factory;
 import org.apache.hadoop.io.compress.zlib.ZlibFactory;
@@ -106,6 +107,12 @@ public class NativeLibraryChecker {
       } else {
         openSslDetail = OpensslCipher.getLibraryName();
         openSslLoaded = true;
+        String selfTestFailure =
+            OpensslAesCtrCryptoCodec.getSelfTestFailureReason();
+        if (selfTestFailure != null) {
+          openSslLoaded = false;
+          openSslDetail += " (" + selfTestFailure + ")";
+        }
       }
 
       if (bzip2Loaded) {

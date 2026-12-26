@@ -3771,6 +3771,11 @@ are idle beyond the keepalive window.
   <description>
     Comma-separated list of crypto codec implementations for AES/CTR/NoPadding.
     The first implementation will be used if available, others are fallbacks.
+    The OpenSSL codec runs a one-time known-answer self-test. If it fails, the
+    codec is skipped with one WARN and the next listed codec is used. To fail
+    instead of falling back, list only
+    org.apache.hadoop.crypto.OpensslAesCtrCryptoCodec; encryption then fails
+    with an error saying that no codec is available.
   </description>
 </property>
 

@@ -291,7 +291,7 @@ public class KeyProviderCryptoExtension extends
           "No KeyVersion exists for key '%s' ", encryptionKeyName);
       // Generate random bytes for new key and IV
 
-      CryptoCodec cc = CryptoCodec.getInstance(keyProvider.getConf());
+      CryptoCodec cc = CryptoCodec.getInstanceOrThrow(keyProvider.getConf());
       try {
         final byte[] newKey = new byte[encryptionKey.getMaterial().length];
         cc.generateSecureRandom(newKey);
@@ -343,7 +343,7 @@ public class KeyProviderCryptoExtension extends
       }
 
       final KeyVersion dek = decryptEncryptedKey(ekv);
-      final CryptoCodec cc = CryptoCodec.getInstance(keyProvider.getConf());
+      final CryptoCodec cc = CryptoCodec.getInstanceOrThrow(keyProvider.getConf());
       try {
         final Encryptor encryptor = cc.createEncryptor();
         return generateEncryptedKey(encryptor, ekNow, dek.getMaterial(),
@@ -360,7 +360,7 @@ public class KeyProviderCryptoExtension extends
       KeyVersion ekNow = null;
       Decryptor decryptor = null;
       Encryptor encryptor = null;
-      try (CryptoCodec cc = CryptoCodec.getInstance(keyProvider.getConf())) {
+      try (CryptoCodec cc = CryptoCodec.getInstanceOrThrow(keyProvider.getConf())) {
         decryptor = cc.createDecryptor();
         encryptor = cc.createEncryptor();
         ListIterator<EncryptedKeyVersion> iter = ekvs.listIterator();
@@ -449,7 +449,7 @@ public class KeyProviderCryptoExtension extends
           KeyProviderCryptoExtension.EEK,
           encryptedKeyVersion.getEncryptedKeyVersion().getVersionName());
 
-      try (CryptoCodec cc = CryptoCodec.getInstance(keyProvider.getConf())) {
+      try (CryptoCodec cc = CryptoCodec.getInstanceOrThrow(keyProvider.getConf())) {
         final Decryptor decryptor = cc.createDecryptor();
         return decryptEncryptedKey(decryptor, encryptionKey,
             encryptedKeyVersion);

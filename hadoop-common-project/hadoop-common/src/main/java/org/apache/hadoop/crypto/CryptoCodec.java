@@ -18,6 +18,7 @@
 package org.apache.hadoop.crypto;
 
 import java.io.Closeable;
+import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.List;
 
@@ -100,6 +101,48 @@ public abstract class CryptoCodec implements Configurable, Closeable {
     String name = conf.get(HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_KEY, 
         HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_DEFAULT);
     return getInstance(conf, CipherSuite.convert(name));
+  }
+
+  /**
+   * Get crypto codec for specified algorithm/mode/padding, failing if none
+   * of the configured codecs is available.
+   *
+   * @param conf
+   *          the configuration
+   * @param cipherSuite
+   *          algorithm/mode/padding
+   * @return CryptoCodec the codec object, never null.
+   * @throws IOException if no configured crypto codec is available for the
+   *         cipher suite.
+   */
+  public static CryptoCodec getInstanceOrThrow(Configuration conf,
+      CipherSuite cipherSuite) throws IOException {
+    CryptoCodec codec = getInstance(conf, cipherSuite);
+    if (codec == null) {
+      throw new IOException("No crypto codec is available for cipher suite "
+          + cipherSuite.getName() + ". Check the codecs configured in "
+          + HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_KEY_PREFIX
+          + cipherSuite.getConfigSuffix() + " and their log messages.");
+    }
+    return codec;
+  }
+
+  /**
+   * Get crypto codec for algorithm/mode/padding in config value
+   * hadoop.security.crypto.cipher.suite, failing if none of the configured
+   * codecs is available.
+   *
+   * @param conf
+   *          the configuration
+   * @return CryptoCodec the codec object, never null.
+   * @throws IOException if no configured crypto codec is available for the
+   *         cipher suite.
+   */
+  public static CryptoCodec getInstanceOrThrow(Configuration conf)
+      throws IOException {
+    String name = conf.get(HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_KEY,
+        HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_DEFAULT);
+    return getInstanceOrThrow(conf, CipherSuite.convert(name));
   }
 
   private static List<Class<? extends CryptoCodec>> getCodecClasses(
