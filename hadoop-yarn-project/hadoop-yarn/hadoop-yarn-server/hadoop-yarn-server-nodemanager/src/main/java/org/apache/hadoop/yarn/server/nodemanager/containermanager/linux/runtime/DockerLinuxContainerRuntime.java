@@ -280,6 +280,7 @@ public class DockerLinuxContainerRuntime extends OCIContainerRuntime {
   private int userRemappingUidThreshold;
   private int userRemappingGidThreshold;
   private Set<String> capabilities;
+  private boolean sameImagePullSerializationEnabled;
   private boolean delayedRemovalAllowed;
   private Set<String> defaultROMounts = new HashSet<>();
   private Set<String> defaultRWMounts = new HashSet<>();
@@ -359,6 +360,9 @@ public class DockerLinuxContainerRuntime extends OCIContainerRuntime {
         YarnConfiguration.NM_DOCKER_IMAGE_NAME, "");
     defaultImageUpdate = conf.getBoolean(
         YarnConfiguration.NM_DOCKER_IMAGE_UPDATE, false);
+    sameImagePullSerializationEnabled = conf.getBoolean(
+        YarnConfiguration.NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED,
+        YarnConfiguration.DEFAULT_NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED);
     allowedNetworks.addAll(Arrays.asList(
         conf.getTrimmedStrings(
             YarnConfiguration.NM_DOCKER_ALLOWED_CONTAINER_NETWORKS,
@@ -1228,6 +1232,10 @@ public class DockerLinuxContainerRuntime extends OCIContainerRuntime {
 
   public void pullImageFromRemote(String containerIdStr, String imageName)
       throws ContainerExecutionException {
+    if (!sameImagePullSerializationEnabled) {
+      doPullImageFromRemote(containerIdStr, imageName);
+      return;
+    }
     ImagePullLock imagePullLock = acquireImagePullLock(imageName);
     try {
       synchronized (imagePullLock) {

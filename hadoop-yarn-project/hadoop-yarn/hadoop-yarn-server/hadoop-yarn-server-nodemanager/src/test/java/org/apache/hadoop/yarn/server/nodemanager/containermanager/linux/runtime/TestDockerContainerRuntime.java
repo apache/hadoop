@@ -62,6 +62,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -708,6 +709,8 @@ public class TestDockerContainerRuntime {
   public void testConcurrentPullsForSameImageAreSerialized()
       throws Exception {
     initHttps(false);
+    conf.setBoolean(
+        YarnConfiguration.NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED, true);
     DockerLinuxContainerRuntime runtime =
         new DockerLinuxContainerRuntime(mockExecutor, mockCGroupsHandler);
     runtime.initialize(conf, nmContext);
@@ -766,10 +769,21 @@ public class TestDockerContainerRuntime {
     assertEquals(0, runtime.getImagePullLockCount());
   }
 
-  @Test
-  public void testConcurrentPullsForDifferentImagesRunInParallel()
-      throws Exception {
+  @ParameterizedTest(name = "serialization={0}, secondImage={1}")
+  @CsvSource({
+      "default, busybox:latest",
+      "false, busybox:latest",
+      "false, alpine:latest",
+      "true, alpine:latest"
+  })
+  public void testConcurrentImagePullsRunInParallel(String serialization,
+      String secondImage) throws Exception {
     initHttps(false);
+    if (!"default".equals(serialization)) {
+      conf.setBoolean(
+          YarnConfiguration.NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED,
+          Boolean.parseBoolean(serialization));
+    }
     DockerLinuxContainerRuntime runtime =
         new DockerLinuxContainerRuntime(mockExecutor, mockCGroupsHandler);
     runtime.initialize(conf, nmContext);
@@ -805,7 +819,7 @@ public class TestDockerContainerRuntime {
     });
     Thread secondPullThread = new Thread(() -> {
       try {
-        runtime.pullImageFromRemote(containerIdStr, "alpine:latest");
+        runtime.pullImageFromRemote(containerIdStr, secondImage);
       } catch (Throwable t) {
         secondFailure.set(t);
       }
@@ -831,6 +845,8 @@ public class TestDockerContainerRuntime {
   @Test
   public void testImagePullLockIsReleasedAfterFailure() throws Exception {
     initHttps(false);
+    conf.setBoolean(
+        YarnConfiguration.NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED, true);
     DockerLinuxContainerRuntime runtime =
         new DockerLinuxContainerRuntime(mockExecutor, mockCGroupsHandler);
     runtime.initialize(conf, nmContext);
