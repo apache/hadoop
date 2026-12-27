@@ -46,6 +46,7 @@ import org.apache.hadoop.mapred.OutputCollector;
 import org.apache.hadoop.mapred.RecordReader;
 import org.apache.hadoop.mapred.Reducer;
 import org.apache.hadoop.mapred.Reporter;
+import org.apache.hadoop.mapred.Counters;
 import org.apache.hadoop.mapred.TextOutputFormat;
 import org.apache.hadoop.util.ToolRunner;
 import org.slf4j.Logger;
@@ -64,6 +65,22 @@ import org.slf4j.LoggerFactory;
  */
 public class LoadGeneratorMR extends LoadGenerator {
   public static final Logger LOG = LoggerFactory.getLogger(LoadGenerator.class);
+
+  // Counter group and name constants for MapReduce performance metrics
+  private static final String COUNTER_GROUP = "org.apache.hadoop.fs.loadGenerator";
+  private static final String COUNTER_OPEN_EXEC_TIME = "LG_OPEN_EXEC_TIME";
+  private static final String COUNTER_NUMOPS_OPEN = "LG_NUMOPS_OPEN";
+  private static final String COUNTER_LIST_EXEC_TIME = "LG_LIST_EXEC_TIME";
+  private static final String COUNTER_NUMOPS_LIST = "LG_NUMOPS_LIST";
+  private static final String COUNTER_DELETE_EXEC_TIME = "LG_DELETE_EXEC_TIME";
+  private static final String COUNTER_NUMOPS_DELETE = "LG_NUMOPS_DELETE";
+  private static final String COUNTER_CREATE_EXEC_TIME = "LG_CREATE_EXEC_TIME";
+  private static final String COUNTER_NUMOPS_CREATE = "LG_NUMOPS_CREATE";
+  private static final String COUNTER_WRITE_CLOSE_EXEC_TIME = "LG_WRITE_CLOSE_EXEC_TIME";
+  private static final String COUNTER_NUMOPS_WRITE_CLOSE = "LG_NUMOPS_WRITE_CLOSE";
+  private static final String COUNTER_TOTAL_OPS = "LG_TOTAL_OPS";
+  private static final String COUNTER_ELAPSED_TIME = "LG_ELAPSED_TIME";
+
   private static int numMapTasks = 1;
   private String mrOutDir;
   
@@ -72,18 +89,18 @@ public class LoadGeneratorMR extends LoadGenerator {
 		  + "-mr <numMapJobs> <outputDir> [MUST be first 3 args] \n" + USAGE_ARGS ;
   
   // Constant "keys" used to communicate between map and reduce
-  final private static Text OPEN_EXECTIME = new Text("OpenExecutionTime");
-  final private static Text NUMOPS_OPEN = new Text("NumOpsOpen");
-  final private static Text LIST_EXECTIME = new Text("ListExecutionTime");
-  final private static Text NUMOPS_LIST = new Text("NumOpsList");
-  final private static Text DELETE_EXECTIME = new Text("DeletionExecutionTime");
-  final private static Text NUMOPS_DELETE = new Text("NumOpsDelete");
-  final private static Text CREATE_EXECTIME = new Text("CreateExecutionTime");
-  final private static Text NUMOPS_CREATE = new Text("NumOpsCreate");
-  final private static Text WRITE_CLOSE_EXECTIME = new Text("WriteCloseExecutionTime");
-  final private static Text NUMOPS_WRITE_CLOSE = new Text("NumOpsWriteClose");
-  final private static Text ELAPSED_TIME = new Text("ElapsedTime");
-  final private static Text TOTALOPS = new Text("TotalOps");
+  public static final Text OPEN_EXECTIME = new Text("OpenExecutionTime");
+  public static final Text NUMOPS_OPEN = new Text("NumOpsOpen");
+  public static final Text LIST_EXECTIME = new Text("ListExecutionTime");
+  public static final Text NUMOPS_LIST = new Text("NumOpsList");
+  public static final Text DELETE_EXECTIME = new Text("DeleteExecutionTime");
+  public static final Text NUMOPS_DELETE = new Text("NumOpsDelete");
+  public static final Text CREATE_EXECTIME = new Text("CreateExecutionTime");
+  public static final Text NUMOPS_CREATE = new Text("NumOpsCreate");
+  public static final Text WRITE_CLOSE_EXECTIME = new Text("WriteCloseExecutionTime");
+  public static final Text NUMOPS_WRITE_CLOSE = new Text("NumOpsWriteClose");
+  public static final Text ELAPSED_TIME = new Text("ElapsedTime");
+  public static final Text TOTALOPS = new Text("TotalOps");
   
   // Config keys to pass args from Main to the Job
   final private static String LG_ROOT = "LG.root";
@@ -344,7 +361,38 @@ public class LoadGeneratorMR extends LoadGenerator {
         progressThread.keepGoing = false;
         progressThread.join();
 
-        // Send results to Reducer
+        // Increment counters for each operation type
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_OPEN_EXEC_TIME,
+            (long) executionTime[OPEN]);
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_NUMOPS_OPEN,
+            (long) numOfOps[OPEN]);
+
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_LIST_EXEC_TIME,
+            (long) executionTime[LIST]);
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_NUMOPS_LIST,
+            (long) numOfOps[LIST]);
+
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_DELETE_EXEC_TIME,
+            (long) executionTime[DELETE]);
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_NUMOPS_DELETE,
+            (long) numOfOps[DELETE]);
+
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_CREATE_EXEC_TIME,
+            (long) executionTime[CREATE]);
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_NUMOPS_CREATE,
+            (long) numOfOps[CREATE]);
+
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_WRITE_CLOSE_EXEC_TIME,
+            (long) executionTime[WRITE_CLOSE]);
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_NUMOPS_WRITE_CLOSE,
+            (long) numOfOps[WRITE_CLOSE]);
+
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_TOTAL_OPS,
+            (long) totalOps);
+        reporter.incrCounter(COUNTER_GROUP, COUNTER_ELAPSED_TIME,
+            (long) totalTime);
+
+        // Send results to Reducer (for backward compatibility)
         output.collect(OPEN_EXECTIME,
             new IntWritable((int) executionTime[OPEN]));
         output.collect(NUMOPS_OPEN, new IntWritable((int) numOfOps[OPEN]));
@@ -412,8 +460,13 @@ public class LoadGeneratorMR extends LoadGenerator {
 
   public static class ReducerThatCollectsLGdata extends MapReduceBase implements
       Reducer<Text, IntWritable, Text, IntWritable> {
-    private IntWritable result = new IntWritable();
-    private JobConf jobConf;
+    IntWritable result = new IntWritable();
+    JobConf jobConf;
+    // Make these fields accessible for testing
+    int[] executionTime = new int[LoadGenerator.TOTAL_OP_TYPES];
+    int[] numOfOps = new int[LoadGenerator.TOTAL_OP_TYPES];
+    int totalOps = 0;
+    int totalTime = 0;
     
     @Override
     public void configure(JobConf job) {
@@ -462,18 +515,47 @@ public class LoadGeneratorMR extends LoadGenerator {
 
     @Override
     public void close() throws IOException {
+      // Note: In old Hadoop mapred API, Reducer.close() cannot reliably access Counters
+      // The counters are aggregated at the Task level, not accessible from Reducer
+      // We output the aggregated results from reduce() to console and file
+
+      System.out.println("\n========== Aggregated Performance Metrics ==========");
+      System.out.println("Open Operations:");
+      System.out.println("  Execution Time: " + executionTime[OPEN] + " ms");
+      System.out.println("  Number of Operations: " + numOfOps[OPEN]);
+
+      System.out.println("\nList Operations:");
+      System.out.println("  Execution Time: " + executionTime[LIST] + " ms");
+      System.out.println("  Number of Operations: " + numOfOps[LIST]);
+
+      System.out.println("\nDelete Operations:");
+      System.out.println("  Execution Time: " + executionTime[DELETE] + " ms");
+      System.out.println("  Number of Operations: " + numOfOps[DELETE]);
+
+      System.out.println("\nCreate Operations:");
+      System.out.println("  Execution Time: " + executionTime[CREATE] + " ms");
+      System.out.println("  Number of Operations: " + numOfOps[CREATE]);
+
+      System.out.println("\nWrite+Close Operations:");
+      System.out.println("  Execution Time: " + executionTime[WRITE_CLOSE] + " ms");
+      System.out.println("  Number of Operations: " + numOfOps[WRITE_CLOSE]);
+
+      System.out.println("\nTotal Operations: " + totalOps);
+      System.out.println("Total Elapsed Time: " + totalTime + " ms");
+      System.out.println("==================================================\n");
+
       // Output the result to a file Results in the output dir
       FileContext fc;
       try {
         fc = FileContext.getFileContext(jobConf);
       } catch (IOException ioe) {
-        System.err.println("Can not initialize the file system: " + 
+        System.err.println("Can not initialize the file system: " +
             ioe.getLocalizedMessage());
         return;
       }
       FSDataOutputStream o = fc.create(FileOutputFormat.getTaskOutputPath(jobConf, "Results"),
           EnumSet.of(CreateFlag.CREATE));
-         
+
       PrintStream out = new PrintStream(o);
       printResults(out);
       out.close();
