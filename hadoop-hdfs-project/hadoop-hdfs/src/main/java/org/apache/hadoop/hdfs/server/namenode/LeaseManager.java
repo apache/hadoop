@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.SortedMap;
@@ -447,7 +448,7 @@ public class LeaseManager {
   class Lease {
     private final String holder;
     private long lastUpdate;
-    private final HashSet<Long> files = new HashSet<>();
+    private final LinkedHashSet<Long> files = new LinkedHashSet<>();
 
     /** Only LeaseManager object can create a lease */
     private Lease(String h) {
@@ -478,6 +479,12 @@ public class LeaseManager {
 
     boolean removeFile(long inodeId) {
       return files.remove(inodeId);
+    }
+
+    void moveFileToEnd(long inodeId) {
+      if (files.size() > 1 && files.remove(inodeId)) {
+        files.add(inodeId);
+      }
     }
 
     @Override
@@ -595,7 +602,7 @@ public class LeaseManager {
       FSDirectory fsd = fsnamesystem.getFSDirectory();
       String p = null;
       String newHolder = getInternalLeaseHolder();
-      for(Long id : leaseINodeIds) {
+      for (Long id : leaseINodeIds) {
         try {
           INodesInPath iip = INodesInPath.fromINode(fsd.getInode(id));
           p = iip.getPath();
@@ -607,28 +614,28 @@ public class LeaseManager {
           if (fsnamesystem.isFileDeleted(lastINode)) {
             // INode referred by the lease could have been deleted.
             removeLease(lastINode.getId());
-            continue;
-          }
-          boolean completed = false;
-          try {
-            completed = fsnamesystem.internalReleaseLease(
-                leaseToCheck, p, iip, newHolder);
-          } catch (IOException e) {
-            LOG.warn("Cannot release the path {} in the lease {}. It will be "
-                + "retried.", p, leaseToCheck, e);
-            continue;
-          }
-          if (LOG.isDebugEnabled()) {
-            if (completed) {
-              LOG.debug("Lease recovery for inode {} is complete. File closed"
-                  + ".", id);
-            } else {
-              LOG.debug("Started block recovery {} lease {}", p, leaseToCheck);
+          } else {
+            try {
+              boolean completed = fsnamesystem.internalReleaseLease(
+                  leaseToCheck, p, iip, newHolder);
+              if (LOG.isDebugEnabled()) {
+                if (completed) {
+                  LOG.debug("Lease recovery for inode {} is complete. File "
+                      + "closed.", id);
+                } else {
+                  LOG.debug("Started block recovery {} lease {}", p,
+                      leaseToCheck);
+                }
+              }
+              // If a lease recovery happened, we need to sync later.
+              if (!needSync && !completed) {
+                needSync = true;
+              }
+            } catch (IOException e) {
+              LOG.warn("Cannot release the path {} in the lease {}. It will be "
+                  + "retried.", p, leaseToCheck, e);
+              leaseToCheck.moveFileToEnd(id);
             }
-          }
-          // If a lease recovery happened, we need to sync later.
-          if (!needSync && !completed) {
-            needSync = true;
           }
         } catch (IOException e) {
           LOG.warn("Removing lease with an invalid path: {},{}", p,
