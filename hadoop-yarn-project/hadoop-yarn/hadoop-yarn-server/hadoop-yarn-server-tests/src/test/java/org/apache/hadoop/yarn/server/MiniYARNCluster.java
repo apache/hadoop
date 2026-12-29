@@ -296,7 +296,8 @@ public class MiniYARNCluster extends CompositeService {
     }
 
     conf.setBoolean(YarnConfiguration.IS_MINI_YARN_CLUSTER, true);
-    if (Boolean.getBoolean("java.net.preferIPv6Addresses")) {
+    if (!Boolean.getBoolean("java.net.preferIPv4Stack")
+        && Boolean.getBoolean("java.net.preferIPv6Addresses")) {
       // Let containers inherit the IPv6 JVM options set by the ipv6-test Maven profile.
       conf.set(YarnConfiguration.NM_ENV_WHITELIST,
           conf.get(YarnConfiguration.NM_ENV_WHITELIST,

@@ -41,7 +41,6 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.reflect.Method;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
@@ -611,7 +610,8 @@ public class TestDistributedFileSystem {
         // alias or ip address that points to the interface that NameNode
         // is listening on. In this case, it is localhost.
         String uri = "hdfs://" + NetUtils.getHostPortString(
-            InetAddress.getLoopbackAddress().getHostAddress(), cluster.getNameNodePort()) +
+            cluster.getNameNode().getNameNodeAddress().getAddress().getHostAddress(),
+            cluster.getNameNodePort()) +
                       "/test/ipAddress/file";
         Path path = new Path(uri);
         FileSystem fs = FileSystem.get(path.toUri(), conf);
