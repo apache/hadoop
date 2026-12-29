@@ -1236,9 +1236,9 @@ public class TestNodeStatusUpdater extends NodeManagerTestBase {
 
     YarnConfiguration conf = createNMConfig();
     nm.init(conf);
+    // Do not wait for STARTED: the first heartbeat returns SHUTDOWN, so the NM
+    // may stop right after start() returns, before the test checks its state.
     nm.start();
-    GenericTestUtils.waitFor(() -> nm.getServiceState() == STATE.STARTED,
-        20, 10000);
     GenericTestUtils.waitFor(
         () -> nm.getServiceState() != STATE.STARTED || heartBeatID.get() >= 1,
         50, 20000);
@@ -1263,9 +1263,9 @@ public class TestNodeStatusUpdater extends NodeManagerTestBase {
     YarnConfiguration conf = createNMConfig();
     nm.init(conf);
     assertEquals(STATE.INITED, nm.getServiceState());
+    // Do not wait for STARTED: the first heartbeat returns SHUTDOWN, so the NM
+    // may stop right after start() returns, before the test checks its state.
     nm.start();
-    GenericTestUtils.waitFor(() -> nm.getServiceState() == STATE.STARTED,
-        20, 10000);
     GenericTestUtils.waitFor(
         () -> {
           if (nm.getServiceState() == STATE.STARTED) {
