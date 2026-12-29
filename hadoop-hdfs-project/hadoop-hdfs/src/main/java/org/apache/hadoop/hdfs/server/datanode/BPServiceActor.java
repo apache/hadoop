@@ -104,8 +104,9 @@ class BPServiceActor implements Runnable {
    * Whether the last cache report sent to this NameNode was empty. An empty
    * report is still sent once after the DataNode uncaches its last block, so
    * the NameNode drops the replicas it still believes are cached here.
+   * Reset on every registration, so the first report after it is always sent.
    */
-  private boolean lastCacheReportEmpty = false;
+  private volatile boolean lastCacheReportEmpty = false;
   private final Scheduler scheduler;
 
   Thread bpThread;
@@ -887,6 +888,9 @@ class BPServiceActor implements Runnable {
     // reset lease id whenever registered to NN.
     // ask for a new lease id at the next heartbeat.
     fullBlockReportLeaseId = 0;
+
+    // send the next cache report even if it is empty.
+    lastCacheReportEmpty = false;
 
     // random short delay - helps scatter the BR from all DNs
     scheduler.scheduleBlockReport(dnConf.initialBlockReportDelayMs, true);
