@@ -22,11 +22,9 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.apache.hadoop.conf.Configuration;
@@ -746,36 +744,24 @@ public class TestLocalDirAllocator {
     }
   }
 
-  /**
-   * Test for YARN-11908: the configured DiskValidator must only be asked to
-   * check the configured local directories, never the per-request parents,
-   * so validators that keep per-directory state stay bounded.
-   */
+  /** Validators implementing only checkStatus(File) still see the requested parent. */
   @Timeout(value = 30)
   @MethodSource("params")
   @ParameterizedTest
-  public void testValidatorOnlyChecksLocalDirs(String paramRoot, String paramPrefix)
+  public void testValidatorChecksRequestedParent(String paramRoot, String paramPrefix)
       throws Exception {
     initTestLocalDirAllocator(paramRoot, paramPrefix);
-    String dir0 = buildBufferDir(root, 2);
-    String dir1 = buildBufferDir(root, 3);
+    String dir = buildBufferDir(root, 2);
     String context = CONTEXT + ".recording";
     RecordingDiskValidator validator = new RecordingDiskValidator();
     try {
-      conf.set(context, dir0 + "," + dir1);
+      conf.set(context, dir);
       LocalDirAllocator allocator = new LocalDirAllocator(context, validator);
-      for (int i = 0; i < 10; i++) {
-        allocator.getLocalPathForWrite("app_2/container_" + i + "/x", conf);
-        allocator.getLocalPathForWrite("app_2/container_" + i + "/y",
-            SMALL_FILE_SIZE, conf);
-      }
-      Set<File> localDirs = new HashSet<>(
-          Arrays.asList(localDirFile(dir0), localDirFile(dir1)));
-      assertFalse(validator.checked.isEmpty());
-      for (File checked : validator.checked) {
-        assertTrue(localDirs.contains(checked), "Validator called on "
-            + checked + ", expected one of " + localDirs);
-      }
+      allocator.getLocalPathForWrite("app_2/container_1/x", conf);
+      allocator.getLocalPathForWrite("unchecked/x", SMALL_FILE_SIZE, conf, false);
+      assertFalse(new File(localDirFile(dir), "unchecked").exists());
+      assertEquals(Arrays.asList(localDirFile(dir),
+          new File(localDirFile(dir), "app_2/container_1")), validator.checked);
     } finally {
       LocalDirAllocator.removeContext(context);
       conf.unset(context);
@@ -810,7 +796,7 @@ public class TestLocalDirAllocator {
             DefaultMetricsSystem.instance().getSource(sourcePrefix + parent),
             "Metrics source registered for " + parent);
       }
-      // The validator runs on the local dir, under the same name that
+      // Metrics use the same local directory name that
       // confChanged and the NodeManager disk checker use.
       String localDir =
           new File(p.getParent().getParent().getParent().toUri().getPath())
@@ -854,11 +840,6 @@ public class TestLocalDirAllocator {
           assertTrue(new File(p.toUri().getPath()).getAbsoluteFile()
               .toPath().startsWith(good), p + " is not under " + good);
         }
-      }
-      // nothing is created in a local directory that fails validation
-      for (int i = 0; i < 10; i++) {
-        assertFalse(new File(localDirFile(dir0), "p" + i).exists());
-        assertFalse(new File(localDirFile(dir0), "q" + i).exists());
       }
     } finally {
       LocalDirAllocator.removeContext(context);

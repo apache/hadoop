@@ -19,9 +19,13 @@
 package org.apache.hadoop.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.LocalDirAllocator;
 import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.MetricsSystem;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
@@ -30,6 +34,7 @@ import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.util.DiskChecker.DiskErrorException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -46,6 +51,33 @@ public class TestReadWriteDiskValidator {
   @BeforeEach
   public void setUp() {
     ms = DefaultMetricsSystem.instance();
+  }
+
+  @Test
+  public void testParentProbeAndFailureMetrics(@TempDir File root) throws Exception {
+    String context = "test.rw.parent.probe";
+    Configuration conf = new Configuration(false);
+    conf.set(context, root.getPath());
+    LocalDirAllocator allocator = new LocalDirAllocator(context, new ReadWriteDiskValidator());
+    try {
+      allocator.getLocalPathForWrite("child/x", conf);
+      File child = new File(root, "child");
+      // Creating and deleting the probe file updates only its parent.
+      assertTrue(child.setLastModified(1000000000000L));
+      long before = child.lastModified();
+      allocator.getLocalPathForWrite("child/y", conf);
+      assertTrue(child.lastModified() > before);
+
+      File blocked = new File(root, "blocked");
+      assertTrue(blocked.createNewFile());
+      assertThrows(DiskErrorException.class,
+          () -> allocator.getLocalPathForWrite("blocked/x", conf));
+      assertEquals(1, ReadWriteDiskValidatorMetrics.getMetric(root.toString())
+          .failureCount.value());
+      assertNull(ms.getSource(ReadWriteDiskValidatorMetrics.sourceName(blocked.toString())));
+    } finally {
+      LocalDirAllocator.removeContext(context);
+    }
   }
 
   @Test

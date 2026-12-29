@@ -41,12 +41,21 @@ public class ReadWriteDiskValidator implements DiskValidator {
 
   @Override
   public void checkStatus(File dir) throws DiskErrorException {
+    checkStatus(dir, dir, false);
+  }
+
+  @Override
+  public void checkStatus(File dir, File localDir) throws DiskErrorException {
+    checkStatus(dir, localDir, true);
+  }
+
+  private void checkStatus(File dir, File localDir, boolean create)
+      throws DiskErrorException {
     ReadWriteDiskValidatorMetrics metric =
-        ReadWriteDiskValidatorMetrics.getMetric(dir.toString());
+        ReadWriteDiskValidatorMetrics.getMetric(localDir.toString());
     Path tmpFile = null;
     try {
-      if (!dir.isDirectory()) {
-        metric.diskCheckFailed();
+      if (!create && !dir.isDirectory()) {
         throw new DiskErrorException(dir + " is not a directory!");
       }
 
@@ -74,7 +83,6 @@ public class ReadWriteDiskValidator implements DiskValidator {
 
       // validation
       if (!Arrays.equals(inputBytes, outputBytes)) {
-        metric.diskCheckFailed();
         throw new DiskErrorException("Data in file has been corrupted.");
       }
     } catch (IOException e) {
