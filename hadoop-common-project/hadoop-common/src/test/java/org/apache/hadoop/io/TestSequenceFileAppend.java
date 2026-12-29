@@ -20,9 +20,12 @@ package org.apache.hadoop.io;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
@@ -38,6 +41,9 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 public class TestSequenceFileAppend {
 
@@ -317,6 +323,90 @@ public class TestSequenceFileAppend {
         SequenceFile.Writer.appendIfExists(true), noneWithCodec);
     writer.close();
     fs.deleteOnExit(file);
+  }
+
+  private Writer appendWriter(Path file, CompressionType type)
+      throws IOException {
+    return SequenceFile.createWriter(conf, Writer.file(file),
+        Writer.keyClass(IntWritable.class), Writer.valueClass(Text.class),
+        Writer.compression(type), Writer.appendIfExists(true));
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = CompressionType.class, names = {"NONE", "RECORD"})
+  public void testConsecutiveSyncMarkers(CompressionType type,
+      @TempDir File dir) throws IOException {
+    Path file = new Path(new File(dir, "consecutive.seq").toURI());
+    long firstSync;
+    long secondSync;
+    try (Writer writer = appendWriter(file, type)) {
+      writer.append(new IntWritable(1), new Text("one"));
+      firstSync = writer.getLength();
+      writer.sync();
+      secondSync = writer.getLength();
+    }
+    // An empty append adds another sync marker.
+    appendWriter(file, type).close();
+    try (Writer writer = appendWriter(file, type)) {
+      writer.append(new IntWritable(2), new Text("two"));
+      writer.append(new IntWritable(3), new Text("three"));
+    }
+
+    try (Reader reader = new Reader(conf, Reader.file(file))) {
+      IntWritable key = new IntWritable();
+      Text value = new Text();
+      String[] values = {"one", "two", "three"};
+      for (int i = 0; i < values.length; i++) {
+        assertThat(reader.next(key, value)).isTrue();
+        assertEquals(i + 1, key.get());
+        assertEquals(values[i], value.toString());
+        assertEquals(i == 1, reader.syncSeen());
+      }
+      assertThat(reader.next(key, value)).isFalse();
+
+      // Direct sync still finds the next physical marker, even within a run.
+      for (long offset : new long[] {firstSync + 1, secondSync}) {
+        reader.sync(offset);
+        assertEquals(secondSync, reader.getPosition());
+        assertThat(reader.next(key, value)).isTrue();
+        assertEquals(2, key.get());
+        assertEquals("two", value.toString());
+      }
+    }
+  }
+
+  @Test
+  public void testTrailingSyncMarkers(@TempDir File dir) throws IOException {
+    File localFile = new File(dir, "trailing.seq");
+    Path file = new Path(localFile.toURI());
+    try (Writer writer = appendWriter(file, CompressionType.NONE)) {
+      writer.append(new IntWritable(1), new Text("one"));
+    }
+    appendWriter(file, CompressionType.NONE).close();
+    appendWriter(file, CompressionType.NONE).close();
+    long length = fs.getFileStatus(file).getLen();
+    IntWritable key = new IntWritable();
+    try (Reader reader = new Reader(conf, Reader.file(file))) {
+      assertThat(reader.next(key)).isTrue();
+      assertThat(reader.next(key)).isFalse();
+      assertThat(reader.syncSeen()).isTrue();
+      assertEquals(length, reader.getPosition());
+      assertThat(reader.next(key)).isFalse();
+    }
+
+    // Corrupt the last byte of the second marker.
+    try (RandomAccessFile out = new RandomAccessFile(localFile, "rw")) {
+      out.seek(length - 1);
+      int last = out.read();
+      out.seek(length - 1);
+      out.write(last ^ 1);
+    }
+    try (Reader reader = new Reader(conf, Reader.file(file))) {
+      assertThat(reader.next(key)).isTrue();
+      IOException error = assertThrows(IOException.class,
+          () -> reader.next(key));
+      assertEquals("File is corrupt!", error.getMessage());
+    }
   }
 
   private void verify2Values(Path file) throws IOException {

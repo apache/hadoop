@@ -68,9 +68,8 @@ public class SequenceFileRecordReader<K, V> extends RecordReader<K, V> {
     if (!more) {
       return false;
     }
-    long pos = in.getPosition();
     key = (K) in.next(key);
-    if (key == null || (pos >= end && in.syncSeen())) {
+    if (key == null || in.syncSeenAtOrAfter(end)) {
       more = false;
       key = null;
       value = null;

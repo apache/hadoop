@@ -1758,6 +1758,7 @@ public class SequenceFile {
     private byte[] sync = new byte[SYNC_HASH_SIZE];
     private byte[] syncCheck = new byte[SYNC_HASH_SIZE];
     private boolean syncSeen;
+    private long lastSyncPos;
 
     private long headerEnd;
     private long end;
@@ -2304,6 +2305,7 @@ public class SequenceFile {
       valuesDecompressed = false;
 
       //Process sync
+      lastSyncPos = in.getPos();
       if (sync != null) {
         in.readInt();
         in.readFully(syncCheck);                // read syncCheck
@@ -2530,30 +2532,29 @@ public class SequenceFile {
     }
     
     /**
-     * Read and return the next record length, potentially skipping over 
-     * a sync block.
+     * Read the next record length, skipping any consecutive sync markers.
      * @return the length of the next record or -1 if there is no next record
      * @throws IOException
      */
     private synchronized int readRecordLength() throws IOException {
       if (in.getPos() >= end) {
         return -1;
-      }      
+      }
       int length = in.readInt();
-      if (version > 1 && sync != null &&
-          length == SYNC_ESCAPE) {              // process a sync entry
-        in.readFully(syncCheck);                // read syncCheck
-        if (!Arrays.equals(sync, syncCheck))    // check it
+      syncSeen = false;
+      while (version > 1 && sync != null && length == SYNC_ESCAPE) {
+        in.readFully(syncCheck);
+        if (!Arrays.equals(sync, syncCheck)) {
           throw new IOException("File is corrupt!");
+        }
         syncSeen = true;
-        if (in.getPos() >= end) {
+        long syncEnd = in.getPos();
+        lastSyncPos = syncEnd - SYNC_SIZE;
+        if (syncEnd >= end) {
           return -1;
         }
-        length = in.readInt();                  // re-read length
-      } else {
-        syncSeen = false;
+        length = in.readInt();
       }
-      
       return length;
     }
     
@@ -2865,6 +2866,19 @@ public class SequenceFile {
 
     /** @return Returns true iff the previous call to next passed a sync mark.*/
     public synchronized boolean syncSeen() { return syncSeen; }
+
+    /**
+     * Check split ownership after a successful record read. An append can
+     * leave consecutive sync markers on opposite sides of a split boundary.
+     * The split containing the last marker owns the following record.
+     *
+     * @param position start of the next split
+     * @return whether the read passed a sync marker at or after position
+     */
+    @InterfaceAudience.Private
+    public synchronized boolean syncSeenAtOrAfter(long position) {
+      return syncSeen && lastSyncPos >= position;
+    }
 
     /**
      * @return Return the current byte position in the input file.

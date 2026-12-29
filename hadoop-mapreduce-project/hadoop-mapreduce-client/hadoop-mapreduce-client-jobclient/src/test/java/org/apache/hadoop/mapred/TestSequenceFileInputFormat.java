@@ -21,23 +21,71 @@ package org.apache.hadoop.mapred;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.fs.RawLocalFileSystem;
 import org.apache.hadoop.io.BytesWritable;
 import org.apache.hadoop.io.IntWritable;
 import org.apache.hadoop.io.SequenceFile;
+import org.apache.hadoop.io.SequenceFile.Writer;
 import org.slf4j.Logger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.util.BitSet;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TestSequenceFileInputFormat {
   private static final Logger LOG = FileInputFormat.LOG;
 
   private static int MAX_LENGTH = 10000;
   private static Configuration conf = new Configuration();
+
+  @Test
+  public void testSplitBetweenSyncMarkers(@TempDir File dir) throws Exception {
+    Configuration local = new Configuration();
+    local.set("fs.file.impl", RawLocalFileSystem.class.getName());
+    local.setBoolean("fs.file.impl.disable.cache", true);
+    File file = new File(dir, "append.seq");
+    Path path = new Path(file.toURI());
+    Writer.Option[] options = {Writer.file(path),
+        Writer.keyClass(IntWritable.class),
+        Writer.valueClass(IntWritable.class),
+        Writer.compression(SequenceFile.CompressionType.NONE),
+        Writer.appendIfExists(true)};
+    long firstSync;
+    long secondSync;
+    try (Writer writer = SequenceFile.createWriter(local, options)) {
+      writer.append(new IntWritable(1), new IntWritable(1));
+      firstSync = writer.getLength();
+      writer.sync();
+      secondSync = writer.getLength();
+    }
+    try (Writer writer = SequenceFile.createWriter(local, options)) {
+      writer.append(new IntWritable(2), new IntWritable(2));
+    }
+
+    for (long boundary : new long[] {firstSync, firstSync + 1, secondSync}) {
+      FileSplit[] splits = {
+          new FileSplit(path, 0, boundary, new String[0]),
+          new FileSplit(path, boundary, file.length() - boundary, new String[0])
+      };
+      for (int i = 0; i < splits.length; i++) {
+        try (SequenceFileRecordReader<IntWritable, IntWritable> reader =
+            new SequenceFileRecordReader<>(local, splits[i])) {
+          IntWritable key = new IntWritable();
+          IntWritable value = new IntWritable();
+          assertTrue(reader.next(key, value));
+          assertEquals(i + 1, key.get());
+          assertEquals(i + 1, value.get());
+          assertFalse(reader.next(key, value));
+        }
+      }
+    }
+  }
 
   @Test
   public void testFormat() throws Exception {

@@ -115,7 +115,6 @@ public class SequenceFileAsBinaryInputFormat
       if (done) {
         return false;
       }
-      long pos = in.getPosition();
       boolean eof = -1 == in.nextRawKey(buffer);
       if (!eof) {
         if (key == null) {
@@ -131,7 +130,7 @@ public class SequenceFileAsBinaryInputFormat
         value.set(buffer.getData(), 0, buffer.getLength());
         buffer.reset();
       }
-      return !(done = (eof || (pos >= end && in.syncSeen())));
+      return !(done = (eof || in.syncSeenAtOrAfter(end)));
     }
 
     public void close() throws IOException {
