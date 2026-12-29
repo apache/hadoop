@@ -72,12 +72,6 @@ ENV JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
 #######
 ENV SPOTBUGS_HOME=/opt/spotbugs
 
-#######
-# Set env vars for Google Protobuf 3.21.12
-#######
-ENV PROTOBUF_HOME=/opt/protobuf
-ENV PATH="${PATH}:/opt/protobuf/bin"
-
 ###
 # Avoid out of memory errors in builds
 ###
@@ -91,8 +85,6 @@ ENV HADOOP_SKIP_YETUS_VERIFICATION=true
 ####
 RUN pkg-resolver/install-maven.sh debian:13
 RUN pkg-resolver/install-spotbugs.sh debian:13
-RUN pkg-resolver/install-boost.sh debian:13
-RUN pkg-resolver/install-protobuf.sh debian:13
 RUN pkg-resolver/install-hadolint.sh debian:13
 RUN pkg-resolver/install-intel-isa-l.sh debian:13
 

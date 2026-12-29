@@ -31,8 +31,6 @@ WINDOWS_FLAGS=(
   "-Dwindows.cmake.prefix.path=${VCPKG_INSTALLED_PACKAGES}"
   "-Dwindows.cmake.toolchain.file=${CMAKE_TOOLCHAIN_FILE}"
   "-Dwindows.cmake.build.type=RelWithDebInfo"
-  "-Dwindows.build.hdfspp.dll=off"
-  "-Dwindows.no.sasl=on"
   "-Duse.platformToolsetVersion=v142"
 )
 
@@ -279,7 +277,6 @@ function hadoop_native_flags
         -Drequire.fuse \
         -Drequire.openssl \
         -Drequire.snappy \
-        -Drequire.valgrind \
         "${args[@]}"
     ;;
     Darwin)

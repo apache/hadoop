@@ -85,7 +85,6 @@ env:
     -Drequire.fuse
     -Drequire.openssl
     -Drequire.snappy
-    -Drequire.valgrind
     -Dmaven.test.failure.ignore=false
     -Dsurefire.rerunFailingTestsCount=2
 
