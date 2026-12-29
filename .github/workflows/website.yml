@@ -21,6 +21,11 @@ on:
   push:
     branches: [ trunk ]
 
+# Only the newest build is deployed, so a newer push cancels an older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     permissions:
