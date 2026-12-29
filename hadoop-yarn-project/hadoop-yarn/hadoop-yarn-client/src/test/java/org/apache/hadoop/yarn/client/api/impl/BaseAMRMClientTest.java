@@ -41,6 +41,7 @@ import org.apache.hadoop.yarn.server.MiniYARNCluster;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.attempt.RMAppAttempt;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.attempt.RMAppAttemptState;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.CapacityScheduler;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.CapacitySchedulerConfiguration;
 import org.apache.hadoop.yarn.server.utils.BuilderUtils;
 import org.apache.hadoop.yarn.util.Records;
 import org.junit.jupiter.api.AfterEach;
@@ -97,6 +98,11 @@ public class BaseAMRMClientTest {
       conf.setBoolean(YarnConfiguration.RM_AUTO_UPDATE_CONTAINERS, true);
     }
     conf.set(YarnConfiguration.RM_SCHEDULER, schedulerName);
+    // The tests drive allocations with node heartbeats. CapacityScheduler
+    // only allocates on a node heartbeat when asynchronous scheduling, which
+    // is enabled by default since YARN-7327, is off.
+    conf.setBoolean(
+        CapacitySchedulerConfiguration.SCHEDULE_ASYNCHRONOUSLY_ENABLE, false);
     conf.setLong(
         YarnConfiguration.RM_AMRM_TOKEN_MASTER_KEY_ROLLING_INTERVAL_SECS,
         rollingIntervalSec);
