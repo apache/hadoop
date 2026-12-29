@@ -58,6 +58,6 @@ $ ./mvnw $MAVEN_ARGS test --fail-at-end -Dmaven.test.failure.ignore=true \
     -Dsurefire.excludesFile=$PWD/.github/gha-tests/exclude-tests.txt \
     2>&1 | tee ~/hadoop-test.`date '+%Y%m%d'`.log
 $ cat hadoop-test.`date '+%Y%m%d'`.log | \
-    grep -E 'surefire:3.5.3:test|<<< FAILURE! - in' | \
-    grep -o -E 'surefire:3.5.3:test.*|org.apache.hadoop.*'
+    grep -E 'surefire:[0-9.]+:test|<<< FAILURE! -- in' | \
+    grep -o -E 'surefire:[0-9.]+:test.*|org.apache.hadoop.*'
 ```
