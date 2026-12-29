@@ -318,7 +318,7 @@ public class JobControl implements Runnable {
 	  ControlledJob depenControlledJob =
 	      controlledJob.getDependentJobs().get(i);
 	  processedMap.get(controlledJob).add(depenControlledJob);
-	  if (!hasInComingEdge(controlledJob, jobList, processedMap)) {
+	  if (!hasInComingEdge(depenControlledJob, jobList, processedMap)) {
 	    SourceSet.add(depenControlledJob);
 	  }
 	}
