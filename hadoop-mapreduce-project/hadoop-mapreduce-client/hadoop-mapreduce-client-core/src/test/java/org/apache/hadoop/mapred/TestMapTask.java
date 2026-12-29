@@ -65,6 +65,16 @@ public class TestMapTask {
     FileUtil.fullyDelete(testRootDir);
   }
 
+  @Test
+  public void testSpillSizeIncludesPartitionHeadersWithoutOverflow() {
+    // A 2047 MiB sort buffer leaves only 1 MiB for partition headers.
+    int bufferSize = 2047 * 1024 * 1024;
+    assertEquals(bufferSize + 10000L * 150,
+        MapOutputBuffer.estimateSpillSize(bufferSize, 10000));
+    assertEquals(150L * 15000000, MapOutputBuffer.estimateSpillSize(0, 15000000));
+    assertEquals(1324L, MapOutputBuffer.estimateSpillSize(1024, 2));
+  }
+
   // Verify output files for shuffle have group read permission even when
   // the configured umask normally would prevent it.
   @Test

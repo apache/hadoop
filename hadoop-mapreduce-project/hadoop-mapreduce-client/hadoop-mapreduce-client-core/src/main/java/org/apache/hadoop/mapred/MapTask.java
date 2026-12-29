@@ -91,7 +91,7 @@ public class MapTask extends Task {
       new FsPermission((short)0640);
 
   private TaskSplitIndex splitMetaInfo = new TaskSplitIndex();
-  private final static int APPROX_HEADER_LENGTH = 150;
+  private static final long APPROX_HEADER_LENGTH = 150L;
 
   private static final Logger LOG =
       LoggerFactory.getLogger(MapTask.class.getName());
@@ -1613,12 +1613,13 @@ public class MapTask extends Task {
       spillReady.signal();
     }
 
+    static long estimateSpillSize(int dataLength, int partitions) {
+      return dataLength + partitions * APPROX_HEADER_LENGTH;
+    }
+
     private void sortAndSpill() throws IOException, ClassNotFoundException,
                                        InterruptedException {
-      //approximate the length of the output file to be the length of the
-      //buffer + header lengths for the partitions
-      final long size = distanceTo(bufstart, bufend, bufvoid) +
-                  partitions * APPROX_HEADER_LENGTH;
+      final long size = estimateSpillSize(distanceTo(bufstart, bufend, bufvoid), partitions);
       FSDataOutputStream out = null;
       FSDataOutputStream partitionOut = null;
       try {
@@ -1724,7 +1725,7 @@ public class MapTask extends Task {
      */
     private void spillSingleRecord(final K key, final V value,
                                    int partition) throws IOException {
-      long size = kvbuffer.length + partitions * APPROX_HEADER_LENGTH;
+      final long size = estimateSpillSize(kvbuffer.length, partitions);
       FSDataOutputStream out = null;
       FSDataOutputStream partitionOut = null;
       try {
