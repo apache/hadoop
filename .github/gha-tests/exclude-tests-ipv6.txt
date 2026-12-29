@@ -1,0 +1,152 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+
+# Tests that fail on a JVM that prefers IPv6 (the ipv6-test profile) and pass
+# without it. The IPv6 test job adds these to exclude-tests.txt. Remove a test
+# once its IPv6 issue is fixed. See HADOOP-11890.
+
+# hadoop-auth
+**/org/apache/hadoop/security/authentication/util/TestZKSignerSecretProvider.java
+
+# hadoop-common
+**/org/apache/hadoop/http/TestHttpCookieFlag.java
+**/org/apache/hadoop/http/TestHttpServer.java
+**/org/apache/hadoop/http/TestSSLHttpServerConfigs.java
+**/org/apache/hadoop/ipc/TestSocketFactory.java
+**/org/apache/hadoop/net/TestNetUtils.java
+**/org/apache/hadoop/security/TestSecurityUtil.java
+**/org/apache/hadoop/security/token/delegation/TestZKDelegationTokenCreation.java
+**/org/apache/hadoop/security/token/delegation/TestZKDelegationTokenSecretManager.java
+**/org/apache/hadoop/security/token/delegation/web/TestWebDelegationToken.java
+**/org/apache/hadoop/util/curator/TestSecureZKCuratorManager.java
+**/org/apache/hadoop/util/curator/TestZKCuratorManager.java
+
+# hadoop-hdfs
+**/org/apache/hadoop/cli/TestHDFSCLI.java
+**/org/apache/hadoop/hdfs/TestDFSAddressConfig.java
+**/org/apache/hadoop/hdfs/TestDFSOutputStream.java
+**/org/apache/hadoop/hdfs/TestFileCreation.java
+**/org/apache/hadoop/hdfs/TestMaintenanceWithStriped.java
+**/org/apache/hadoop/hdfs/TestSlowDatanodeReport.java
+**/org/apache/hadoop/hdfs/qjournal/client/TestIPCLoggerChannel.java
+**/org/apache/hadoop/hdfs/qjournal/server/TestJournalNodeRespectsBindHostKeys.java
+**/org/apache/hadoop/hdfs/server/blockmanagement/TestHostFileManager.java
+**/org/apache/hadoop/hdfs/server/common/TestJspHelper.java
+**/org/apache/hadoop/hdfs/server/datanode/TestBlockRecovery2.java
+**/org/apache/hadoop/hdfs/server/datanode/TestDataNodeHotSwapVolumes.java
+**/org/apache/hadoop/hdfs/server/datanode/TestDataNodeMetrics.java
+**/org/apache/hadoop/hdfs/server/datanode/TestDeleteBlockPool.java
+**/org/apache/hadoop/hdfs/server/datanode/TestStartSecureDataNode.java
+**/org/apache/hadoop/hdfs/server/datanode/fsdataset/impl/TestSpaceReservation.java
+**/org/apache/hadoop/hdfs/server/diskbalancer/command/TestDiskBalancerCommand.java
+**/org/apache/hadoop/hdfs/server/namenode/TestAuditLogger.java
+**/org/apache/hadoop/hdfs/server/namenode/TestAuditLogs.java
+**/org/apache/hadoop/hdfs/server/namenode/TestBackupNode.java
+**/org/apache/hadoop/hdfs/server/namenode/TestFSNamesystemLockReport.java
+**/org/apache/hadoop/hdfs/server/namenode/TestFavoredNodesEndToEnd.java
+**/org/apache/hadoop/hdfs/server/namenode/TestFsck.java
+**/org/apache/hadoop/hdfs/server/namenode/TestHostsFiles.java
+**/org/apache/hadoop/hdfs/server/namenode/TestNameNodeHttpServer.java
+**/org/apache/hadoop/hdfs/server/namenode/TestNameNodeRespectsBindHostKeys.java
+**/org/apache/hadoop/hdfs/server/namenode/TestNameNodeRpcServer.java
+**/org/apache/hadoop/hdfs/server/namenode/TestNetworkTopologyServlet.java
+**/org/apache/hadoop/hdfs/server/sps/TestExternalStoragePolicySatisfier.java
+**/org/apache/hadoop/hdfs/tools/TestDFSAdmin.java
+**/org/apache/hadoop/hdfs/tools/TestDFSZKFailoverController.java
+**/org/apache/hadoop/hdfs/web/TestWebHdfsTokens.java
+**/org/apache/hadoop/hdfs/web/TestWebHdfsUrl.java
+
+# hadoop-hdfs-rbf
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractAppendSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractConcatSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractCreateSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractDelegationToken.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractDeleteSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractGetFileStatusSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractMkdirSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractOpenSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractRenameSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractRootDirectorySecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractSeekSecure.java
+**/org/apache/hadoop/fs/contract/router/TestRouterHDFSContractSetTimesSecure.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestObserverWithRouter.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterFederationRename.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterFederationRenameInKerberosEnv.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterFederationRenamePermission.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterHeartbeatService.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterMountTableCacheRefresh.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterMountTableCacheRefreshSecure.java
+**/org/apache/hadoop/hdfs/server/federation/router/TestRouterNetworkTopologyServlet.java
+**/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncFederationRename.java
+**/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncRpc.java
+**/org/apache/hadoop/hdfs/server/federation/security/token/TestZKDelegationTokenSecretManagerImpl.java
+**/org/apache/hadoop/hdfs/server/federation/store/driver/TestStateStoreZK.java
+
+# hadoop-kms
+**/org/apache/hadoop/crypto/key/kms/server/TestKMS.java
+**/org/apache/hadoop/crypto/key/kms/server/TestKMSWithZK.java
+
+# hadoop-mapreduce-client-app
+**/org/apache/hadoop/mapreduce/v2/app/job/impl/TestMapReduceChildJVM.java
+
+# hadoop-nfs
+**/org/apache/hadoop/nfs/nfs3/TestNfsGatewayBindAddress.java
+
+# hadoop-yarn-client
+**/org/apache/hadoop/yarn/client/TestFederationRMFailoverProxyProvider.java
+
+# hadoop-yarn-server-common
+**/org/apache/hadoop/yarn/server/federation/store/impl/TestZookeeperFederationStateStore.java
+
+# hadoop-yarn-server-nodemanager
+**/org/apache/hadoop/yarn/server/nodemanager/containermanager/resourceplugin/gpu/TestNvidiaDockerV1CommandPlugin.java
+
+# hadoop-yarn-server-resourcemanager
+**/org/apache/hadoop/yarn/server/resourcemanager/TestLeaderElectorService.java
+**/org/apache/hadoop/yarn/server/resourcemanager/TestRMStoreCommands.java
+**/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestCheckRemoveZKNodeRMStateStore.java
+**/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestZKRMStateStore.java
+**/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestZKRMStateStorePerf.java
+**/org/apache/hadoop/yarn/server/resourcemanager/recovery/TestZKRMStateStoreZKClientConnections.java
+**/org/apache/hadoop/yarn/server/resourcemanager/scheduler/capacity/conf/TestZKConfigurationStore.java
+
+# hadoop-yarn-server-router
+**/org/apache/hadoop/yarn/server/router/subcluster/capacity/TestYarnFederationWithCapacityScheduler.java
+**/org/apache/hadoop/yarn/server/router/webapp/TestRouterWebAppProxy.java
+
+# hadoop-yarn-server-timelineservice-hbase-tests
+**/org/apache/hadoop/yarn/server/timelineservice/reader/TestTimelineReaderWebServicesHBaseStorage.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestHBaseTimelineStorageApps.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestHBaseTimelineStorageDomain.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestHBaseTimelineStorageEntities.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestHBaseTimelineStorageSchema.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestTimelineReaderHBaseDown.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/TestTimelineWriterHBaseDown.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/flow/TestHBaseStorageFlowActivity.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/flow/TestHBaseStorageFlowRun.java
+**/org/apache/hadoop/yarn/server/timelineservice/storage/flow/TestHBaseStorageFlowRunCompaction.java
+
+# hadoop-yarn-services-api
+**/org/apache/hadoop/yarn/service/TestCleanupAfterKill.java
+
+# hadoop-yarn-services-core
+**/org/apache/hadoop/yarn/service/TestServiceAM.java
+**/org/apache/hadoop/yarn/service/TestYarnNativeServices.java
+**/org/apache/hadoop/yarn/service/component/TestComponentDecommissionInstances.java
+**/org/apache/hadoop/yarn/service/monitor/TestServiceMonitor.java

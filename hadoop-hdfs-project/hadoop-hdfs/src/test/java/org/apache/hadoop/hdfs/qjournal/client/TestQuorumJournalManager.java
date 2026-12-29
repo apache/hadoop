@@ -937,7 +937,7 @@ public class TestQuorumJournalManager {
   public void testToString() throws Exception {
     GenericTestUtils.assertMatches(
         qjm.toString(),
-        "QJM to \\[127.0.0.1:\\d+, 127.0.0.1:\\d+, 127.0.0.1:\\d+\\]");
+        "QJM to \\[\\S+:\\d+, \\S+:\\d+, \\S+:\\d+\\]");
   }
   
   @Test

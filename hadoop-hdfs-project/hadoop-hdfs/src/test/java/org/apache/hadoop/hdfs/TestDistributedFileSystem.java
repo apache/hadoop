@@ -609,7 +609,9 @@ public class TestDistributedFileSystem {
       { // test accessing DFS with ip address. should work with any hostname
         // alias or ip address that points to the interface that NameNode
         // is listening on. In this case, it is localhost.
-        String uri = "hdfs://127.0.0.1:" + cluster.getNameNodePort() + 
+        String uri = "hdfs://" + NetUtils.getHostPortString(
+            cluster.getNameNode().getNameNodeAddress().getAddress().getHostAddress(),
+            cluster.getNameNodePort()) +
                       "/test/ipAddress/file";
         Path path = new Path(uri);
         FileSystem fs = FileSystem.get(path.toUri(), conf);
