@@ -22,11 +22,15 @@ import java.io.IOException;
 import java.security.PrivilegedExceptionAction;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.token.Token;
+import org.apache.hadoop.test.GenericTestUtils;
+import org.apache.hadoop.yarn.api.protocolrecords.AllocateRequest;
+import org.apache.hadoop.yarn.api.protocolrecords.AllocateResponse;
 import org.apache.hadoop.yarn.api.records.ApplicationAttemptId;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
 import org.apache.hadoop.yarn.api.records.ApplicationSubmissionContext;
@@ -38,6 +42,7 @@ import org.apache.hadoop.yarn.server.AMRMClientRelayer;
 import org.apache.hadoop.yarn.server.MockResourceManagerFacade;
 import org.apache.hadoop.yarn.server.uam.UnmanagedAMPoolManager;
 import org.apache.hadoop.yarn.server.uam.UnmanagedApplicationManager;
+import org.apache.hadoop.yarn.util.AsyncCallback;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -282,9 +287,51 @@ public class TestableFederationInterceptor extends FederationInterceptor {
    */
   protected class TestableAMRequestHandlerThread
       extends AMHeartbeatRequestHandler {
+    // Heartbeats that are not completed yet, i.e. neither their callback has
+    // completed nor their allocate call to the RM has failed
+    private final AtomicInteger pendingHeartbeats;
+
     public TestableAMRequestHandlerThread(Configuration conf,
         ApplicationId applicationId, AMRMClientRelayer rmProxyRelayer) {
-      super(conf, applicationId, rmProxyRelayer);
+      this(conf, applicationId, rmProxyRelayer, new AtomicInteger(0));
+    }
+
+    private TestableAMRequestHandlerThread(Configuration conf,
+        ApplicationId applicationId, AMRMClientRelayer rmProxyRelayer,
+        AtomicInteger pendingHeartbeats) {
+      super(conf, applicationId, new FailureCountingRelayer(rmProxyRelayer,
+          applicationId, pendingHeartbeats));
+      this.pendingHeartbeats = pendingHeartbeats;
+    }
+
+    @Override
+    public void allocateAsync(AllocateRequest request,
+        AsyncCallback<AllocateResponse> callback) throws YarnException {
+      pendingHeartbeats.incrementAndGet();
+      super.allocateAsync(request, response -> {
+        try {
+          callback.callback(response);
+        } finally {
+          pendingHeartbeats.decrementAndGet();
+        }
+      });
+    }
+
+    /**
+     * The base drain can return while the handler thread is still processing
+     * a request it has just taken from the queue, and it has no timeout. Wait
+     * until all heartbeats are completed instead, with a timeout.
+     */
+    @Override
+    public void drainHeartbeatThread() {
+      try {
+        GenericTestUtils.waitFor(() -> pendingHeartbeats.get() == 0, 10,
+            60000);
+      } catch (TimeoutException | InterruptedException e) {
+        throw new IllegalStateException(
+            "Timed out waiting for " + pendingHeartbeats.get() +
+                " heartbeats to complete", e);
+      }
     }
 
     @Override
@@ -296,6 +343,38 @@ public class TestableFederationInterceptor extends FederationInterceptor {
               return null;
             });
       } catch (Exception e) {
+      }
+    }
+  }
+
+  /**
+   * Forwards allocate calls to the given relayer, and counts a heartbeat as
+   * completed if its allocate call fails, because the handler thread then does
+   * not invoke its callback.
+   */
+  private static class FailureCountingRelayer extends AMRMClientRelayer {
+    private final AMRMClientRelayer relayer;
+    private final AtomicInteger pendingHeartbeats;
+
+    FailureCountingRelayer(AMRMClientRelayer relayer, ApplicationId appId,
+        AtomicInteger pendingHeartbeats) {
+      super(relayer, appId, null);
+      this.relayer = relayer;
+      this.pendingHeartbeats = pendingHeartbeats;
+    }
+
+    @Override
+    public AllocateResponse allocate(AllocateRequest request)
+        throws YarnException, IOException {
+      boolean succeeded = false;
+      try {
+        AllocateResponse response = relayer.allocate(request);
+        succeeded = true;
+        return response;
+      } finally {
+        if (!succeeded) {
+          pendingHeartbeats.decrementAndGet();
+        }
       }
     }
   }

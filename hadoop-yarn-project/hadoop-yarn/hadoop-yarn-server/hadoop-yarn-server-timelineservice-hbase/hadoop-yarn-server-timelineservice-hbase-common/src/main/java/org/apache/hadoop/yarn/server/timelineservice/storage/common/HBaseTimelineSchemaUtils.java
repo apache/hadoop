@@ -17,11 +17,8 @@
 
 package org.apache.hadoop.yarn.server.timelineservice.storage.common;
 
-import org.apache.hadoop.yarn.api.records.ApplicationId;
 import org.apache.hadoop.yarn.server.timelineservice.storage.flow.AggregationOperation;
 import org.apache.hadoop.yarn.server.timelineservice.storage.flow.Attribute;
-
-import java.text.NumberFormat;
 
 /**
  * A bunch of utility functions used in HBase TimelineService common module.
@@ -29,17 +26,6 @@ import java.text.NumberFormat;
 public final class HBaseTimelineSchemaUtils {
   /** milliseconds in one day. */
   public static final long MILLIS_ONE_DAY = 86400000L;
-
-  private static final ThreadLocal<NumberFormat> APP_ID_FORMAT =
-      new ThreadLocal<NumberFormat>() {
-        @Override
-        public NumberFormat initialValue() {
-          NumberFormat fmt = NumberFormat.getInstance();
-          fmt.setGroupingUsed(false);
-          fmt.setMinimumIntegerDigits(4);
-          return fmt;
-        }
-      };
 
   private HBaseTimelineSchemaUtils() {
   }
@@ -132,25 +118,5 @@ public final class HBaseTimelineSchemaUtils {
   public static boolean isIntegralValue(Object obj) {
     return (obj instanceof Short) || (obj instanceof Integer) ||
         (obj instanceof Long);
-  }
-
-  /**
-   * A utility method that converts ApplicationId to string without using
-   * FastNumberFormat in order to avoid the incompatibility issue caused
-   * by mixing hadoop-common 2.5.1 and hadoop-yarn-api 3.0 in this module.
-   * This is a work-around implementation as discussed in YARN-6905.
-   *
-   * @param appId application id
-   * @return the string representation of the given application id
-   *
-   */
-  public static String convertApplicationIdToString(ApplicationId appId) {
-    StringBuilder sb = new StringBuilder(64);
-    sb.append(ApplicationId.appIdStrPrefix)
-        .append("_")
-        .append(appId.getClusterTimestamp())
-        .append('_')
-        .append(APP_ID_FORMAT.get().format(appId.getId()));
-    return sb.toString();
   }
 }

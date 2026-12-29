@@ -123,7 +123,7 @@ New configuration parameters that are introduced with v.2 are marked bold.
 | **`yarn.timeline-service.writer.class`** | The class for the backend storage writer. Defaults to HBase storage writer. |
 | **`yarn.timeline-service.reader.class`** | The class for the backend storage reader. Defaults to HBase storage reader. |
 | **`yarn.system-metrics-publisher.enabled`** | The setting that controls whether yarn system metrics is published on the Timeline service or not by RM And NM. Defaults to `false`. |
-| **`yarn.timeline-service.schema.prefix`** | The schema prefix for hbase tables. Defaults to "prod.". |
+| **`yarn.timeline-service.hbase-schema.prefix`** | The prefix for HBase table names. Defaults to `prod.`. |
 
 #### Advanced configuration
 
@@ -176,37 +176,23 @@ For more configurations used for cross-origin support, refer to [HttpAuthenticat
 ### <a name="Enabling_Timeline_Service_v2"></a>Enabling Timeline Service v.2
 
 #### Preparing Apache HBase cluster for storage
-There are a few steps to be done for preparing the storage for Timeline Service v.2:
 
-Step 1) [Set up the HBase cluster](#Set_up_the_HBase_cluster)
-
-Step 2) [Enable the coprocessor](#Enable_the_coprocessor)
-
-Step 3) [Create the schema for Timeline Service v.2](#Create_schema)
-
-Each step is explained in more detail below.
+1. [Set up the HBase cluster](#Set_up_the_HBase_cluster)
+2. [Enable the coprocessor](#Enable_the_coprocessor)
+3. [Create the schema for Timeline Service v.2](#Create_schema)
 
 ##### <a name="Set_up_the_HBase_cluster"> </a>Step 1) Set up the HBase cluster
-The first part is to set up or pick an Apache HBase cluster to use as the storage cluster. The
-supported versions of Apache HBase are 1.2.6 (default) and 2.0.0-beta1.
-The 1.0.x versions do not work with Timeline Service v.2. By default, Hadoop releases are built
-with HBase 1.2.6. To use HBase 2.0.0-beta1, build from source with option -Dhbase.profile=2.0
+Use an Apache HBase 2.x cluster for Timeline Service v.2. Hadoop builds against
+the HBase version specified by `hbase.version` in `hadoop-project/pom.xml`.
 
-HBase has different deployment modes. Refer to the HBase book for understanding them and pick a
-mode that is suitable for your setup.
-(http://hbase.apache.org/book.html#standalone_dist)
+See [HBase deployment modes](https://hbase.apache.org/docs/configuration/hbase-run-models/)
+to choose a setup for your cluster.
 
 ##### Simple deployment for HBase
-If you are intent on a simple deploy profile for the Apache HBase cluster
-where the data loading is light but the data needs to persist across node
-comings and goings, you could consider the "Standalone HBase over HDFS" deploy mode.
-
-This is a useful variation on the standalone HBase setup and has all HBase daemons running inside
-one JVM but rather than persisting to the local filesystem, it persists to an HDFS instance.
-Writing to HDFS where data is replicated ensures that data is persisted across node
-comings and goings. To configure this standalone variant, edit your `hbase-site.xml` setting
-the `hbase.rootdir` to point at a directory in your HDFS instance but then set
-`hbase.cluster.distributed` to false. For example:
+For a light workload, you can run standalone HBase over HDFS. All HBase
+daemons run in one JVM, and HDFS replicates the data across nodes.
+In `hbase-site.xml`, set `hbase.rootdir` to an HDFS directory and
+`hbase.cluster.distributed` to `false`.
 
 ```
 <configuration>
@@ -221,26 +207,20 @@ the `hbase.rootdir` to point at a directory in your HDFS instance but then set
 </configuration>
 ```
 
-For more details on this mode, refer to
-http://hbase.apache.org/book.html#standalone.over.hdfs .
-
-Once you have an Apache HBase cluster ready to use, perform the following steps.
-
 ##### <a name="Enable_the_coprocessor"> </a>Step 2) Enable the coprocessor
-In this version, the coprocessor is loaded dynamically (table coprocessor for the `flowrun` table).
+HBase loads the coprocessor for the `flowrun` table from HDFS. Before creating
+the schema, copy the coprocessor jar from the Hadoop distribution to its
+default HDFS path.
 
-Copy the timeline service jar to HDFS from where HBase can load it. It
-is needed for the `flowrun` table creation in the schema creator. The default HDFS location is `/hbase/coprocessor`.
-For example,
+```bash
+TIMELINE_DIR="$HADOOP_HOME/share/hadoop/yarn/timelineservice"
+hadoop fs -mkdir -p /hbase/coprocessor
+hadoop fs -put "$TIMELINE_DIR"/hadoop-yarn-server-timelineservice-hbase-coprocessor-*.jar \
+    /hbase/coprocessor/hadoop-yarn-server-timelineservice.jar
+```
 
-    hadoop fs -mkdir /hbase/coprocessor
-    hadoop fs -put hadoop-yarn-server-timelineservice-hbase-coprocessor-3.2.0-SNAPSHOT.jar
-           /hbase/coprocessor/hadoop-yarn-server-timelineservice.jar
-
-
-If you want to place the jar at a different location on hdfs, there also exists a yarn
-configuration setting called `yarn.timeline-service.hbase.coprocessor.jar.hdfs.location`.
-For example,
+If you choose another HDFS path, set the following property in `yarn-site.xml`
+before running the schema creator.
 
 ```
 <property>
@@ -250,42 +230,23 @@ For example,
 ```
 
 ##### <a name="Create_schema"> </a>Step 3) Create the timeline service schema
-The schema creation can be run on the hbase cluster which is going to store the timeline
-service tables. The schema creator tool requires both the timelineservice-hbase as well
-as the hbase-server jars. Hence, during schema creation, you need to ensure that the
-hbase classpath contains the yarn-timelineservice-hbase jar.
+On a host with Hadoop and HBase installed, configure the HBase client for
+the target cluster. Add the Timeline Service jars from the Hadoop distribution
+to the HBase classpath and run the schema creator.
 
-On the hbase cluster, you can get it from hdfs since we placed it there for the
-coprocessor in the step above.
-
-```
-   hadoop fs -get /hbase/coprocessor/hadoop-yarn-server-timelineservice-hbase-client-${project.version}.jar <local-dir>/.
-   hadoop fs -get /hbase/coprocessor/hadoop-yarn-server-timelineservice-${project.version}.jar <local-dir>/.
-   hadoop fs -get /hbase/coprocessor/hadoop-yarn-server-timelineservice-hbase-common-${project.version}.jar <local-dir>/.
+```bash
+export HBASE_CLASSPATH="${HBASE_CLASSPATH:+$HBASE_CLASSPATH:}$HADOOP_HOME/share/hadoop/yarn/timelineservice/*"
+"$HBASE_HOME/bin/hbase" org.apache.hadoop.yarn.server.timelineservice.storage.TimelineSchemaCreator -create
 ```
 
-Next, add it to the hbase classpath as follows:
+Use `-skipExistingTable` (`-s`) to create missing tables without failing on
+existing ones. Run `TimelineSchemaCreator -help` for all options.
 
-```
-   export HBASE_CLASSPATH=$HBASE_CLASSPATH:/home/yarn/hadoop-current/share/hadoop/yarn/timelineservice/hadoop-yarn-server-timelineservice-hbase-client-${project.version}.jar
-   export HBASE_CLASSPATH=$HBASE_CLASSPATH:/home/yarn/hadoop-current/share/hadoop/yarn/timelineservice/hadoop-yarn-server-timelineservice-${project.version}.jar
-   export HBASE_CLASSPATH=$HBASE_CLASSPATH:/home/yarn/hadoop-current/share/hadoop/yarn/timelineservice/hadoop-yarn-server-timelineservice-hbase-common-${project.version}.jar
-```
-
-Finally, run the schema creator tool to create the necessary tables:
-
-```
-    bin/hbase org.apache.hadoop.yarn.server.timelineservice.storage.TimelineSchemaCreator -create
-```
-
-The `TimelineSchemaCreator` tool supports a few options that may come handy especially when you
-are testing. For example, you can use `-skipExistingTable` (`-s` for short) to skip existing tables
-and continue to create other tables rather than failing the schema creation. By default, the tables
-will have a schema prefix of "prod.". When no option or '-help' ('-h' for short) is provided, the
-command usage is printed. The options (-entityTableName, -appToflowTableName, -applicationTableName,
--subApplicationTableName) will help to override the default table names. On using custom table names,
-The below corresponding configs with custom table name has to be set in hbase-site.xml configured
-at yarn.timeline-service.hbase.configuration.file.
+By default, the table names start with `prod.`. To use another prefix, set
+`yarn.timeline-service.hbase-schema.prefix`. If you override table names
+with `-entityTableName`, `-appToflowTableName`, `-applicationTableName` or
+`-subApplicationTableName`, set the corresponding properties in the
+`hbase-site.xml` file specified by `yarn.timeline-service.hbase.configuration.file`.
 
 ```
 yarn.timeline-service.app-flow.table.name
@@ -295,7 +256,6 @@ yarn.timeline-service.subapplication.table.name
 yarn.timeline-service.flowactivity.table.name
 yarn.timeline-service.flowrun.table.name
 yarn.timeline-service.domain.table.name
-
 ```
 
 #### Enabling Timeline Service v.2

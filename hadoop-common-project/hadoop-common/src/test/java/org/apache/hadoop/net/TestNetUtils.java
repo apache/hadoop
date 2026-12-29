@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.net;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -36,10 +37,14 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketAddress;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.net.StandardProtocolFamily;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.nio.channels.SocketChannel;
+import java.nio.channels.UnsupportedAddressTypeException;
 import java.nio.charset.CharacterCodingException;
 import java.util.Arrays;
 import java.util.Enumeration;
@@ -129,6 +134,40 @@ public class TestNetUtils {
       } else {
         GenericTestUtils.assertExceptionContains("invalid-test-host:0", uhe);
       }
+    }
+  }
+
+  /**
+   * An endpoint the socket cannot use (as when an IPv4-only JVM connects to an
+   * IPv6 address) fails with an IOException naming the endpoint, not a bare
+   * unchecked UnsupportedAddressTypeException.
+   */
+  @Test
+  public void testConnectUnsupportedAddressType() throws Exception {
+    SocketAddress unsupported = new SocketAddress() {
+      @Override
+      public String toString() {
+        return "unsupported-endpoint";
+      }
+    };
+    try (SocketChannel ch = SocketChannel.open()) {
+      SocketException e = assertThrows(SocketException.class,
+          () -> NetUtils.connect(ch.socket(), unsupported, 1000));
+      assertThat(e).hasMessageContaining("unsupported-endpoint").hasMessageNotContaining("IPv6")
+          .hasCauseInstanceOf(UnsupportedAddressTypeException.class);
+    }
+  }
+
+  /** An IPv6 endpoint the socket cannot use gets the preferIPv4Stack hint. */
+  @Test
+  public void testConnectUnsupportedIpv6Address() throws Exception {
+    InetSocketAddress ipv6 = new InetSocketAddress(InetAddress.getByName("::1"), 1);
+    try (SocketChannel ch = SocketChannel.open(StandardProtocolFamily.INET)) {
+      SocketException e = assertThrows(SocketException.class,
+          () -> NetUtils.connect(ch.socket(), ipv6, 1000));
+      assertThat(e).hasMessageContaining(ipv6.toString())
+          .hasMessageContaining("java.net.preferIPv4Stack=true")
+          .hasCauseInstanceOf(UnsupportedAddressTypeException.class);
     }
   }
 

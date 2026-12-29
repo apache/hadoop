@@ -82,8 +82,7 @@ public final class AppIdKeyConverter implements KeyConverter<String> {
         Bytes.toLong(appIdBytes, 0, Bytes.SIZEOF_LONG));
     int seqId = HBaseTimelineSchemaUtils.invertInt(
         Bytes.toInt(appIdBytes, Bytes.SIZEOF_LONG, Bytes.SIZEOF_INT));
-    return HBaseTimelineSchemaUtils.convertApplicationIdToString(
-        ApplicationId.newInstance(clusterTs, seqId));
+    return ApplicationId.newInstance(clusterTs, seqId).toString();
   }
 
   /**

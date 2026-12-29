@@ -119,8 +119,9 @@ uses the default base repo. branch.
 From November 2026, ASF Infra disables `pull_request_target` for ASF
 repositories[^1]. The PR "Build" check no longer uses it; see
 [Build Checks for Fork Pull Requests](#build-checks-for-fork-pull-requests).
-At the time of writing, `labeler.yml` and `notify_cloud_aws.yml` still use it
-and must be migrated separately.
+Nor does PR labeling; see [Pull Request Labels](#pull-request-labels).
+At the time of writing, `notify_cloud_aws.yml` still uses it and must be
+migrated separately.
 
 #### workflow_run
 
@@ -191,6 +192,17 @@ Contributor setup and rerun steps are in
 [The "Build" Check on Pull Requests](pr-build-check.md), which the check
 links to when it finds no run.
 
+## Pull Request Labels
+
+`labeler.yml` labels open pull requests from the path rules in
+`.github/labeler.yml`, using _actions/labeler_[^21]:
+
+- It runs only on `schedule` and `workflow_dispatch`, which pull requests
+  cannot trigger.
+- Its token has only `contents: read` and `pull-requests: write`.
+- It checks out only `.github` from the trusted branch and reads changed file
+  names through the API. It never checks out or runs pull request code.
+
 ## Recent Supply Chain Attacks
 
 Here are a few of the more significant attacks recently exploiting insecure actions:
@@ -238,4 +250,4 @@ to the rest of the links in this document.
 [^18]: https://openssf.org/blog/2024/08/12/mitigating-attack-vectors-in-github-workflows/
 [^19]: https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
 [^20]: https://github.com/apache/infrastructure-actions/tree/fork-ci/v1.0.0/fork-ci
-
+[^21]: https://github.com/actions/labeler

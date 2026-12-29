@@ -1341,28 +1341,39 @@ public final class HttpServer2 implements FilterContainer {
    *   on CLASSPATH or in the development location.
    */
   protected String getWebAppsPath(String appName) throws FileNotFoundException {
-    URL resourceUrl = null;
-    File webResourceDevLocation = new File("src/main/webapps", appName);
+    return getWebAppsPath(appName, new File("src/main/webapps"),
+        getClass().getClassLoader());
+  }
+
+  @VisibleForTesting
+  static String getWebAppsPath(String appName, File webAppsDir,
+      ClassLoader loader) throws FileNotFoundException {
+    URL resourceUrl;
+    File webResourceDevLocation = new File(webAppsDir, appName);
     if (webResourceDevLocation.exists()) {
       LOG.info("Web server is in development mode. Resources "
           + "will be read from the source tree.");
       try {
-        resourceUrl = webResourceDevLocation.getParentFile().toURI().toURL();
+        resourceUrl = webResourceDevLocation.toURI().toURL();
       } catch (MalformedURLException e) {
-        throw new FileNotFoundException("Mailformed URL while finding the "
+        throw new FileNotFoundException("Malformed URL while finding the "
             + "web resource dir:" + e.getMessage());
       }
     } else {
-      resourceUrl =
-          getClass().getClassLoader().getResource("webapps/" + appName);
+      resourceUrl = loader.getResource("webapps/" + appName);
 
       if (resourceUrl == null) {
         throw new FileNotFoundException("webapps/" + appName +
             " not found in CLASSPATH");
       }
     }
-    String urlString = resourceUrl.toString();
-    return urlString.substring(0, urlString.lastIndexOf('/'));
+
+    // Source directories and multi-release JARs include a trailing slash.
+    String url = resourceUrl.toString();
+    if (url.endsWith("/")) {
+      url = url.substring(0, url.length() - 1);
+    }
+    return url.substring(0, url.lastIndexOf('/'));
   }
 
   /**

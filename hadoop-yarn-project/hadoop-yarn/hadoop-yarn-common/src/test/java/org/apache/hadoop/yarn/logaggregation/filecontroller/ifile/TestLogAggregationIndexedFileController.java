@@ -743,6 +743,132 @@ public class TestLogAggregationIndexedFileController
     assertReadableLogs(restarted, nextContainer);
   }
 
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testInvalidRollingCheckpointIsIgnored() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    clock.setTime(1000);
+
+    LogAggregationIndexedFileController writer = newControllerWithClock(clock);
+    writer.initialize(ifileConf, "IFile");
+    uploadAppLogsWithController(writer, appId, containerId, user, true);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    Path logFile = findAggregatedLogFile(appDir);
+
+    // Simulate a checkpoint from an older writer that ends at the UUID header,
+    // where no footer can be.
+    writeRollingCheckpoint(appDir, logFile, 32);
+
+    clock.setTime(1001);
+    LogAggregationIndexedFileController restarted = newControllerWithClock(clock);
+    restarted.initialize(ifileConf, "IFile");
+    ContainerId nextContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+    uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
+
+    assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+        .containsExactly(logFile);
+    assertReadableLogs(restarted, containerId, nextContainer);
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testInvalidRollingCheckpointOnUuidOnlyFileAppends() throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    clock.setTime(1000);
+
+    LogAggregationIndexedFileController writer = newControllerWithClock(clock);
+    writer.initialize(ifileConf, "IFile");
+    uploadAppLogsWithController(writer, appId, containerId, user, true);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    Path logFile = findAggregatedLogFile(appDir);
+
+    // Simulate an older writer that failed to create its checkpoint after
+    // writing the UUID, then appended to the UUID-only file and was interrupted.
+    truncateLogFile(logFile, 32);
+    writeRollingCheckpoint(appDir, logFile, 32);
+
+    clock.setTime(1001);
+    LogAggregationIndexedFileController restarted = newControllerWithClock(clock);
+    restarted.initialize(ifileConf, "IFile");
+    ContainerId nextContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+    uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
+
+    assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+        .containsExactly(logFile);
+    assertReadableLogs(restarted, nextContainer);
+  }
+
+  @Test
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testInvalidRollingCheckpointOnIncompleteFooterStartsNewFile()
+      throws Exception {
+    String user = USER_UGI.getShortUserName();
+    Configuration ifileConf = newIFileConfiguration();
+    ControlledClock clock = new ControlledClock();
+    clock.setTime(1000);
+
+    LogAggregationIndexedFileController writer = newControllerWithClock(clock);
+    writer.initialize(ifileConf, "IFile");
+    uploadAppLogsWithController(writer, appId, containerId, user, true);
+    Path appDir = writer.getRemoteAppLogDir(appId, user);
+    Path firstLog = findAggregatedLogFile(appDir);
+
+    // Simulate a checkpoint that no longer matches a truncated log file.
+    long incompleteLength = fs.getFileStatus(firstLog).getLen() - 1;
+    truncateLogFile(firstLog, incompleteLength);
+    writeRollingCheckpoint(appDir, firstLog, incompleteLength + 1);
+
+    clock.setTime(1001);
+    LogAggregationIndexedFileController restarted = newControllerWithClock(clock);
+    restarted.initialize(ifileConf, "IFile");
+    ContainerId nextContainer = ContainerId.newContainerId(
+        containerId.getApplicationAttemptId(), 2);
+    uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
+
+    assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+        .contains(firstLog).hasSize(2);
+    assertEquals(incompleteLength, fs.getFileStatus(firstLog).getLen());
+    assertReadableLogs(restarted, nextContainer);
+  }
+
+  private void writeRollingCheckpoint(Path appDir, Path logFile, long offset)
+      throws IOException {
+    Path checksum = new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
+        + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX);
+    try (FSDataOutputStream out = fs.create(checksum, true)) {
+      out.writeInt(logFile.getName().length());
+      out.write(logFile.getName().getBytes(StandardCharsets.UTF_8));
+      out.writeLong(offset);
+    }
+  }
+
+  private long readRollingCheckpoint(Path appDir, Path logFile) throws IOException {
+    Path checksum = new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
+        + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX);
+    try (FSDataInputStream in = fs.open(checksum)) {
+      byte[] name = new byte[in.readInt()];
+      in.readFully(name);
+      assertEquals(logFile.getName(), new String(name, StandardCharsets.UTF_8));
+      return in.readLong();
+    }
+  }
+
+  private void truncateLogFile(Path logFile, long length) throws IOException {
+    byte[] kept = new byte[Math.toIntExact(length)];
+    try (FSDataInputStream in = fs.open(logFile)) {
+      in.readFully(kept);
+    }
+    try (FSDataOutputStream out = fs.create(logFile, true)) {
+      out.write(kept);
+    }
+  }
+
   private LogAggregationIndexedFileController newControllerWithClock(Clock clock) {
     return new LogAggregationIndexedFileController() {
       @Override
@@ -1104,6 +1230,77 @@ public class TestLogAggregationIndexedFileController
       LogAggregationIndexedFileController restarted =
           new LogAggregationIndexedFileController();
       restarted.initialize(newConf, "Indexed");
+      uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
+
+      assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+          .containsExactly(logFile);
+      assertReadableLogs(restarted, containerId, nextContainer);
+    });
+  }
+
+  @Test
+  @ResourceLock(TrackingLocalFs.RESOURCE_LOCK)
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testCloseFailureAfterInvalidCheckpointKeepsCommittedOffset() throws Exception {
+    runWithTrackingLocalFs(() -> {
+      String user = USER_UGI.getShortUserName();
+      LogAggregationIndexedFileController writer = setupTrackingController();
+      uploadAppLogsWithController(writer, appId, containerId, user, false);
+      Path appDir = writer.getRemoteAppLogDir(appId, user);
+      Path logFile = findAggregatedLogFile(appDir);
+      Path checksum = new Path(appDir, LogAggregationUtils.getNodeString(nodeId)
+          + LogAggregationIndexedFileController.CHECK_SUM_FILE_SUFFIX);
+      long committedLength = fs.getFileStatus(logFile).getLen();
+      ContainerId nextContainer = ContainerId.newContainerId(
+          containerId.getApplicationAttemptId(), 2);
+
+      // An invalid checkpoint pointing at the UUID header, not at a footer.
+      writeRollingCheckpoint(appDir, logFile, 32);
+
+      TrackingLocalFs.setFailOnClose(logFile);
+      assertThrows(IOException.class,
+          () -> uploadAppLogsWithController(writer, appId, nextContainer, user, false));
+      assertTrue(TrackingLocalFs.wasFailureInjected());
+      assertThat(fs.getFileStatus(logFile).getLen()).isGreaterThan(committedLength);
+      assertTrue(fs.exists(checksum));
+      assertEquals(committedLength, readRollingCheckpoint(appDir, logFile));
+      assertReadableLogs(writer, containerId);
+
+      TrackingLocalFs.reset();
+      uploadAppLogsWithController(writer, appId, nextContainer, user, false);
+
+      assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)
+          .containsExactly(logFile);
+      assertReadableLogs(writer, containerId, nextContainer);
+    });
+  }
+
+  @Test
+  @ResourceLock(TrackingLocalFs.RESOURCE_LOCK)
+  @Timeout(value = 15, unit = TimeUnit.SECONDS)
+  void testRollingRecoveryFinishesFileBeyondRolloverSize() throws Exception {
+    runWithTrackingLocalFs(() -> {
+      String user = USER_UGI.getShortUserName();
+      LogAggregationIndexedFileController writer = setupTrackingController();
+      uploadAppLogsWithController(writer, appId, containerId, user, false);
+      Path appDir = writer.getRemoteAppLogDir(appId, user);
+      Path logFile = findAggregatedLogFile(appDir);
+      ContainerId nextContainer = ContainerId.newContainerId(
+          containerId.getApplicationAttemptId(), 2);
+
+      TrackingLocalFs.setFailOnClose(logFile);
+      assertThrows(IOException.class,
+          () -> uploadAppLogsWithController(writer, appId, nextContainer, user, false));
+
+      TrackingLocalFs.reset();
+      LogAggregationIndexedFileController restarted =
+          new LogAggregationIndexedFileController() {
+            @Override
+            public boolean isRollover(FileContext fc, Path candidate) {
+              return true;
+            }
+          };
+      restarted.initialize(newTrackingConf(), "Indexed");
       uploadAppLogsWithController(restarted, appId, nextContainer, user, false);
 
       assertThat(fs.listStatus(appDir)).extracting(FileStatus::getPath)

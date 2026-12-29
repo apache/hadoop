@@ -353,11 +353,16 @@ public class DFSStripedInputStream extends DFSInputStream {
    */
   @Override
   public synchronized void seek(long targetPos) throws IOException {
-    if (targetPos > getFileLength()) {
-      throw new EOFException("Cannot seek after EOF");
+    long fileLength = getFileLength();
+    if (targetPos > fileLength) {
+      throw new EOFException(String.format(
+          "Cannot seek after EOF. targetPos=%d, fileLength=%d, file=%s",
+          targetPos, fileLength, src));
     }
     if (targetPos < 0) {
-      throw new EOFException("Cannot seek to negative offset");
+      throw new EOFException(String.format(
+          "Cannot seek to negative offset. targetPos=%d, fileLength=%d, file=%s",
+          targetPos, fileLength, src));
     }
     if (closed.get()) {
       throw new IOException("Stream is closed!");

@@ -56,6 +56,14 @@ module.exports = function(defaults) {
   app.import('bower_components/alasql/dist/alasql.js');
   app.import('bower_components/x2js/xml2json.js');
 
+  // app.js imports 'ember/load-initializers'. ember-cli no longer adds this
+  // bower package to vendor.js on its own since 2.3, so import it here.
+  app.import('bower_components/ember-load-initializers/ember-load-initializers.js', {
+    exports: {
+      'ember/load-initializers': ['default']
+    }
+  });
+
   // Use `app.import` to add additional libraries to the generated
   // output files.
   //

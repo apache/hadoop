@@ -96,7 +96,7 @@ public class IntelFpgaOpenclPlugin implements AbstractFpgaVendorPlugin {
 
     // Validate file existence
     File binaryPath = new File(executable);
-    if (!binaryPath.exists()) {
+    if (executable.isEmpty() || !binaryPath.exists()) {
       // When binary not exist, fail
       LOG.warn("Failed to find FPGA discoverer executable configured in " +
           YarnConfiguration.NM_FPGA_PATH_TO_EXEC +

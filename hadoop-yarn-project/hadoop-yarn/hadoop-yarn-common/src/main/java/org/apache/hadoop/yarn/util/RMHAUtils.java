@@ -28,6 +28,7 @@ import org.apache.hadoop.fs.CommonConfigurationKeys;
 import org.apache.hadoop.ha.HAServiceProtocol;
 import org.apache.hadoop.ha.HAServiceProtocol.HAServiceState;
 import org.apache.hadoop.ha.HAServiceTarget;
+import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.yarn.client.RMHAServiceTarget;
 import org.apache.hadoop.yarn.conf.HAUtil;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
@@ -74,13 +75,13 @@ public class RMHAUtils {
   public static List<String> getRMHAWebappAddresses(
       final YarnConfiguration conf) {
     String prefix;
-    String defaultPort;
+    int defaultPort;
     if (YarnConfiguration.useHttps(conf)) {
       prefix = YarnConfiguration.RM_WEBAPP_HTTPS_ADDRESS;
-      defaultPort = ":" + YarnConfiguration.DEFAULT_RM_WEBAPP_HTTPS_PORT;
+      defaultPort = YarnConfiguration.DEFAULT_RM_WEBAPP_HTTPS_PORT;
     } else {
       prefix =YarnConfiguration.RM_WEBAPP_ADDRESS;
-      defaultPort = ":" + YarnConfiguration.DEFAULT_RM_WEBAPP_PORT;
+      defaultPort = YarnConfiguration.DEFAULT_RM_WEBAPP_PORT;
     }
     Collection<String> rmIds =
         conf.getStringCollection(YarnConfiguration.RM_HA_IDS);
@@ -91,7 +92,7 @@ public class RMHAUtils {
         String hostname =
             conf.get(HAUtil.addSuffix(YarnConfiguration.RM_HOSTNAME, id));
         if (hostname != null) {
-          addr = hostname + defaultPort;
+          addr = NetUtils.getHostPortString(hostname, defaultPort);
         }
       }
       if (addr != null) {

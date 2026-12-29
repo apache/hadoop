@@ -59,7 +59,7 @@ jobs:
       os: ubuntu_24
       jobs: '[ "test" ]'
 
-  rockylinux-8-java21-build:
+  rockylinux_8-java21-build:
     needs:
       - ubuntu_24-java17-build
     permissions:
@@ -70,7 +70,7 @@ jobs:
       os: rockylinux_8
       jobs: '[ "build" ]'
 
-  debian-13-java25-build:
+  debian_13-java25-build:
     needs:
       - ubuntu_24-java17-build
     permissions:
@@ -80,3 +80,15 @@ jobs:
       java: 25
       os: debian_13
       jobs: '[ "build" ]'
+      save-build-artifacts: true
+
+  debian_13-java25-test:
+    needs:
+      - debian_13-java25-build
+    permissions:
+      packages: write
+    uses: ./.github/workflows/tmpl_build_and_test.yml
+    with:
+      java: 25
+      os: debian_13
+      jobs: '[ "test" ]'

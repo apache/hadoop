@@ -230,7 +230,7 @@
     <swagger-annotations-version>1.5.4</swagger-annotations-version>
     <snakeyaml.version>2.0</snakeyaml.version>
     <sshd.version>2.20.1</sshd.version>
-    <hbase.version>2.6.3-hadoop3</hbase.version>
+    <hbase.version>2.6.7-hadoop3</hbase.version>
     <junit.jupiter.version>5.13.3</junit.jupiter.version>
     <junit.platform.version>1.13.3</junit.platform.version>
     <assertj.version>3.27.7</assertj.version>
@@ -746,13 +746,6 @@
       <dependency>
         <groupId>org.apache.hadoop</groupId>
         <artifactId>hadoop-minikdc</artifactId>
-        <version>${hadoop.version}</version>
-      </dependency>
-
-      <!-- This is empty; retained only for downstream app build compatibility. -->
-      <dependency>
-        <groupId>org.apache.hadoop</groupId>
-        <artifactId>hadoop-openstack</artifactId>
         <version>${hadoop.version}</version>
       </dependency>
 
@@ -2858,25 +2851,6 @@
           </plugin>
         </plugins>
       </build>
-    </profile>
-    <!-- The profile for building against HBase 2.0.0.
-     Activate using: mvn -Dhbase.profile=2.0
-    -->
-    <profile>
-      <id>hbase2</id>
-      <activation>
-        <property>
-          <name>hbase.profile</name>
-          <value>2.0</value>
-        </property>
-      </activation>
-      <properties>
-      </properties>
-      <dependencyManagement>
-        <dependencies>
-
-        </dependencies>
-      </dependencyManagement>
     </profile>
     <profile>
       <id>quiet-surefire</id>

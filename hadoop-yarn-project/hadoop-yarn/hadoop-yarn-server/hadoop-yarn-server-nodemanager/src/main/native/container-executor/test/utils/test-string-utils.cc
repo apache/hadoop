@@ -131,7 +131,6 @@
     }
 
     TEST_F(TestStringUtils, test_to_hexstring) {
-      const char* input = "hello";
       char* digest = NULL;
       unsigned char raw_digest[EVP_MAX_MD_SIZE];
       unsigned int raw_digest_len = 0;
@@ -144,9 +143,6 @@
       ASSERT_EQ(1, rc) << "Unable to initialize SHA256 digester\n";
 
       rc = EVP_DigestFinal_ex(mdctx, raw_digest, &raw_digest_len);
-      ASSERT_EQ(1, rc) << "Unable to compute digest\n";
-
-      rc = EVP_DigestUpdate(mdctx, input, strlen(input));
       ASSERT_EQ(1, rc) << "Unable to compute digest\n";
 
       digest = to_hexstring(raw_digest, raw_digest_len);

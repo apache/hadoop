@@ -59,7 +59,11 @@ public class NumberReplicas extends EnumCounters<NumberReplicas.StoredReplicaSta
     STALESTORAGE,
     // for striped blocks only. number of redundant internal block replicas
     // that have not been tracked by blockmanager yet (i.e., not in excess)
-    REDUNDANT
+    REDUNDANT,
+    // For striped blocks only: distinct indices with a healthy maintenance
+    // copy but no healthy in-service copy. This is a derived count, not a
+    // physical replica state.
+    MAINTENANCE_ONLY_INDICES
   }
 
   public NumberReplicas() {
@@ -125,6 +129,11 @@ public class NumberReplicas extends EnumCounters<NumberReplicas.StoredReplicaSta
 
   public int maintenanceReplicas() {
     return (int) (get(MAINTENANCE_NOT_FOR_READ) + get(MAINTENANCE_FOR_READ));
+  }
+
+  /** Distinct EC indices covered only by maintenance, excluding live overlaps. */
+  public int maintenanceOnlyReplicas() {
+    return (int) get(StoredReplicaState.MAINTENANCE_ONLY_INDICES);
   }
 
   public int outOfServiceReplicas() {

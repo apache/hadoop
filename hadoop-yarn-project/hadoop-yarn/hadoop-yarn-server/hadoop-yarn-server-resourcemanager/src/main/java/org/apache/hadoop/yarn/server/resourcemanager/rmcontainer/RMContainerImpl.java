@@ -423,6 +423,18 @@ public class RMContainerImpl implements RMContainer {
     }
   }
 
+  @Override
+  public ContainerRequest getAndClearContainerRequest() {
+    writeLock.lock();
+    try {
+      ContainerRequest request = containerRequestForRecovery;
+      containerRequestForRecovery = null;
+      return request;
+    } finally {
+      writeLock.unlock();
+    }
+  }
+
   public void setContainerRequest(ContainerRequest request) {
     writeLock.lock();
     try {

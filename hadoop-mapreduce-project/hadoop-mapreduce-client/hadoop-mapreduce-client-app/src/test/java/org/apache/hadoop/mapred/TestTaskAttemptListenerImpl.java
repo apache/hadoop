@@ -35,7 +35,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.ipc.RPC;
 import org.apache.hadoop.mapred.Counters.Counter;
+import org.apache.hadoop.mapred.protocolPB.TaskUmbilicalProtocolPB;
 import org.apache.hadoop.mapreduce.MRJobConfig;
 import org.apache.hadoop.mapreduce.TaskType;
 import org.apache.hadoop.mapreduce.TypeConverter;
@@ -58,6 +60,7 @@ import org.apache.hadoop.mapreduce.v2.app.job.event.TaskAttemptStatusUpdateEvent
 import org.apache.hadoop.mapreduce.v2.app.rm.RMHeartbeatHandler;
 import org.apache.hadoop.mapreduce.v2.app.rm.preemption.AMPreemptionPolicy;
 import org.apache.hadoop.mapreduce.v2.app.rm.preemption.CheckpointAMPreemptionPolicy;
+import org.apache.hadoop.mapreduce.v2.app.security.authorize.MRAMPolicyProvider;
 import org.apache.hadoop.mapreduce.v2.util.MRBuilderUtils;
 import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.yarn.event.Dispatcher;
@@ -178,6 +181,16 @@ public class TestTaskAttemptListenerImpl {
       listener.close();
       listener = null;
     }
+  }
+
+  @Test
+  public void testTaskUmbilicalAclMatchesRpcProtocol() {
+    assertThat(new MRAMPolicyProvider().getServices()).anySatisfy(service -> {
+      assertEquals(MRJobConfig.MR_AM_SECURITY_SERVICE_AUTHORIZATION_TASK_UMBILICAL,
+          service.getServiceKey());
+      assertEquals(RPC.getProtocolName(TaskUmbilicalProtocolPB.class),
+          service.getProtocol().getName());
+    });
   }
 
   @Test

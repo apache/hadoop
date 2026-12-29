@@ -383,8 +383,7 @@ public class TestTimelineReaderWebServicesHBaseStorage
         ApplicationId appId =
             BuilderUtils.newApplicationId(timestamp, count++);
         ApplicationEntity appEntity = new ApplicationEntity();
-        appEntity.setId(
-            HBaseTimelineSchemaUtils.convertApplicationIdToString(appId));
+        appEntity.setId(appId.toString());
         appEntity.setCreatedTime(timestamp);
 
         TimelineEvent created = new TimelineEvent();

@@ -196,6 +196,7 @@ public class TestMaintenanceWithStriped {
 
     assertEquals(6, bm.countNodes(blockInfo).liveReplicas());
     assertEquals(5, bm.countNodes(blockInfo).maintenanceNotForReadReplicas());
+    assertEquals(3, bm.countNodes(blockInfo).maintenanceOnlyReplicas());
 
     FileChecksum fileChecksum2 = dfs.getFileChecksum(ecFile, writeBytes);
     assertEquals(fileChecksum1, fileChecksum2, "Checksum mismatches!");

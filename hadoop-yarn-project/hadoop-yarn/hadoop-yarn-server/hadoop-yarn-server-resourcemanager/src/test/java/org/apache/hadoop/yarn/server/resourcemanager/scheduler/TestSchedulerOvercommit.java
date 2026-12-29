@@ -24,9 +24,13 @@ import static java.util.Collections.singletonMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -46,10 +50,14 @@ import org.apache.hadoop.yarn.api.records.ContainerStatus;
 import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.api.records.PreemptionContainer;
 import org.apache.hadoop.yarn.api.records.PreemptionMessage;
+import org.apache.hadoop.yarn.api.records.Priority;
 import org.apache.hadoop.yarn.api.records.Resource;
 import org.apache.hadoop.yarn.api.records.ResourceOption;
 import org.apache.hadoop.yarn.api.records.ResourceRequest;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
+import org.apache.hadoop.yarn.event.Dispatcher;
+import org.apache.hadoop.yarn.event.Event;
+import org.apache.hadoop.yarn.event.EventHandler;
 import org.apache.hadoop.yarn.nodelabels.NodeAttributeStore;
 import org.apache.hadoop.yarn.server.api.protocolrecords.UpdateNodeResourceRequest;
 import org.apache.hadoop.yarn.server.resourcemanager.AdminService;
@@ -58,14 +66,23 @@ import org.apache.hadoop.yarn.server.resourcemanager.MockNM;
 import org.apache.hadoop.yarn.server.resourcemanager.MockRM;
 import org.apache.hadoop.yarn.server.resourcemanager.MockRMAppSubmissionData;
 import org.apache.hadoop.yarn.server.resourcemanager.MockRMAppSubmitter;
+import org.apache.hadoop.yarn.server.resourcemanager.RMContext;
 import org.apache.hadoop.yarn.server.resourcemanager.TestResourceTrackerService.NullNodeAttributeStore;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.RMApp;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.attempt.RMAppAttempt;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.attempt.RMAppAttemptState;
+import org.apache.hadoop.yarn.server.resourcemanager.rmcontainer.RMContainer;
+import org.apache.hadoop.yarn.server.resourcemanager.rmcontainer.RMContainerState;
+import org.apache.hadoop.yarn.server.resourcemanager.rmnode.RMNode;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.event.ContainerPreemptEvent;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.event.NodeUpdateSchedulerEvent;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.event.SchedulerEventType;
+import org.apache.hadoop.yarn.server.scheduler.SchedulerRequestKey;
 import org.apache.hadoop.yarn.server.utils.BuilderUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -177,6 +194,79 @@ public abstract class TestSchedulerOvercommit {
     }
   }
 
+  @Test
+  @Timeout(60)
+  public void testDuplicateOvercommitKillRecoversRequestOnce() throws Exception {
+    AbstractYarnScheduler<?, ?> yarnScheduler =
+        (AbstractYarnScheduler<?, ?>) scheduler;
+    SchedulerApplicationAttempt schedulerApp =
+        yarnScheduler.getApplicationAttempt(am.getApplicationAttemptId());
+    ResourceRequest request = ResourceRequest.newInstance(Priority.newInstance(1),
+        ResourceRequest.ANY, Resource.newInstance(GB, 1), 1);
+    SchedulerRequestKey requestKey = SchedulerRequestKey.create(request);
+    am.allocate(singletonList(request), emptyList());
+    ContainerId containerId = ContainerId.newContainerId(
+        am.getApplicationAttemptId(), 2);
+    assertTrue(rm.waitForState(nm, containerId, RMContainerState.ALLOCATED));
+    rm.drainEvents();
+    RMContainer allocated = yarnScheduler.getRMContainer(containerId);
+    assertNotNull(allocated.getContainerRequest());
+    assertPending(schedulerApp, requestKey, 0);
+
+    RMNode node = rm.getRMContext().getRMNodes().get(nmId);
+    RMContext originalContext = rm.getRMContext();
+    RMContext context = spy(originalContext);
+    Dispatcher original = originalContext.getDispatcher();
+    List<ContainerPreemptEvent> kills = new ArrayList<>();
+    doReturn(new Dispatcher() {
+      @Override
+      public EventHandler<Event> getEventHandler() {
+        return event -> {
+          if (event.getType() == SchedulerEventType.MARK_CONTAINER_FOR_KILLABLE) {
+            kills.add((ContainerPreemptEvent) event);
+          } else {
+            original.getEventHandler().handle(event);
+          }
+        };
+      }
+
+      @Override
+      public void register(Class<? extends Enum> type, EventHandler handler) {
+        original.register(type, handler);
+      }
+    }).when(context).getDispatcher();
+    yarnScheduler.setRMContext(context);
+    try {
+      // Delay kill delivery so that the resource update and the next heartbeat
+      // both select the same ALLOCATED container, as with a busy dispatcher.
+      yarnScheduler.updateNodeResource(node,
+          ResourceOption.newInstance(Resource.newInstance(5 * GB / 2, 2), 0));
+      scheduler.handle(new NodeUpdateSchedulerEvent(node));
+      assertEquals(2, kills.size());
+      for (ContainerPreemptEvent kill : kills) {
+        assertSame(allocated, kill.getContainer());
+        scheduler.handle(kill);
+        assertPending(schedulerApp, requestKey, 1);
+      }
+    } finally {
+      yarnScheduler.setRMContext(originalContext);
+    }
+
+    assertEquals(RMContainerState.KILLED, allocated.getState());
+    yarnScheduler.updateNodeResource(node,
+        ResourceOption.newInstance(Resource.newInstance(4 * GB, 4), -1));
+    ContainerId replacementId = ContainerId.newContainerId(
+        am.getApplicationAttemptId(), 3);
+    assertTrue(rm.waitForState(nm, replacementId, RMContainerState.ALLOCATED));
+    assertEquals(2, schedulerApp.getLiveContainers().size());
+    assertPending(schedulerApp, requestKey, 0);
+
+    // A normal AM cancellation must not make pending resources negative.
+    ResourceRequest cancel = ResourceRequest.newInstance(request.getPriority(),
+        ResourceRequest.ANY, request.getCapability(), 0);
+    am.allocate(singletonList(cancel), emptyList());
+    assertPending(schedulerApp, requestKey, 0);
+  }
 
   /**
    * Reducing the resources with no timeout should prevent new containers
@@ -379,6 +469,7 @@ public abstract class TestSchedulerOvercommit {
     RMAppAttempt attempt2 = app2.getCurrentAppAttempt();
     MockAM am2 = rm.sendAMLaunched(attempt2.getAppAttemptId());
     am2.registerAppAttempt();
+    rm.waitForState(attempt2.getAppAttemptId(), RMAppAttemptState.RUNNING);
     waitMemory(scheduler, nm, 6 * GB, 2 * GB, 200, 5 * 1000);
     assertEquals(RMAppAttemptState.RUNNING, attempt2.getState());
 
@@ -534,6 +625,19 @@ public abstract class TestSchedulerOvercommit {
     assertContainerKilled(c2.getId(), c2status);
 
     assertTime(2000, Time.now() - t0);
+  }
+
+  private void assertPending(SchedulerApplicationAttempt schedulerApp,
+      SchedulerRequestKey requestKey, int count) {
+    assertEquals(count, schedulerApp.getOutstandingAsksCount(requestKey));
+    QueueMetrics metrics = schedulerApp.getQueue().getMetrics();
+    assertEquals(count, metrics.getPendingContainers());
+    assertEquals(count * GB, metrics.getPendingMB());
+    assertEquals(count, metrics.getPendingVirtualCores());
+    assertEquals(count * GB,
+        schedulerApp.getAppAttemptResourceUsage().getPending().getMemorySize());
+    assertEquals(count,
+        schedulerApp.getAppAttemptResourceUsage().getPending().getVirtualCores());
   }
 
   /**

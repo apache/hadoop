@@ -71,11 +71,25 @@ public abstract class SQLDelegationTokenSecretManager<TokenIdent
   // Number of tokens to obtain from SQL during the cleanup process.
   private final int maxTokenCleanupResults;
 
+  // Keep cancellation and sequence number allocation independent of the manager
+  // monitor. Lock order: cancelLock -> API lock -> seqNumLock.
+
+  // Serializes cancellations, including getTokenInfo() outside the API lock,
+  // so another cancellation in this manager cannot reload a token between
+  // cache removal and SQL deletion.
+  private final Object cancelLock = new Object();
+
+  // Preserves thread safety for direct calls to incrementDelegationTokenSeqNum().
+  // createPassword() already holds the API write lock.
+  private final Object seqNumLock = new Object();
+
   // Last sequenceNum in the current batch that has been allocated to a token.
+  // Protected by seqNumLock.
   private int currentSeqNum;
 
   // Max sequenceNum in the current batch that can be allocated to a token.
   // Unused sequenceNums in the current batch cannot be reused by other routers.
+  // Protected by seqNumLock.
   private int currentMaxSeqNum;
 
   public SQLDelegationTokenSecretManager(Configuration conf) {
@@ -152,15 +166,17 @@ public abstract class SQLDelegationTokenSecretManager<TokenIdent
    * @return Identifier of the canceled token
    */
   @Override
-  public synchronized TokenIdent cancelToken(Token<TokenIdent> token,
+  public TokenIdent cancelToken(Token<TokenIdent> token,
       String canceller) throws IOException {
-    TokenIdent id = createTokenIdent(token.getIdentifier());
+    synchronized (cancelLock) {
+      TokenIdent id = createTokenIdent(token.getIdentifier());
 
-    // Calling getTokenInfo to load token into local cache if not present.
-    // super.cancelToken() requires token to be present in local cache.
-    getTokenInfo(id);
+      // Calling getTokenInfo to load token into local cache if not present.
+      // super.cancelToken() requires token to be present in local cache.
+      getTokenInfo(id);
 
-    return super.cancelToken(token, canceller);
+      return super.cancelToken(token, canceller);
+    }
   }
 
   /**
@@ -308,20 +324,22 @@ public abstract class SQLDelegationTokenSecretManager<TokenIdent
    * @return Next available sequence number.
    */
   @Override
-  public synchronized int incrementDelegationTokenSeqNum() {
-    if (currentSeqNum >= currentMaxSeqNum) {
-      try {
-        // Request a new batch of sequence numbers and use the
-        // lowest one available.
-        currentSeqNum = incrementSequenceNum(seqNumBatchSize);
-        currentMaxSeqNum = currentSeqNum + seqNumBatchSize;
-      } catch (SQLException e) {
-        throw new RuntimeException(
-            "Failed to increment token sequence number in SQL secret manager", e);
+  public int incrementDelegationTokenSeqNum() {
+    synchronized (seqNumLock) {
+      if (currentSeqNum >= currentMaxSeqNum) {
+        try {
+          // Request a new batch of sequence numbers and use the
+          // lowest one available.
+          currentSeqNum = incrementSequenceNum(seqNumBatchSize);
+          currentMaxSeqNum = currentSeqNum + seqNumBatchSize;
+        } catch (SQLException e) {
+          throw new RuntimeException(
+              "Failed to increment token sequence number in SQL secret manager", e);
+        }
       }
-    }
 
-    return ++currentSeqNum;
+      return ++currentSeqNum;
+    }
   }
 
   /**

@@ -182,6 +182,18 @@
                   <arguments>ci</arguments>
                 </configuration>
               </execution>
+
+              <!-- Run the unit tests -->
+              <execution>
+                <phase>test</phase>
+                <id>npm test</id>
+                <goals>
+                  <goal>npm</goal>
+                </goals>
+                <configuration>
+                  <arguments>run test:run</arguments>
+                </configuration>
+              </execution>
             </executions>
           </plugin>
 

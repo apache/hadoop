@@ -171,8 +171,7 @@ Maven build goals:
 
  YARN Application Timeline Service V2 build options:
 
-   YARN Timeline Service v.2 chooses Apache HBase as the primary backing storage. The supported
-   version of Apache HBase is 2.6.1.
+   YARN Timeline Service v.2 uses Apache HBase for storage and builds against HBase 2.6.7.
 
  Snappy build options:
 
@@ -339,10 +338,6 @@ Controlling the redistribution of the protobuf-2.5 dependency
     If this is done then protobuf-java-2.5.0.jar will again be exported as a
     hadoop-common dependency, and included in the share/hadoop/common/lib/
     directory of any Hadoop distribution built.
-
-    Note that protobuf-java-2.5.0.jar is still placed in
-    share/hadoop/yarn/timelineservice/lib; this is needed by the hbase client
-    library.
 
 ----------------------------------------------------------------------------------
 Building components separately

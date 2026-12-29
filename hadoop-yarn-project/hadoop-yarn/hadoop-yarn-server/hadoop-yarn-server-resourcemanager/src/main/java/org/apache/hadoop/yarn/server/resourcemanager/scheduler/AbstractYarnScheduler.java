@@ -762,9 +762,12 @@ public abstract class AbstractYarnScheduler
    * @param rmContainer rmContainer
    */
   private void recoverResourceRequestForContainer(RMContainer rmContainer) {
-    ContainerRequest containerRequest = rmContainer.getContainerRequest();
+    // Consume the retained request so duplicate completion events cannot
+    // recover it more than once.
+    ContainerRequest containerRequest =
+        rmContainer.getAndClearContainerRequest();
 
-    // If container state is moved to ACQUIRED, request will be empty.
+    // No request remains after AM acquisition or an earlier completion.
     if (containerRequest == null) {
       return;
     }
