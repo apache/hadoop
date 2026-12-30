@@ -222,7 +222,7 @@ public abstract class AbfsClient implements Closeable {
     this.renameResilience = abfsConfiguration.getRenameResilience();
     this.fileSystemId = abfsClientContext.getFileSystemId();
     this.abfsServiceType = abfsServiceType;
-    this.sessionManager =  new AbfsSessionManager(this, abfsConfiguration);
+    this.sessionManager = new AbfsSessionManager(this, abfsConfiguration);
     this.createSessionRetryPolicy = new CreateSessionRetryPolicy(abfsConfiguration);
     if (encryptionContextProvider != null) {
       this.encryptionContextProvider = encryptionContextProvider;

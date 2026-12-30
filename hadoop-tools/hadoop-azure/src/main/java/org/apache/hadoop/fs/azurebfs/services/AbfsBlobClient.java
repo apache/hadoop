@@ -36,6 +36,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -167,6 +168,7 @@ import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.A
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.CONTENT_LENGTH;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.CONTENT_MD5;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.CONTENT_TYPE;
+import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.DATE;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.EXPECT;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.IF_MATCH;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.IF_NONE_MATCH;
@@ -2739,11 +2741,37 @@ public class AbfsBlobClient extends AbfsClient {
           XML_TAG_SESSION_TOKEN);
       final byte[] sessionKey = Base64.decode(
           getRequiredElementValue(document, XML_TAG_SESSION_KEY));
-
+      final Instant serverExpiration = parseExpiration(expiration);
+      final String dateHeader = op.getResult().getResponseHeader(DATE);
+      final Instant localExpiry = calculateLocalExpiry(serverExpiration, dateHeader, Instant.now());
       return new SessionCredentials(sessionId, sessionToken, sessionKey,
-          authenticationType, parseExpiration(expiration));
+          authenticationType, localExpiry);
     } catch (Exception ex) {
       throw new AbfsDriverException(ERR_CREATE_SESSION_PARSING, ex);
+    }
+  }
+
+  /**
+   * Adjusts session expiration using the server response Date header.
+   * Falls back to absolute expiration if the header is unavailable
+   * or invalid.
+   *
+   * @param serverExpiration expiration returned by the service.
+   * @param dateHeader HTTP response Date header.
+   * @param localNow current client time.
+   * @return local session expiration.
+   */
+  @VisibleForTesting
+  static Instant calculateLocalExpiry(final Instant serverExpiration, final String dateHeader, final Instant localNow) {
+    if (dateHeader == null || dateHeader.trim().isEmpty()) {
+      return serverExpiration;
+    }
+    try {
+      final Instant serverDate = ZonedDateTime.parse(dateHeader.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+      final Duration ttl = Duration.between(serverDate, serverExpiration);
+      return localNow.plus(ttl);
+    } catch (DateTimeParseException ex) {
+      return serverExpiration;
     }
   }
 

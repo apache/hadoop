@@ -62,8 +62,8 @@ public class TestAbfsConfigurationFieldsValidation {
   // Expected session authentication defaults.
   private static final int EXPECTED_SESSION_REFRESH_THRESHOLD = 60;
   private static final int EXPECTED_SESSION_FALLBACK_DURATION = 300;
-  private static final int EXPECTED_SESSION_MAX_RETRY_COUNT = 3;
-  private static final int EXPECTED_SESSION_RETRY_INTERVAL = 30;
+  private static final int EXPECTED_SESSION_MAX_RETRY_COUNT = 2;
+  private static final int EXPECTED_SESSION_RETRY_INTERVAL = 3;
 
   // Expected session authentication validation bounds.
   private static final int EXPECTED_MAX_REFRESH_THRESHOLD = 300;
@@ -547,7 +547,7 @@ public class TestAbfsConfigurationFieldsValidation {
 
   /**
    * Verify that malformed numeric session configuration
-   * values fall back to their defaults.
+   * values are rejected.
    */
   @Test
   public void testMalformedSessionConfigurationValues() {

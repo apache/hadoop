@@ -91,6 +91,15 @@ public class TestAbfsBlobClientCreateSession {
   private static final int SESSION_FALLBACK_DURATION_SECONDS = 300;
   private static final int NORMAL_MAX_IO_RETRIES = 30;
 
+  private static final String RESPONSE_DATE_HEADER = "Date";
+  private static final String SERVER_DATE_HEADER = "Thu, 02 Jul 2026 10:10:30 GMT";
+  private static final Instant SERVER_DATE = Instant.parse("2026-07-02T10:10:30Z");
+  private static final Instant SERVER_EXPIRATION = Instant.parse("2026-07-02T10:15:30Z");
+  private static final int SESSION_LIFETIME_SECONDS = 300;
+  private static final int LARGE_CLOCK_AHEAD_SECONDS = 270;
+  private static final int CLOCK_AHEAD_BEYOND_EXPIRY_SECONDS = 360;
+  private static final int CLOCK_BEHIND_SECONDS = 120;
+
   @Mock private AbfsRestOperation restOp;
   @Mock private AbfsHttpOperation httpResult;
   @Mock private AbfsConfiguration configuration;
@@ -422,6 +431,112 @@ public class TestAbfsBlobClientCreateSession {
         .isEqualTo(Instant.parse("2026-07-02T10:15:30Z"));
     assertThat(creds.getSessionKey())
         .isEqualTo(java.util.Base64.getDecoder().decode("a2V5LWJ5dGVz"));
+  }
+
+  /** Verify that the server TTL is preserved despite client clock skew. */
+  @Test
+  public void testCalculateLocalExpiryWithoutClockSkew() {
+    final Instant localNow = SERVER_DATE;
+    assertThat(AbfsBlobClient.calculateLocalExpiry(
+        SERVER_EXPIRATION, SERVER_DATE_HEADER, localNow))
+        .isEqualTo(localNow.plusSeconds(SESSION_LIFETIME_SECONDS));
+  }
+
+  /** Verify that the server TTL is preserved despite client clock skew. */
+  @Test
+  public void testCalculateLocalExpiryWhenClientClockAhead() {
+    final Instant localNow = SERVER_DATE.plusSeconds(LARGE_CLOCK_AHEAD_SECONDS);
+    assertThat(AbfsBlobClient.calculateLocalExpiry(
+        SERVER_EXPIRATION, SERVER_DATE_HEADER, localNow))
+        .isEqualTo(localNow.plusSeconds(SESSION_LIFETIME_SECONDS));
+  }
+
+  /** Verify that the server TTL is preserved despite client clock skew. */
+  @Test
+  public void testCalculateLocalExpiryWhenClientClockAheadBeyondExpiry() {
+    final Instant localNow = SERVER_DATE.plusSeconds(CLOCK_AHEAD_BEYOND_EXPIRY_SECONDS);
+    assertThat(AbfsBlobClient.calculateLocalExpiry(
+        SERVER_EXPIRATION, SERVER_DATE_HEADER, localNow))
+        .isEqualTo(localNow.plusSeconds(SESSION_LIFETIME_SECONDS));
+  }
+
+  /** Verify that the server TTL is preserved despite client clock skew. */
+  @Test
+  public void testCalculateLocalExpiryWhenClientClockBehind() {
+    final Instant localNow = SERVER_DATE.minusSeconds(CLOCK_BEHIND_SECONDS);
+    assertThat(AbfsBlobClient.calculateLocalExpiry(
+        SERVER_EXPIRATION, SERVER_DATE_HEADER, localNow))
+        .isEqualTo(localNow.plusSeconds(SESSION_LIFETIME_SECONDS));
+  }
+
+  /** Verify fallback to absolute expiry for a missing Date header. */
+  @Test
+  public void testCalculateLocalExpiryWithMissingDateHeader() {
+    final Instant localNow = SERVER_DATE.plusSeconds(LARGE_CLOCK_AHEAD_SECONDS);
+    assertThat(AbfsBlobClient.calculateLocalExpiry(
+        SERVER_EXPIRATION, null, localNow)).isEqualTo(SERVER_EXPIRATION);
+  }
+
+  /** Verify fallback to absolute expiry for a empty Date header. */
+  @Test
+  public void testCalculateLocalExpiryWithEmptyDateHeader() {
+    final Instant localNow = SERVER_DATE.plusSeconds(LARGE_CLOCK_AHEAD_SECONDS);
+    assertThat(AbfsBlobClient.calculateLocalExpiry(
+        SERVER_EXPIRATION, "", localNow)).isEqualTo(SERVER_EXPIRATION);
+  }
+
+  /** Verify fallback to absolute expiry for a blank Date header. */
+  @Test
+  public void testCalculateLocalExpiryWithBlankDateHeader() {
+    final Instant localNow = SERVER_DATE.plusSeconds(LARGE_CLOCK_AHEAD_SECONDS);
+    assertThat(AbfsBlobClient.calculateLocalExpiry(
+        SERVER_EXPIRATION, "   ", localNow)).isEqualTo(SERVER_EXPIRATION);
+  }
+
+  /** Verify fallback to absolute expiry for a malformed Date header. */
+  @Test
+  public void testCalculateLocalExpiryWithMalformedDateHeader() {
+    final Instant localNow = SERVER_DATE.plusSeconds(LARGE_CLOCK_AHEAD_SECONDS);
+    assertThat(AbfsBlobClient.calculateLocalExpiry(
+        SERVER_EXPIRATION, "invalid-date", localNow)).isEqualTo(SERVER_EXPIRATION);
+  }
+
+  /** Verify that the parser uses the HTTP Date response header. */
+  @Test
+  public void testParseResponseAdjustsExpiryUsingDateHeader() throws Exception {
+    stubResponseBody(validCreateSessionResponse());
+    when(httpResult.getResponseHeader(RESPONSE_DATE_HEADER)).thenReturn(SERVER_DATE_HEADER);
+    final Instant beforeParse = Instant.now();
+    final SessionCredentials creds = client.parseCreateSessionResponse(restOp);
+    final Instant afterParse = Instant.now();
+    assertThat(creds.getExpirationTime()).isBetween(
+        beforeParse.plusSeconds(SESSION_LIFETIME_SECONDS),
+        afterParse.plusSeconds(SESSION_LIFETIME_SECONDS));
+    verify(httpResult, times(1)).getResponseHeader(RESPONSE_DATE_HEADER);
+    assertThat(creds.getSessionId()).isEqualTo("session-1234");
+    assertThat(creds.getSessionToken()).isEqualTo("opaque-token");
+    assertThat(creds.getAuthenticationType()).isEqualTo("HMAC");
+    assertThat(creds.getSessionKey()).isEqualTo(java.util.Base64.getDecoder().decode("a2V5LWJ5dGVz"));
+  }
+
+  /** Verify fallback to absolute expiry during response parsing. */
+  @Test
+  public void testParseResponseWithoutDateHeader() throws Exception {
+    stubResponseBody(validCreateSessionResponse());
+    when(httpResult.getResponseHeader(RESPONSE_DATE_HEADER)).thenReturn(null);
+    final SessionCredentials creds = client.parseCreateSessionResponse(restOp);
+    assertThat(creds.getExpirationTime()).isEqualTo(SERVER_EXPIRATION);
+    verify(httpResult, times(1)).getResponseHeader(RESPONSE_DATE_HEADER);
+  }
+
+  /** Verify fallback to absolute expiry during response parsing. */
+  @Test
+  public void testParseResponseWithMalformedDateHeader() throws Exception {
+    stubResponseBody(validCreateSessionResponse());
+    when(httpResult.getResponseHeader(RESPONSE_DATE_HEADER)).thenReturn("invalid-date");
+    final SessionCredentials creds = client.parseCreateSessionResponse(restOp);
+    assertThat(creds.getExpirationTime()).isEqualTo(SERVER_EXPIRATION);
+    verify(httpResult, times(1)).getResponseHeader(RESPONSE_DATE_HEADER);
   }
 
   /** Whitespace inside element text nodes is trimmed. */

@@ -43,17 +43,18 @@ public final class SessionCredentials {
   /** Authentication type associated with the session. */
   private final String authenticationType;
 
-  /** Session expiration time. */
+  /** Session expiration time adjusted for client clock skew when possible. */
   private final Instant expirationTime;
 
   /**
    * Constructs a SessionCredentials instance.
    *
-   * @param sessionId          session identifier.
-   * @param sessionToken       session token.
-   * @param sessionKey         session key (defensive-copied).
+   * @param sessionId session identifier.
+   * @param sessionToken session token.
+   * @param sessionKey session key (defensive-copied).
    * @param authenticationType authentication type.
-   * @param expirationTime     session expiration time.
+   * @param expirationTime session expiration time, adjusted for clock skew
+   * when the response Date header is available and valid.
    */
   public SessionCredentials(
       final String sessionId,
@@ -100,7 +101,10 @@ public final class SessionCredentials {
   }
 
   /**
-   * Returns the session expiration time.
+   * Returns the session expiration time adjusted for client clock skew
+   * when possible, otherwise the absolute server expiration.
+   *
+   * @return session expiration time.
    */
   public Instant getExpirationTime() {
     return expirationTime;

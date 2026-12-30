@@ -67,24 +67,18 @@ import static org.mockito.Mockito.when;
  * {@link AbfsRestOperation} routes correctly between session
  * authentication and the underlying wire credential.
  *
- * <p>Directly asserts the observable outcomes of {@code signRequest} for
- * every combination of client authentication type, feature-gate state,
- * per-operation opt-out, and session-manager response:
+ * <p>Verifies the following authentication scenarios:
  *
  * <ul>
- *   <li>When session auth is available and eligible, requests are
- *       session-signed and the OAuth {@code Authorization} header is
- *       not set.</li>
- *   <li>When session auth is unavailable because the manager returns
- *       {@code null}, the feature is disabled, or the operation is
- *       opted out requests fall back to the OAuth bearer token
- *       without touching the session code path.</li>
- *   <li>When session creation fails, the request falls back
- *       to OAuth authentication.</li>
- *   <li>SharedKey and SAS authentication types are unaffected by
- *       session code and continue to sign requests as before.</li>
+ *   <li>Eligible requests use session credentials when available.</li>
+ *   <li>Requests use OAuth when session authentication is disabled,
+ *       the operation is ineligible, or session credentials are unavailable.</li>
+ *   <li>Create Session failures do not fail the original request,
+ *       which falls back to OAuth.</li>
+ *   <li>SharedKey and SAS authentication remain unaffected.</li>
+ *   <li>Session-signed HTTP 401 responses trigger session invalidation
+ *       and a bounded immediate retry.</li>
  * </ul>
- *
  */
 @Timeout(value = TestAbfsRestOperationSessionAuth.TEST_TIMEOUT_SECONDS)
 public class TestAbfsRestOperationSessionAuth {
@@ -242,33 +236,8 @@ public class TestAbfsRestOperationSessionAuth {
   }
 
   /**
-   * Verify that when the operation opts out of session auth via
-   * {@link AbfsRestOperation#setSessionAuthDisabledForOperation}, the
-   * manager is not consulted even though the feature is enabled
-   * globally. Used by the Create Session request itself.
-   *
-   * @throws Exception on failure of the mocked call chain.
-   */
-  @Test
-  public void testSignRequestUsesOAuthWhenSessionAuthDisabledPerOperation()
-      throws Exception {
-    when(client.getAuthType()).thenReturn(AuthType.OAuth);
-    when(client.isSessionAuthEnabled()).thenReturn(true);
-    when(client.getAccessToken()).thenReturn(OAUTH_HEADER);
-
-    op.setSessionAuthDisabledForOperation(true);
-    op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
-
-    verify(httpOperation, times(1)).setRequestProperty(
-        HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
-    verify(sessionManager, never()).getSessionCredentials(any());
-  }
-
-  /**
-   * Verify that when the session manager reports the operation
-   * ineligible (for example, a non-GET/HEAD request per
-   * {@code supportsSession}), the manager is not asked to produce
-   * credentials and the request falls through to OAuth.
+   * Verify that when the session manager reports an operation as
+   * ineligible, the request uses OAuth without acquiring session credentials.
    *
    * @throws Exception on failure of the mocked call chain.
    */
@@ -676,58 +645,9 @@ public class TestAbfsRestOperationSessionAuth {
         HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
   }
 
-  /**
-   * Verify that {@code setSessionAuthDisabledForOperation(true)}
-   * followed by {@code setSessionAuthDisabledForOperation(false)}
-   * restores the default eligibility path ; the manager is again
-   * consulted for credentials.
-   *
-   * @throws Exception on failure of the mocked call chain.
-   */
-  @Test
-  public void testSessionAuthDisabledFlagCanBeToggledOff() throws Exception {
-    when(client.getAuthType()).thenReturn(AuthType.OAuth);
-    when(client.isSessionAuthEnabled()).thenReturn(true);
-    when(client.getSessionManager()).thenReturn(sessionManager);
-    when(sessionManager.isEligible(op)).thenReturn(true);
-    when(sessionManager.getSessionCredentials(tracingContext))
-        .thenReturn(sessionCreds);
-
-    op.setSessionAuthDisabledForOperation(true);
-    op.setSessionAuthDisabledForOperation(false);
-    op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
-
-    // Manager consulted � session credentials used.
-    verify(sessionCreds, times(1)).signRequest(httpOperation, BYTES_TO_SIGN);
-  }
-
-  /**
-   * Verify that {@code setSessionAuthDisabledForOperation(true)} called
-   * twice in a row remains equivalent to a single call ; the flag is
-   * idempotent.
-   *
-   * @throws Exception on failure of the mocked call chain.
-   */
-  @Test
-  public void testSessionAuthDisabledFlagIsIdempotent() throws Exception {
-    when(client.getAuthType()).thenReturn(AuthType.OAuth);
-    when(client.isSessionAuthEnabled()).thenReturn(true);
-    when(client.getAccessToken()).thenReturn(OAUTH_HEADER);
-
-    op.setSessionAuthDisabledForOperation(true);
-    op.setSessionAuthDisabledForOperation(true);
-    op.setSessionAuthDisabledForOperation(true);
-    op.signRequest(httpOperation, BYTES_TO_SIGN, tracingContext);
-
-    // Manager still not consulted; OAuth path taken.
-    verify(sessionManager, never()).getSessionCredentials(any());
-    verify(httpOperation, times(1)).setRequestProperty(
-        HttpHeaderConfigurations.AUTHORIZATION, OAUTH_HEADER);
-  }
-
   // =========================================================================
-// 401 retry hook ; invalidation on session-signed request failure
-// =========================================================================
+  // 401 retry hook: invalidation on session-signed request failure
+  // =========================================================================
 
   /**
    * Verify that a 401 on a session-signed request triggers session

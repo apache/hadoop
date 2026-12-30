@@ -84,14 +84,13 @@ import static org.mockito.Mockito.when;
  * Expiry and fallback use an injected clock; the retry regression uses
  * real elapsed time with a shortened test-only retry interval.
  */
-@Timeout(value = TestAbfsSessionRefresh.TEST_TIMEOUT_SECONDS,
-    unit = TimeUnit.SECONDS)
+@Timeout(value = TestAbfsSessionRefresh.TEST_TIMEOUT_SECONDS)
 public class TestAbfsSessionRefresh {
   private static final String ACCOUNT_NAME = "myaccount";
   private static final String AUTH_TYPE = "HMAC";
   private static final int REFRESH_THRESHOLD_SECONDS = 60;
   private static final int FALLBACK_DURATION_SECONDS = 300;
-  private static final int DEFAULT_MAX_RETRY_COUNT = 3;
+  private static final int CONFIGURED_MAX_RETRY_COUNT = 3;
   static final int TEST_TIMEOUT_SECONDS = 30;
   private static final int SESSION_LIFETIME_SECONDS = 300;
   private static final int LONG_SESSION_LIFETIME_SECONDS = 3600;
@@ -110,6 +109,9 @@ public class TestAbfsSessionRefresh {
   private static final int SMALL_CLOCK_SKEW_SECONDS = 10;
   private static final int CLOCK_ADVANCE_STEP_SECONDS = 10;
   private static final int CLOCK_SKEW_REQUEST_COUNT = 10;
+  private static final int CLOCK_AHEAD_BEYOND_EXPIRY_SECONDS = 360;
+  private static final String SERVER_DATE_HEADER =
+      "Thu, 02 Jul 2026 10:00:00 GMT";
   /**
    * Bound for {@link GenericTestUtils#waitFor} polls, in milliseconds.
    */
@@ -684,7 +686,7 @@ public class TestAbfsSessionRefresh {
       throws Exception {
     final int retryIntervalSeconds = 1;
     when(configuration.getSessionMaxRetryCount())
-        .thenReturn(DEFAULT_MAX_RETRY_COUNT);
+        .thenReturn(CONFIGURED_MAX_RETRY_COUNT);
     when(configuration.getSessionRetryIntervalSeconds())
         .thenReturn(retryIntervalSeconds);
     when(client.getAbfsConfiguration()).thenReturn(configuration);
@@ -719,13 +721,12 @@ public class TestAbfsSessionRefresh {
         new URL("https://myaccount.blob.core.windows.net/container"
             + "?restype=container&comp=session"),
         new ArrayList<>(), body, 0, body.length, null, configuration));
-    op.setSessionAuthDisabledForOperation(true);
     doReturn(null).when(op).getClientLatency();
     doReturn(tracingContext).when(op).createNewTracingContext(any());
     doAnswer(inv -> {
       assertThat(Thread.currentThread()).isSameAs(caller);
       assertThat(attempts.incrementAndGet())
-          .isLessThanOrEqualTo(DEFAULT_MAX_RETRY_COUNT + 1);
+          .isLessThanOrEqualTo(CONFIGURED_MAX_RETRY_COUNT + 1);
       return http;
     }).when(op).createHttpOperation();
     doAnswer(inv -> {
@@ -738,9 +739,9 @@ public class TestAbfsSessionRefresh {
     final long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(
         System.nanoTime() - start);
 
-    assertThat(attempts.get()).isEqualTo(DEFAULT_MAX_RETRY_COUNT + 1);
-    verify(op, times(DEFAULT_MAX_RETRY_COUNT + 1)).createHttpOperation();
-    verify(http, times(DEFAULT_MAX_RETRY_COUNT + 1))
+    assertThat(attempts.get()).isEqualTo(CONFIGURED_MAX_RETRY_COUNT + 1);
+    verify(op, times(CONFIGURED_MAX_RETRY_COUNT + 1)).createHttpOperation();
+    verify(http, times(CONFIGURED_MAX_RETRY_COUNT + 1))
         .processResponse(body, 0, body.length);
     verify(client, times(1)).createSession(any());
     assertThat(elapsedMillis).isBetween(MIN_RETRY_ELAPSED_MILLIS, MAX_RETRY_ELAPSED_MILLIS);
@@ -1334,99 +1335,101 @@ public class TestAbfsSessionRefresh {
     verify(client, times(1)).createSession(any());
   }
 
-  /**
-   * Characterize repeated premature refresh when the client clock is
-   * ahead of the server. The absolute server expiry is not adjusted.
-   */
+  /** Verify that a fast client clock does not cause premature refresh. */
   @Test
   public void testSessionRefreshWhenClientClockAhead() throws Exception {
     final Instant serverNow = Instant.parse("2026-07-02T10:00:00Z");
     final Instant serverExpiry = serverNow.plusSeconds(SESSION_LIFETIME_SECONDS);
     final MutableClock clock = new MutableClock(
         serverNow.plusSeconds(LARGE_CLOCK_AHEAD_SECONDS));
-    final AtomicInteger callCount = new AtomicInteger();
-    doAnswer(inv -> newSession("token-" + callCount.incrementAndGet(),
-        serverExpiry)).when(client).createSession(any());
+    final Instant localExpiry = AbfsBlobClient.calculateLocalExpiry(
+        serverExpiry, SERVER_DATE_HEADER, clock.instant());
+    when(client.createSession(any()))
+        .thenReturn(newSession("token-original", localExpiry));
     final AbfsSessionManager mgr = newManager(clock);
-
     final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
     assertThat(original).isNotNull();
-    assertThat(original.getSessionToken()).isEqualTo("token-1");
-    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(serverExpiry);
-    assertThat(callCount.get()).isEqualTo(1);
-
-    // The client perceives only 30 seconds of remaining validity.
-    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
-    awaitRefreshSettled(mgr, callCount, 2);
-    awaitCachedToken(mgr, "token-2");
-    final SessionKeyCredentials refreshed = mgr.getCachedCredentialsForTesting();
-    assertThat(refreshed).isNotSameAs(original);
-    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(serverExpiry);
-    assertThat(callCount.get()).isEqualTo(2);
-
-    // With server time unchanged, the replacement is still in the window.
-    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(refreshed);
-    awaitRefreshSettled(mgr, callCount, 3);
-    awaitCachedToken(mgr, "token-3");
-    assertThat(callCount.get()).isEqualTo(3);
-    verify(client, times(3)).createSession(any());
+    assertThat(mgr.getCachedExpiryForTesting())
+        .isEqualTo(clock.instant().plusSeconds(SESSION_LIFETIME_SECONDS));
+    for (int i = 0; i < CLOCK_SKEW_REQUEST_COUNT; i++) {
+      assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
+      assertThat(mgr.isRefreshPendingForTesting()).isFalse();
+    }
+    verify(client, times(1)).createSession(any());
   }
 
-  /**
-   * Characterize reuse beyond server expiry with a slow client clock.
-   * Explicit invalidation simulates recovery after service rejection.
-   */
+  /** Verify that a slow client clock does not extend session validity. */
   @Test
   public void testSessionExpiryWhenClientClockBehind() throws Exception {
     final Instant serverNow = Instant.parse("2026-07-02T10:00:00Z");
     final Instant serverExpiry = serverNow.plusSeconds(SESSION_LIFETIME_SECONDS);
-    final Instant secondExpiry = serverExpiry.plusSeconds(SESSION_LIFETIME_SECONDS);
-    final MutableClock clock = new MutableClock(serverNow.minusSeconds(CLOCK_BEHIND_SECONDS));
-    when(client.createSession(any()))
-        .thenReturn(newSession("token-original", serverExpiry),
-            newSession("token-refreshed", secondExpiry));
+    final MutableClock clock = new MutableClock(
+        serverNow.minusSeconds(CLOCK_BEHIND_SECONDS));
+    final Instant localExpiry = AbfsBlobClient.calculateLocalExpiry(
+        serverExpiry, SERVER_DATE_HEADER, clock.instant());
+    final Instant secondLocalExpiry = localExpiry.plusSeconds(SESSION_LIFETIME_SECONDS);
+    when(client.createSession(any())).thenReturn(
+        newSession("token-original", localExpiry),
+        newSession("token-refreshed", secondLocalExpiry));
     final AbfsSessionManager mgr = newManager(clock);
     final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
     assertThat(original).isNotNull();
-    assertThat(original.getSessionToken()).isEqualTo("token-original");
-    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(serverExpiry);
-
+    assertThat(localExpiry).isEqualTo(serverExpiry.minusSeconds(CLOCK_BEHIND_SECONDS));
+    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(localExpiry);
+    clock.setTo(localExpiry.minusSeconds(REFRESH_THRESHOLD_SECONDS + 1L));
+    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
+    assertThat(mgr.isRefreshPendingForTesting()).isFalse();
+    verify(client, times(1)).createSession(any());
     clock.setTo(serverExpiry.minusSeconds(CLOCK_BEHIND_SECONDS));
-    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
-    assertThat(mgr.isRefreshPendingForTesting()).isFalse();
-    verify(client, times(1)).createSession(any());
-
-    clock.setTo(serverExpiry.minusSeconds(CLOCK_BEHIND_SECONDS).plusSeconds(1));
-    assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
-    assertThat(mgr.isRefreshPendingForTesting()).isFalse();
-    verify(client, times(1)).createSession(any());
-
-    mgr.invalidateCurrentSession(original);
-    assertThat(mgr.getCachedCredentialsForTesting()).isNull();
     final SessionKeyCredentials replacement = mgr.getSessionCredentials(tracingContext);
     assertThat(replacement).isNotNull().isNotSameAs(original);
     assertThat(replacement.getSessionToken()).isEqualTo("token-refreshed");
-    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(secondExpiry);
+    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(secondLocalExpiry);
     verify(client, times(2)).createSession(any());
   }
 
-  /** Verify reuse with small clock skew outside the refresh window. */
+  /** Verify cached session reuse with a small client clock offset. */
   @Test
   public void testSessionReuseWithSmallClockSkew() throws Exception {
     final Instant serverNow = Instant.parse("2026-07-02T10:00:00Z");
     final Instant serverExpiry = serverNow.plusSeconds(SESSION_LIFETIME_SECONDS);
-    final MutableClock clock = new MutableClock(serverNow.plusSeconds(SMALL_CLOCK_SKEW_SECONDS));
-    when(client.createSession(any())).thenReturn(newSession("token-original", serverExpiry));
+    final Instant clientNow = serverNow.plusSeconds(SMALL_CLOCK_SKEW_SECONDS);
+    final MutableClock clock = new MutableClock(clientNow);
+    final Instant localExpiry = AbfsBlobClient.calculateLocalExpiry(
+        serverExpiry, SERVER_DATE_HEADER, clock.instant());
+    when(client.createSession(any())).thenReturn(newSession("token-original", localExpiry));
     final AbfsSessionManager mgr = newManager(clock);
     final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
     assertThat(original).isNotNull();
-    assertThat(original.getSessionToken()).isEqualTo("token-original");
-    assertThat(mgr.getCachedExpiryForTesting()).isEqualTo(serverExpiry);
+    assertThat(mgr.getCachedExpiryForTesting())
+        .isEqualTo(clientNow.plusSeconds(SESSION_LIFETIME_SECONDS));
     for (int i = 1; i <= CLOCK_SKEW_REQUEST_COUNT; i++) {
-      clock.setTo(serverNow.plusSeconds(SMALL_CLOCK_SKEW_SECONDS
-          + i * (long) CLOCK_ADVANCE_STEP_SECONDS));
+      clock.setTo(clientNow.plusSeconds(i * (long) CLOCK_ADVANCE_STEP_SECONDS));
       assertThat(mgr.getSessionCredentials(tracingContext))
           .as("Request %s should reuse the cached session", i).isSameAs(original);
+      assertThat(mgr.isRefreshPendingForTesting()).isFalse();
+    }
+    verify(client, times(1)).createSession(any());
+  }
+
+  /** Verify that large clock skew does not cause repeated blocking creation. */
+  @Test
+  public void testSessionReuseWhenClientClockAheadBeyondExpiry() throws Exception {
+    final Instant serverNow = Instant.parse("2026-07-02T10:00:00Z");
+    final Instant serverExpiry = serverNow.plusSeconds(SESSION_LIFETIME_SECONDS);
+    final MutableClock clock = new MutableClock(
+        serverNow.plusSeconds(CLOCK_AHEAD_BEYOND_EXPIRY_SECONDS));
+    assertThat(clock.instant()).isAfter(serverExpiry);
+    final Instant localExpiry = AbfsBlobClient.calculateLocalExpiry(
+        serverExpiry, SERVER_DATE_HEADER, clock.instant());
+    when(client.createSession(any())).thenReturn(newSession("token-original", localExpiry));
+    final AbfsSessionManager mgr = newManager(clock);
+    final SessionKeyCredentials original = mgr.getSessionCredentials(tracingContext);
+    assertThat(original).isNotNull();
+    assertThat(mgr.getCachedExpiryForTesting())
+        .isEqualTo(clock.instant().plusSeconds(SESSION_LIFETIME_SECONDS));
+    for (int i = 0; i < CLOCK_SKEW_REQUEST_COUNT; i++) {
+      assertThat(mgr.getSessionCredentials(tracingContext)).isSameAs(original);
       assertThat(mgr.isRefreshPendingForTesting()).isFalse();
     }
     verify(client, times(1)).createSession(any());
