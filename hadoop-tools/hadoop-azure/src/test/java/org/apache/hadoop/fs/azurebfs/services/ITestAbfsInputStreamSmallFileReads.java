@@ -31,6 +31,7 @@ import org.apache.hadoop.fs.azurebfs.AbstractAbfsIntegrationTest;
 import org.apache.hadoop.fs.azurebfs.AzureBlobFileSystem;
 import org.apache.hadoop.fs.azurebfs.utils.TracingContext;
 
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_REQUESTS;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -71,6 +72,9 @@ public class ITestAbfsInputStreamSmallFileReads extends
   private void validateNumBackendCalls(final boolean readSmallFilesCompletely,
       final AzureBlobFileSystem fs)
       throws IOException, NoSuchFieldException, IllegalAccessException {
+    // The session is container-scoped and cached on the AbfsClient, so
+    // it is minted by the first session-eligible read on this
+    // filesystem instance and reused by every later iteration.
     for (int i = 1; i <= 4; i++) {
       String fileName = methodName.getMethodName() + i;
       int fileSize = i * ONE_MB;
@@ -83,6 +87,8 @@ public class ITestAbfsInputStreamSmallFileReads extends
         Map<String, Long> metricMap = getInstrumentationMap(fs);
         long requestsMadeBeforeTest = metricMap
             .get(CONNECTIONS_MADE.getStatName());
+        long sessionRequestsBeforeTest = metricMap
+            .getOrDefault(CREATE_SESSION_REQUESTS.getStatName(), 0L);
 
         iStream.seek(seekPos(SeekTo.END, fileSize, length));
         iStream.read(buffer, 0, length);
@@ -96,12 +102,19 @@ public class ITestAbfsInputStreamSmallFileReads extends
         metricMap = getInstrumentationMap(fs);
         long requestsMadeAfterTest = metricMap
             .get(CONNECTIONS_MADE.getStatName());
+        long sessionRequestsAfterTest = metricMap
+            .getOrDefault(CREATE_SESSION_REQUESTS.getStatName(), 0L);
+        // Exclude Create Session attempts, including background
+        // refreshes and retries, from the read request count.
+        long sessionRequests =
+            sessionRequestsAfterTest - sessionRequestsBeforeTest;
 
-        if (readSmallFilesCompletely) {
-          assertEquals(1, requestsMadeAfterTest - requestsMadeBeforeTest);
-        } else {
-          assertEquals(3, requestsMadeAfterTest - requestsMadeBeforeTest);
-        }
+        long actualReadRequests =
+            requestsMadeAfterTest - requestsMadeBeforeTest
+                - sessionRequests;
+        long expectedRequests = readSmallFilesCompletely ? 1 : 3;
+
+        assertEquals(expectedRequests, actualReadRequests);
       }
     }
   }

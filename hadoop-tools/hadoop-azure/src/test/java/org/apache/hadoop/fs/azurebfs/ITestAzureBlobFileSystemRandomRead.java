@@ -19,9 +19,10 @@ package org.apache.hadoop.fs.azurebfs;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.Callable;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -34,15 +35,16 @@ import org.apache.hadoop.fs.FSExceptionMessages;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
-import org.apache.hadoop.fs.contract.ContractTestUtils;
-
 import org.apache.hadoop.fs.azurebfs.services.AbfsInputStream;
 import org.apache.hadoop.fs.azurebfs.services.TestAbfsInputStream;
+import org.apache.hadoop.fs.contract.ContractTestUtils;
 
-import static org.apache.hadoop.test.LambdaTestUtils.intercept;
 import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.BYTES_RECEIVED;
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_BYTES_RECEIVED;
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_RESPONSES;
 import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.GET_RESPONSES;
 import static org.apache.hadoop.fs.azurebfs.constants.HttpHeaderConfigurations.ETAG;
+import static org.apache.hadoop.test.LambdaTestUtils.intercept;
 
 /**
  * Test random read operation.
@@ -68,7 +70,7 @@ public class ITestAzureBlobFileSystemRandomRead extends
   private static final int SEEK_POSITION_FOUR = 4100 * KILOBYTE;
 
   private static final int ALWAYS_READ_BUFFER_SIZE_TEST_FILE_SIZE = 16 * MEGABYTE;
-    private static final int DISABLED_READAHEAD_DEPTH = 0;
+  private static final int DISABLED_READAHEAD_DEPTH = 0;
 
   private static final String TEST_FILE_PREFIX = "/TestRandomRead";
   private static final String WASB = "WASB";
@@ -105,8 +107,9 @@ public class ITestAzureBlobFileSystemRandomRead extends
   }
 
   /**
-   * Validates the implementation of Seekable.seekToNewSource
-   * @throws IOException
+   * Validates the implementation of Seekable.seekToNewSource.
+   *
+   * @throws IOException on failure.
    */
   @Test
   public void testSeekToNewSource() throws Exception {
@@ -120,8 +123,9 @@ public class ITestAzureBlobFileSystemRandomRead extends
 
   /**
    * Validates the implementation of InputStream.skip and ensures there is no
-   * network I/O for AbfsInputStream
-   * @throws Exception
+   * network I/O for AbfsInputStream.
+   *
+   * @throws Exception on failure.
    */
   @Test
   public void testSkipBounds() throws Exception {
@@ -160,7 +164,8 @@ public class ITestAzureBlobFileSystemRandomRead extends
   /**
    * Validates the implementation of Seekable.seek and ensures there is no
    * network I/O for forward seek.
-   * @throws Exception
+   *
+   * @throws Exception on failure.
    */
   @Test
   public void testValidateSeekBounds() throws Exception {
@@ -207,9 +212,10 @@ public class ITestAzureBlobFileSystemRandomRead extends
   }
 
   /**
-   * Validates the implementation of Seekable.seek, Seekable.getPos,
-   * and InputStream.available.
-   * @throws Exception
+   * Validates the implementation of Seekable.seek,
+   * Seekable.getPos, and InputStream.available.
+   *
+   * @throws Exception on failure.
    */
   @Test
   public void testSeekAndAvailableAndPosition() throws Exception {
@@ -268,9 +274,10 @@ public class ITestAzureBlobFileSystemRandomRead extends
   }
 
   /**
-   * Validates the implementation of InputStream.skip, Seekable.getPos,
-   * and InputStream.available.
-   * @throws IOException
+   * Validates the implementation of InputStream.skip,
+   * Seekable.getPos, and InputStream.available.
+   *
+   * @throws IOException on failure.
    */
   @Test
   public void testSkipAndAvailableAndPosition() throws Exception {
@@ -327,9 +334,10 @@ public class ITestAzureBlobFileSystemRandomRead extends
   }
 
   /**
-   * Ensures parity in the performance of sequential read after reverse seek for
-   * abfs of the AbfsInputStream.
-   * @throws IOException
+   * Ensures parity in the performance of sequential read after
+   * reverse seek for ABFS.
+   *
+   * @throws IOException on failure.
    */
   @Test
   public void testSequentialReadAfterReverseSeekPerformance()
@@ -370,7 +378,8 @@ public class ITestAzureBlobFileSystemRandomRead extends
    * a network read when alwaysReadBufferSize is off, whereas it will return
    * from the internal buffer when it is on.
    * Reading a full buffer size is the Gen1 behaviour.
-   * @throws Throwable
+   *
+   * @throws Throwable on failure.
    */
   @Test
   public void testAlwaysReadBufferSizeConfig() throws Throwable {
@@ -380,17 +389,14 @@ public class ITestAzureBlobFileSystemRandomRead extends
 
   public void testAlwaysReadBufferSizeConfig(boolean alwaysReadBufferSizeConfigValue)
       throws Throwable {
-    final AzureBlobFileSystem currentFs = getFileSystem();
     Configuration config = new Configuration(this.getRawConfiguration());
     config.set("fs.azure.readaheadqueue.depth", "0");
     config.set("fs.azure.read.alwaysReadBufferSize",
         Boolean.toString(alwaysReadBufferSizeConfigValue));
 
-    final Path testFile = new Path("/FileName_"
-        + UUID.randomUUID().toString());
+    final Path testFile = new Path("/FileName_" + UUID.randomUUID().toString());
+    final AzureBlobFileSystem fs = createTestFile(testFile, 16 * MEGABYTE, 1 * MEGABYTE, config);
 
-    final AzureBlobFileSystem fs = createTestFile(testFile, 16 * MEGABYTE,
-        1 * MEGABYTE, config);
     String eTag = fs.getAbfsClient()
         .getPathStatus(testFile.toUri().getPath(), false,
             getTestTracingContext(fs, false), null)
@@ -399,65 +405,104 @@ public class ITestAzureBlobFileSystemRandomRead extends
 
     TestAbfsInputStream testInputStream = new TestAbfsInputStream();
 
-    AbfsInputStream inputStream = testInputStream.getAbfsInputStream(
+    try (AbfsInputStream inputStream = testInputStream.getAbfsInputStream(
         fs.getAbfsClient(),
         testFile.getName(), ALWAYS_READ_BUFFER_SIZE_TEST_FILE_SIZE, eTag,
         DISABLED_READAHEAD_DEPTH, FOUR_MB,
-        alwaysReadBufferSizeConfigValue, FOUR_MB);
+        alwaysReadBufferSizeConfigValue, FOUR_MB)) {
 
-    long connectionsAtStart = fs.getInstrumentationMap()
-        .get(GET_RESPONSES.getStatName());
+      final Map<String, Long> metricsAtStart = fs.getInstrumentationMap();
+      final long connectionsAtStart = metricsAtStart.get(GET_RESPONSES.getStatName());
+      final long dataSizeReadStatAtStart = metricsAtStart.get(BYTES_RECEIVED.getStatName());
+      final long sessionResponsesAtStart =
+          metricsAtStart.get(CREATE_SESSION_RESPONSES.getStatName());
+      final long sessionBytesAtStart =
+          metricsAtStart.get(CREATE_SESSION_BYTES_RECEIVED.getStatName());
 
-    long dateSizeReadStatAtStart = fs.getInstrumentationMap()
-        .get(BYTES_RECEIVED.getStatName());
+      long newReqCount = 0;
+      long newDataSizeRead = 0;
 
-    long newReqCount = 0;
-    long newDataSizeRead = 0;
+      byte[] buffer20b = new byte[TWENTY_BYTES];
+      byte[] buffer30b = new byte[THIRTY_BYTES];
+      byte[] byteBuffer5 = new byte[FIVE_BYTES];
 
-    byte[] buffer20b = new byte[TWENTY_BYTES];
-    byte[] buffer30b = new byte[THIRTY_BYTES];
-    byte[] byteBuffer5 = new byte[FIVE_BYTES];
-
-    // first read
-    // if alwaysReadBufferSize is off, this is a sequential read
-    inputStream.read(byteBuffer5, 0, FIVE_BYTES);
-    newReqCount++;
-    newDataSizeRead += FOUR_MB;
-
-    assertAbfsStatistics(GET_RESPONSES, connectionsAtStart + newReqCount,
-        fs.getInstrumentationMap());
-    assertAbfsStatistics(BYTES_RECEIVED,
-        dateSizeReadStatAtStart + newDataSizeRead, fs.getInstrumentationMap());
-
-    // second read beyond that the buffer holds
-    // if alwaysReadBufferSize is off, this is a random read. Reads only
-    // incoming buffer size
-    // else, reads a buffer size
-    inputStream.seek(NINE_MB);
-    inputStream.read(buffer20b, 0, BYTE);
-    newReqCount++;
-    if (alwaysReadBufferSizeConfigValue) {
+      // first read
+      // if alwaysReadBufferSize is off, this is a sequential read
+      inputStream.read(byteBuffer5, 0, FIVE_BYTES);
+      newReqCount++;
       newDataSizeRead += FOUR_MB;
-    } else {
-      newDataSizeRead += TWENTY_BYTES;
-    }
 
-    assertAbfsStatistics(GET_RESPONSES, connectionsAtStart + newReqCount, fs.getInstrumentationMap());
-    assertAbfsStatistics(BYTES_RECEIVED,
-        dateSizeReadStatAtStart + newDataSizeRead, fs.getInstrumentationMap());
+      assertReadStatisticsExcludingSession(
+          fs,
+          connectionsAtStart + newReqCount,
+          dataSizeReadStatAtStart + newDataSizeRead,
+          sessionResponsesAtStart,
+          sessionBytesAtStart);
 
-    // third read adjacent to second but not exactly sequential.
-    // if alwaysReadBufferSize is off, this is another random read
-    // else second read would have read this too.
-    inputStream.seek(NINE_MB + TWENTY_BYTES + THREE_BYTES);
+      // second read beyond that the buffer holds
+      // if alwaysReadBufferSize is off, this is a random read. Reads only
+      // incoming buffer size
+      // else, reads a buffer size
+      inputStream.seek(NINE_MB);
+      inputStream.read(buffer20b, 0, BYTE);
+      newReqCount++;
+      if (alwaysReadBufferSizeConfigValue) {
+        newDataSizeRead += FOUR_MB;
+      } else {
+        newDataSizeRead += TWENTY_BYTES;
+      }
+
+      assertReadStatisticsExcludingSession(
+          fs,
+          connectionsAtStart + newReqCount,
+          dataSizeReadStatAtStart + newDataSizeRead,
+          sessionResponsesAtStart,
+          sessionBytesAtStart);
+
+      // third read adjacent to second but not exactly sequential.
+      // if alwaysReadBufferSize is off, this is another random read
+      // else second read would have read this too.
+      inputStream.seek(NINE_MB + TWENTY_BYTES + THREE_BYTES);
       inputStream.read(buffer30b, 0, THREE_BYTES);
+
       if (!alwaysReadBufferSizeConfigValue) {
         newReqCount++;
         newDataSizeRead += THIRTY_BYTES;
       }
 
-    assertAbfsStatistics(GET_RESPONSES, connectionsAtStart + newReqCount, fs.getInstrumentationMap());
-    assertAbfsStatistics(BYTES_RECEIVED, dateSizeReadStatAtStart + newDataSizeRead, fs.getInstrumentationMap());
+      assertReadStatisticsExcludingSession(
+          fs,
+          connectionsAtStart + newReqCount,
+          dataSizeReadStatAtStart + newDataSizeRead,
+          sessionResponsesAtStart,
+          sessionBytesAtStart);
+    }
+  }
+
+  /**
+   * Verifies read statistics after accounting for Create Session traffic.
+   *
+   * @param fs filesystem under test.
+   * @param expectedResponses expected responses excluding new session traffic.
+   * @param expectedBytesReceived expected bytes excluding new session traffic.
+   * @param sessionResponsesAtStart initial Create Session response count.
+   * @param sessionBytesAtStart initial Create Session bytes received.
+   */
+  private void assertReadStatisticsExcludingSession(
+      final AzureBlobFileSystem fs,
+      final long expectedResponses,
+      final long expectedBytesReceived,
+      final long sessionResponsesAtStart,
+      final long sessionBytesAtStart) {
+    final Map<String, Long> metricMap = fs.getInstrumentationMap();
+    final long sessionResponses =
+        metricMap.get(CREATE_SESSION_RESPONSES.getStatName()) - sessionResponsesAtStart;
+    final long sessionBytesReceived =
+        metricMap.get(CREATE_SESSION_BYTES_RECEIVED.getStatName()) - sessionBytesAtStart;
+
+    assertAbfsStatistics(GET_RESPONSES, expectedResponses + sessionResponses, metricMap);
+    assertAbfsStatistics(BYTES_RECEIVED,
+        expectedBytesReceived + sessionBytesReceived, metricMap);
   }
 
   private long sequentialRead(String version,
@@ -617,5 +662,4 @@ public class ITestAzureBlobFileSystemRandomRead extends
 
     assertArrayEquals(bufferV1, bufferV2, "Mismatch in read data");
   }
-
 }

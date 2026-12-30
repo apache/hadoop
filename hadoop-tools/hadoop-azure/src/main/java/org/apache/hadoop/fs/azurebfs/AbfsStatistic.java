@@ -81,6 +81,13 @@ public enum AbfsStatistic {
       "Total number of times a write operation is throttled."),
   SERVER_UNAVAILABLE("server_unavailable",
       "Total number of times HTTP 503 status code is received in response."),
+  // Session authentication statistics.
+  CREATE_SESSION_REQUESTS("create_session_requests",
+      "Total number of Create Session HTTP attempts, including retries."),
+  CREATE_SESSION_RESPONSES("create_session_responses",
+      "Total number of responses received for Create Session requests."),
+  CREATE_SESSION_BYTES_RECEIVED("create_session_bytes_received",
+      "Total bytes received in successful Create Session responses."),
 
   // HTTP Duration Trackers
   HTTP_HEAD_REQUEST(StoreStatisticNames.ACTION_HTTP_HEAD_REQUEST,

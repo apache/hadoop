@@ -46,7 +46,8 @@ public enum FSOperationType {
     SET_ACL("SA"),
     TEST_OP("TS"),
     WRITE("WR"),
-    INIT("IN");
+    INIT("IN"),
+    CREATE_SESSION("CS");
 
     private final String opCode;
 

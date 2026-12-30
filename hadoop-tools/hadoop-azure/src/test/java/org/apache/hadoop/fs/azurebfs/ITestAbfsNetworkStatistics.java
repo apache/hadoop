@@ -40,10 +40,12 @@ import org.apache.hadoop.fs.azurebfs.services.AbfsRestOperation;
 
 import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.BYTES_RECEIVED;
 import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CONNECTIONS_MADE;
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_BYTES_RECEIVED;
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_REQUESTS;
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_RESPONSES;
 import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.GET_RESPONSES;
 import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.SEND_REQUESTS;
 import static org.apache.hadoop.fs.azurebfs.constants.AbfsHttpConstants.FORWARD_SLASH;
-import static org.apache.hadoop.fs.azurebfs.constants.ConfigurationKeys.FS_AZURE_ABFS_ENABLE_CHECKSUM_VALIDATION;
 import static org.apache.hadoop.fs.azurebfs.constants.ConfigurationKeys.FS_AZURE_ENABLE_CREATE_BLOB_IDEMPOTENCY;
 
 public class ITestAbfsNetworkStatistics extends AbstractAbfsIntegrationTest {
@@ -253,7 +255,6 @@ public class ITestAbfsNetworkStatistics extends AbstractAbfsIntegrationTest {
     long expectedConnectionsMade;
     long expectedGetResponses;
     long expectedBytesReceived;
-
     try {
       // Creating a File and writing some bytes in it.
       out = fs.create(getResponsePath);
@@ -317,6 +318,12 @@ public class ITestAbfsNetworkStatistics extends AbstractAbfsIntegrationTest {
       metricMap = fs.getInstrumentationMap();
       expectedConnectionsMade = metricMap.get(CONNECTIONS_MADE.getStatName());
       expectedGetResponses = metricMap.get(GET_RESPONSES.getStatName());
+      final long sessionRequestsAtStart =
+          metricMap.get(CREATE_SESSION_REQUESTS.getStatName());
+      final long sessionResponsesAtStart =
+          metricMap.get(CREATE_SESSION_RESPONSES.getStatName());
+      final long sessionBytesAtStart =
+          metricMap.get(CREATE_SESSION_BYTES_RECEIVED.getStatName());
       // --------------------------------------------------------------------
       // Operation: Create AbfsInputStream
       in = fs.open(getResponsePath);
@@ -338,9 +345,13 @@ public class ITestAbfsNetworkStatistics extends AbstractAbfsIntegrationTest {
 
       // Assertions
       metricMap = fs.getInstrumentationMap();
-      assertAbfsStatistics(CONNECTIONS_MADE, expectedConnectionsMade, metricMap);
-      assertAbfsStatistics(GET_RESPONSES, expectedGetResponses, metricMap);
-      assertAbfsStatistics(AbfsStatistic.BYTES_RECEIVED, expectedBytesReceived, metricMap);
+      final long sessionRequests = metricMap.get(CREATE_SESSION_REQUESTS.getStatName()) - sessionRequestsAtStart;
+      final long sessionResponses = metricMap.get(CREATE_SESSION_RESPONSES.getStatName()) - sessionResponsesAtStart;
+      final long sessionBytesReceived = metricMap.get(CREATE_SESSION_BYTES_RECEIVED.getStatName()) - sessionBytesAtStart;
+      // Assertions
+      assertAbfsStatistics(CONNECTIONS_MADE, expectedConnectionsMade + sessionRequests, metricMap);
+      assertAbfsStatistics(GET_RESPONSES, expectedGetResponses + sessionResponses, metricMap);
+      assertAbfsStatistics(AbfsStatistic.BYTES_RECEIVED, expectedBytesReceived + sessionBytesReceived, metricMap);
     } finally {
       IOUtils.cleanupWithLogger(LOG, out, in);
     }

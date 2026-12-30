@@ -1051,7 +1051,6 @@ public class AbfsDfsClient extends AbfsClient {
     if (isChecksumValidationEnabled(requestHeaders, rangeHeader, bufferLength)) {
       requestHeaders.add(new AbfsHttpHeader(X_MS_RANGE_GET_CONTENT_MD5, TRUE));
     }
-
     final AbfsUriQueryBuilder abfsUriQueryBuilder = createDefaultUriQueryBuilder();
 
     // Add request priority header for prefetch reads
@@ -1905,5 +1904,15 @@ public class AbfsDfsClient extends AbfsClient {
       renamePath(source, destination, continuation,
           tracingContext, sourceEtagAfterFailure, isMetadataIncompleteState);
     }
+  }
+
+  /**
+   * Creates a storage session and returns the corresponding session credentials.
+   *
+   * @param tracingContext tracing context associated with the request.
+   * @return session credentials returned by the storage service.
+   */
+  public SessionCredentials createSession(final TracingContext tracingContext) {
+    throw new UnsupportedOperationException("Create session not supported on DFS Endpoint");
   }
 }

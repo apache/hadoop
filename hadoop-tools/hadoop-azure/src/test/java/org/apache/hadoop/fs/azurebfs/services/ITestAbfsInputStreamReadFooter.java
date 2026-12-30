@@ -48,6 +48,7 @@ import org.apache.hadoop.util.functional.FutureIO;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
+import static org.apache.hadoop.fs.azurebfs.AbfsStatistic.CREATE_SESSION_REQUESTS;
 import static org.apache.hadoop.fs.azurebfs.constants.ConfigurationKeys.AZURE_FOOTER_READ_BUFFER_SIZE;
 import static org.apache.hadoop.fs.azurebfs.constants.FileSystemConfigurations.DEFAULT_FOOTER_READ_BUFFER_SIZE;
 import static org.apache.hadoop.fs.azurebfs.constants.FileSystemConfigurations.ONE_MB;
@@ -155,6 +156,10 @@ public class ITestAbfsInputStreamReadFooter extends AbstractAbfsScaleTest {
 
   private void validateNumBackendCalls(final AzureBlobFileSystem spiedFs,
       final boolean optimizeFooterRead, final int fileSize, final Path testFilePath) throws Exception {
+    // The session is container-scoped and cached on the AbfsClient, so
+    // it is minted by the first session-eligible read on this
+    // filesystem instance and reused by every later iteration.
+
     for (int readBufferSize : READ_BUFFER_SIZE) {
       for (int footerReadBufferSize : FOOTER_READ_BUFFER_SIZE) {
         changeFooterConfigs(spiedFs, optimizeFooterRead, fileSize, readBufferSize);
@@ -169,6 +174,8 @@ public class ITestAbfsInputStreamReadFooter extends AbstractAbfsScaleTest {
               getInstrumentationMap(spiedFs);
           long requestsMadeBeforeTest = metricMap
               .get(CONNECTIONS_MADE.getStatName());
+          long sessionRequestsBeforeTest = metricMap
+              .get(CREATE_SESSION_REQUESTS.getStatName());
 
           iStream.seek(fileSize - 8);
           iStream.read(buffer, 0, length);
@@ -182,12 +189,20 @@ public class ITestAbfsInputStreamReadFooter extends AbstractAbfsScaleTest {
           metricMap = getInstrumentationMap(spiedFs);
           long requestsMadeAfterTest = metricMap
               .get(CONNECTIONS_MADE.getStatName());
+          long sessionRequestsAfterTest = metricMap
+              .get(CREATE_SESSION_REQUESTS.getStatName());
 
-          if (optimizeFooterRead) {
-            assertEquals(1, requestsMadeAfterTest - requestsMadeBeforeTest);
-          } else {
-            assertEquals(3, requestsMadeAfterTest - requestsMadeBeforeTest);
-          }
+          long expectedRequests = optimizeFooterRead ? 1 : 3;
+
+          // Exclude Create Session attempts, including refreshes
+          // and retries, from the expected read request count.
+          long sessionRequests =
+              sessionRequestsAfterTest - sessionRequestsBeforeTest;
+
+          long actualReadRequests =
+              requestsMadeAfterTest - requestsMadeBeforeTest
+                  - sessionRequests;
+          assertEquals(expectedRequests, actualReadRequests);
         }
       }
     }
