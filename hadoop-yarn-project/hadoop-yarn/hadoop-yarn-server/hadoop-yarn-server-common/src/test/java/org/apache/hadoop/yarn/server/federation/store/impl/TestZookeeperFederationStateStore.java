@@ -20,10 +20,19 @@ package org.apache.hadoop.yarn.server.federation.store.impl;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
+import org.apache.curator.framework.recipes.shared.SharedCount;
+import org.apache.curator.framework.recipes.shared.VersionedValue;
 import org.apache.curator.retry.RetryNTimes;
 import org.apache.curator.test.TestingServer;
 import org.apache.hadoop.conf.Configuration;
@@ -41,16 +50,30 @@ import org.apache.hadoop.yarn.server.federation.store.records.RouterMasterKeyReq
 import org.apache.hadoop.yarn.server.federation.store.records.RouterMasterKeyResponse;
 import org.apache.hadoop.yarn.server.federation.store.records.RouterStoreToken;
 import org.apache.hadoop.yarn.util.Records;
+import org.apache.zookeeper.data.Stat;
+import org.apache.zookeeper.server.DataNode;
+import org.apache.zookeeper.server.DataTree;
+import org.apache.zookeeper.server.ServerCnxnFactory;
+import org.apache.zookeeper.server.ZooKeeperServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.apache.hadoop.util.curator.ZKCuratorManager.getNodePath;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for ZookeeperFederationStateStore.
@@ -75,6 +98,13 @@ public class TestZookeeperFederationStateStore extends FederationStateStoreBaseT
       ZNODE_ROUTER_RM_DT_SECRET_MANAGER_ROOT + ZNODE_ROUTER_RM_DELEGATION_TOKENS_ROOT_ZNODE_NAME;
   private static final String ZNODE_MASTER_KEY_PREFIX = ZNODE_FEDERATIONSTORE +
       ZNODE_ROUTER_RM_DT_SECRET_MANAGER_ROOT + ZNODE_ROUTER_RM_DT_MASTER_KEYS_ROOT_ZNODE_NAME;
+
+  /** Isolated base znode for the reserved-version counter test. */
+  private static final String COUNTER_TEST_BASE_ZNODE =
+      "/federationstore-counter-test";
+  private static final String COUNTER_PATH = COUNTER_TEST_BASE_ZNODE +
+      ZNODE_ROUTER_RM_DT_SECRET_MANAGER_ROOT + "/router_rm_dt_sequential_number";
+  private static final int COUNTER_INITIAL_VALUE = 1000;
 
   /** Zookeeper test server. */
   private static TestingServer curatorTestingServer;
@@ -196,6 +226,364 @@ public class TestZookeeperFederationStateStore extends FederationStateStoreBaseT
     MetricsRecords.assertMetric(record, "GetReservationsHomeSubClusterNumOps",  expectOps);
     MetricsRecords.assertMetric(record, "DeleteReservationHomeSubClusterNumOps",  expectOps);
     MetricsRecords.assertMetric(record, "UpdateReservationHomeSubClusterNumOps",  expectOps);
+  }
+
+  @Test
+  public void testReservedVersionCounterKeepsAdvancing() throws Exception {
+    // Seed the counter znode with a value a client already issued numbers
+    // up to, then force its data version to ZooKeeper's reserved value
+    // through the server-side data tree: a client CAS cannot reach a
+    // wrapped version, and only the version is touched, so the znode keeps
+    // its real mzxid/mtime.
+    SharedCount seeder = new SharedCount(curatorFramework, COUNTER_PATH,
+        COUNTER_INITIAL_VALUE);
+    seeder.start();
+    seeder.close();
+    seedCounterVersion(curatorTestingServer, COUNTER_PATH, -1);
+    assertEquals(-1, curatorFramework.checkExists().forPath(COUNTER_PATH)
+            .getVersion(),
+        "counter znode must be seeded at the reserved version");
+
+    Configuration conf = new YarnConfiguration();
+    conf.set(YarnConfiguration.FEDERATION_STATESTORE_ZK_ADDRESS,
+        curatorTestingServer.getConnectString());
+    conf.set(YarnConfiguration.FEDERATION_STATESTORE_ZK_PARENT_PATH,
+        COUNTER_TEST_BASE_ZNODE);
+    conf.setInt(
+        org.apache.hadoop.security.token.delegation
+            .ZKDelegationTokenSecretManager.ZK_DTSM_TOKEN_SEQNUM_BATCH_SIZE, 3);
+    ZookeeperFederationStateStore store = new ZookeeperFederationStateStore();
+    store.init(conf);
+    try {
+      Set<Integer> sequenceNumbers = new HashSet<>();
+      for (int i = 0; i < 10; i++) {
+        int sequenceNumber = store.incrementDelegationTokenSeqNum();
+        // Sequence numbers already issued must never be reused: every
+        // number is unique and stays above the seeded counter value.
+        assertTrue(sequenceNumbers.add(sequenceNumber),
+            "sequence number " + sequenceNumber + " was reused");
+        assertTrue(sequenceNumber > COUNTER_INITIAL_VALUE,
+            "sequence number " + sequenceNumber
+                + " must stay above the seeded value");
+      }
+      assertEquals(10, sequenceNumbers.size());
+
+      // Version-based assertions only: the znode must have moved off the
+      // reserved version and kept the issued value.
+      Stat stat = curatorFramework.checkExists().forPath(COUNTER_PATH);
+      assertTrue(stat.getVersion() > 0,
+          "counter znode must have moved off the reserved version");
+      SharedCount reader =
+          new SharedCount(curatorFramework, COUNTER_PATH, 0);
+      reader.start();
+      try {
+        // 10 tokens with a batch size of 3 consume four batch reservations,
+        // so the znode ends at 1000 + 4 * 3.
+        assertEquals(1012, reader.getCount(),
+            "counter value must have advanced past the seeded value");
+      } finally {
+        reader.close();
+      }
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  public void testRecoverySkipsCounterAdvancedByAnotherClient()
+      throws Exception {
+    ZookeeperFederationStateStore store =
+        new ZookeeperFederationStateStore();
+    store.init(storeConf());
+    try {
+      // A peer client (for example another federation RM recovering the
+      // same znode) advances the counter while this store's cached copy is
+      // stale.
+      SharedCount peer = new SharedCount(curatorFramework, COUNTER_PATH, 0);
+      peer.start();
+      try {
+        VersionedValue<Integer> current = peer.getVersionedValue();
+        assertTrue(peer.trySetCount(current, current.getValue() + 5),
+            "the other client must have advanced the counter");
+      } finally {
+        peer.close();
+      }
+      Stat before = curatorFramework.checkExists().forPath(COUNTER_PATH);
+      int advancedValue = counterValue(COUNTER_PATH);
+
+      // Recovery must not roll the counter back to this store's stale
+      // view: the znode is no longer at the reserved version, so the
+      // write-back is skipped and the other client's value is kept. The
+      // version must be untouched, proving no write happened.
+      recoveryMethod().invoke(store, counter(store), COUNTER_PATH);
+
+      assertEquals(before.getVersion(),
+          curatorFramework.checkExists().forPath(COUNTER_PATH).getVersion(),
+          "recovery must not rewrite the znode once it left the "
+              + "reserved version");
+      assertEquals(advancedValue, counterValue(COUNTER_PATH),
+          "the value written by the other client must be kept");
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  @Timeout(60)
+  public void testIncrementContinuesOnceCacheLeavesReservedVersion()
+      throws Exception {
+    ZookeeperFederationStateStore store =
+        new ZookeeperFederationStateStore();
+    store.init(storeConf());
+    try {
+      // The znode is fine, but this store's cached copy still says that it
+      // is at the reserved version, and catches up after three looks.
+      SharedCount real = counter(store);
+      int before = counterValue(COUNTER_PATH);
+      AtomicInteger looks = new AtomicInteger();
+      VersionedValue<Integer> stale = reservedVersion(before);
+      SharedCount lagging = mock(SharedCount.class);
+      when(lagging.getVersionedValue()).thenAnswer(invocation ->
+          looks.incrementAndGet() <= 3 ? stale : real.getVersionedValue());
+      when(lagging.trySetCount(any(), anyInt())).thenAnswer(invocation ->
+          real.trySetCount(invocation.getArgument(0),
+              invocation.getArgument(1)));
+
+      assertEquals(before,
+          incrementMethod().invoke(store, lagging, 3, COUNTER_PATH));
+      assertEquals(4, looks.get());
+      assertEquals(before + 3, counterValue(COUNTER_PATH));
+      verify(lagging, never()).setCount(anyInt());
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  @Timeout(60)
+  public void testIncrementGivesUpWhenCacheStaysAtReservedVersion()
+      throws Exception {
+    ZookeeperFederationStateStore store =
+        new ZookeeperFederationStateStore();
+    store.init(storeConf());
+    try {
+      // The cached copy never catches up: the increment must fail after a
+      // bounded number of attempts instead of asking ZooKeeper forever.
+      int before = counterValue(COUNTER_PATH);
+      VersionedValue<Integer> stale = reservedVersion(before);
+      SharedCount stuck = mock(SharedCount.class);
+      when(stuck.getVersionedValue()).thenReturn(stale);
+
+      InvocationTargetException e = assertThrows(
+          InvocationTargetException.class,
+          () -> incrementMethod().invoke(store, stuck, 3, COUNTER_PATH));
+      assertTrue(e.getCause() instanceof IOException
+              && e.getCause().getMessage().contains("recovery attempts"),
+          "a counter that never leaves the reserved version must fail with "
+              + "an IOException, got " + e.getCause());
+      assertEquals(before, counterValue(COUNTER_PATH),
+          "the counter must not have been changed");
+      verify(stuck, never()).setCount(anyInt());
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  public void testInterruptedWaitIsNotTakenForAnIncrement() throws Exception {
+    // incrementDelegationTokenSeqNum() goes on after an InterruptedException
+    // and returns the next number, so the wait must not throw one.
+    Method method = ZookeeperFederationStateStore.class.getDeclaredMethod(
+        "waitForCachedVersion", String.class);
+    method.setAccessible(true);
+    Thread.currentThread().interrupt();
+    try {
+      InvocationTargetException e = assertThrows(
+          InvocationTargetException.class,
+          () -> method.invoke(null, COUNTER_PATH));
+      assertTrue(e.getCause() instanceof InterruptedIOException,
+          "an interrupted wait must fail with an InterruptedIOException, got "
+              + e.getCause());
+      assertTrue(Thread.currentThread().isInterrupted(),
+          "the interrupt must be kept for the caller");
+    } finally {
+      // clear the flag, so that the store can still be closed
+      Thread.interrupted();
+    }
+  }
+
+  @Test
+  public void testRecoveryRefusesCounterOfAnotherLength() throws Exception {
+    ZookeeperFederationStateStore store =
+        new ZookeeperFederationStateStore();
+    store.init(storeConf());
+    try {
+      // Curator reads the first four bytes of the data. With a fifth one
+      // there is no telling which four are the counter.
+      byte[] data = {0, 0, 0, 7, 9};
+      curatorFramework.setData().forPath(COUNTER_PATH, data);
+      seedCounterVersion(curatorTestingServer, COUNTER_PATH, -1);
+
+      InvocationTargetException e = assertThrows(
+          InvocationTargetException.class,
+          () -> recoveryMethod().invoke(store, counter(store), COUNTER_PATH));
+      assertTrue(e.getCause() instanceof IOException,
+          "data that is not exactly four bytes must be refused, got "
+              + e.getCause());
+      assertArrayEquals(data, curatorFramework.getData().forPath(COUNTER_PATH),
+          "the znode must not have been rewritten");
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  public void testRecoveryRefusesCorruptCounterZnode() throws Exception {
+    ZookeeperFederationStateStore store =
+        new ZookeeperFederationStateStore();
+    store.init(storeConf());
+    try {
+      // Corrupt the counter externally: data that cannot encode a counter
+      // value, sitting at the reserved version. Recovery must fail loudly
+      // instead of silently resetting the sequence space to 0.
+      curatorFramework.setData().forPath(COUNTER_PATH, new byte[0]);
+      seedCounterVersion(curatorTestingServer, COUNTER_PATH, -1);
+      assertEquals(-1,
+          curatorFramework.checkExists().forPath(COUNTER_PATH).getVersion(),
+          "corrupt counter znode must be seeded at the reserved version");
+
+      InvocationTargetException e = assertThrows(
+          InvocationTargetException.class,
+          () -> recoveryMethod().invoke(store, counter(store), COUNTER_PATH));
+      assertTrue(e.getCause() instanceof IOException,
+          "recovery of a corrupt counter znode must fail with an "
+              + "IOException, got " + e.getCause());
+
+      // The corrupt znode must not have been rewritten to a zeroed counter.
+      assertEquals(0, curatorFramework.getData().forPath(COUNTER_PATH).length,
+          "corrupt counter znode must not have been rewritten");
+      assertEquals(-1,
+          curatorFramework.checkExists().forPath(COUNTER_PATH).getVersion(),
+          "corrupt counter znode must not have been rewritten");
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  public void testRecoveryRefusesWrappedNegativeVersion() throws Exception {
+    ZookeeperFederationStateStore store =
+        new ZookeeperFederationStateStore();
+    store.init(storeConf());
+    try {
+      // The znode version has wrapped to a negative value other than the
+      // reserved one. Recovery can neither skip (the loop would spin on a
+      // cached version that never changes) nor rewrite the counter, so it
+      // must fail loudly and leave the znode untouched.
+      int valueBefore = counterValue(COUNTER_PATH);
+      seedCounterVersion(curatorTestingServer, COUNTER_PATH, -5);
+
+      InvocationTargetException e = assertThrows(
+          InvocationTargetException.class,
+          () -> recoveryMethod().invoke(store, counter(store), COUNTER_PATH));
+      assertTrue(e.getCause() instanceof IOException,
+          "recovery at a wrapped negative version must fail with an "
+              + "IOException, got " + e.getCause());
+
+      assertEquals(-5,
+          curatorFramework.checkExists().forPath(COUNTER_PATH).getVersion(),
+          "counter znode must not have been rewritten");
+      assertEquals(valueBefore, counterValue(COUNTER_PATH),
+          "counter value must not have changed");
+    } finally {
+      store.close();
+    }
+  }
+
+  private static Configuration storeConf() {
+    Configuration conf = new YarnConfiguration();
+    conf.set(YarnConfiguration.FEDERATION_STATESTORE_ZK_ADDRESS,
+        curatorTestingServer.getConnectString());
+    conf.set(YarnConfiguration.FEDERATION_STATESTORE_ZK_PARENT_PATH,
+        COUNTER_TEST_BASE_ZNODE);
+    conf.setInt(
+        org.apache.hadoop.security.token.delegation
+            .ZKDelegationTokenSecretManager.ZK_DTSM_TOKEN_SEQNUM_BATCH_SIZE, 3);
+    return conf;
+  }
+
+  private static Method incrementMethod() throws Exception {
+    Method method = ZookeeperFederationStateStore.class.getDeclaredMethod(
+        "incrSharedCount", SharedCount.class, int.class, String.class);
+    method.setAccessible(true);
+    return method;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static VersionedValue<Integer> reservedVersion(int value) {
+    VersionedValue<Integer> versionedValue = mock(VersionedValue.class);
+    when(versionedValue.getVersion()).thenReturn(-1);
+    when(versionedValue.getValue()).thenReturn(value);
+    return versionedValue;
+  }
+
+  private static Method recoveryMethod() throws Exception {
+    Method method = ZookeeperFederationStateStore.class.getDeclaredMethod(
+        "recoverReservedVersion", SharedCount.class, String.class);
+    method.setAccessible(true);
+    return method;
+  }
+
+  private static SharedCount counter(ZookeeperFederationStateStore store)
+      throws Exception {
+    Field field = ZookeeperFederationStateStore.class
+        .getDeclaredField("delTokSeqCounter");
+    field.setAccessible(true);
+    return (SharedCount) field.get(store);
+  }
+
+  private int counterValue(String path) throws Exception {
+    return ByteBuffer.wrap(curatorFramework.getData().forPath(path)).getInt();
+  }
+
+  private static void seedCounterVersion(TestingServer server, String path,
+      int version) throws Exception {
+    DataNode node = getDataTree(server).getNode(path);
+    assertNotNull(node, "counter znode must exist in the server data tree");
+    node.stat.setVersion(version);
+  }
+
+  private static DataTree getDataTree(TestingServer server) throws Exception {
+    Method getTestingZooKeeperServer =
+        TestingServer.class.getDeclaredMethod("getTestingZooKeeperServer");
+    getTestingZooKeeperServer.setAccessible(true);
+    Object testingZooKeeperServer = getTestingZooKeeperServer.invoke(server);
+    Method getMain = testingZooKeeperServer.getClass()
+        .getDeclaredMethod("getMain");
+    getMain.setAccessible(true);
+    Object main = getMain.invoke(testingZooKeeperServer);
+    return getZooKeeperServer(main).getZKDatabase().getDataTree();
+  }
+
+  /**
+   * Curator's test server runs ZooKeeper through a different main depending
+   * on the Curator and ZooKeeper versions: when ZooKeeper offers its embedded
+   * server, newer Curator releases use an adapter exposing the server's
+   * connection factory; otherwise the standalone main exposes the server.
+   */
+  private static ZooKeeperServer getZooKeeperServer(Object main)
+      throws Exception {
+    try {
+      Method getServerCnxnFactory =
+          main.getClass().getMethod("getServerCnxnFactory");
+      ServerCnxnFactory factory =
+          (ServerCnxnFactory) getServerCnxnFactory.invoke(main);
+      return factory.getZooKeeperServer();
+    } catch (NoSuchMethodException e) {
+      Method getZkServer = main.getClass().getDeclaredMethod("getZkServer");
+      getZkServer.setAccessible(true);
+      return (ZooKeeperServer) getZkServer.invoke(main);
+    }
   }
 
   private RouterStoreToken getStoreTokenFromZK(String nodePath)

@@ -18,6 +18,7 @@
 package org.apache.hadoop.yarn.server.federation.store.impl;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.ByteArrayInputStream;
@@ -119,6 +120,7 @@ import org.apache.hadoop.yarn.util.Records;
 import org.apache.hadoop.yarn.util.SystemClock;
 import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.data.ACL;
+import org.apache.zookeeper.data.Stat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -197,6 +199,29 @@ public class ZookeeperFederationStateStore implements FederationStateStore {
   private int currentMaxSeqNum;
   private SharedCount delTokSeqCounter;
   private SharedCount keyIdSeqCounter;
+
+  /**
+   * Serializes reserved-version recovery within this state store, so two
+   * threads sharing this store (for example the sequence number and the
+   * master key id counters) cannot interleave a recovery read-back with
+   * another recoverer's write-back and roll a counter back.
+   */
+  private final Object reservedVersionRecoveryLock = new Object();
+
+  /**
+   * ZooKeeper's data version reserved as the "match any version" sentinel
+   * of update requests. A counter znode whose data version wraps around to
+   * this value can no longer be updated through Curator's CAS.
+   */
+  private static final int ZK_RESERVED_VERSION = -1;
+
+  /**
+   * How often one increment tries to get a counter off the reserved version,
+   * and how long it waits for the counter's cached copy to catch up when
+   * another client has already moved the znode.
+   */
+  private static final int RESERVED_VERSION_MAX_ATTEMPTS = 20;
+  private static final long RESERVED_VERSION_RETRY_INTERVAL_MS = 100;
 
   /** Directory to store the state store data. */
   private String baseZNode;
@@ -319,7 +344,8 @@ public class ZookeeperFederationStateStore implements FederationStateStore {
 
       // the first batch range should be allocated during this starting window
       // by calling the incrSharedCount
-      currentSeqNum = incrSharedCount(delTokSeqCounter, seqNumBatchSize);
+      currentSeqNum = incrSharedCount(delTokSeqCounter, seqNumBatchSize,
+          routerRMSequenceNumberPath);
       currentMaxSeqNum = currentSeqNum + seqNumBatchSize;
 
       LOG.info("Fetched initial range of seq num, from {} to {} ",
@@ -1814,7 +1840,8 @@ public class ZookeeperFederationStateStore implements FederationStateStore {
     if (currentSeqNum >= currentMaxSeqNum) {
       try {
         // after a successful batch request, we can get the range starting point
-        currentSeqNum = incrSharedCount(delTokSeqCounter, seqNumBatchSize);
+        currentSeqNum = incrSharedCount(delTokSeqCounter, seqNumBatchSize,
+            routerRMSequenceNumberPath);
         currentMaxSeqNum = currentSeqNum + seqNumBatchSize;
         LOG.info("Fetched new range of seq num, from {} to {} ",
             currentSeqNum + 1, currentMaxSeqNum);
@@ -1837,14 +1864,126 @@ public class ZookeeperFederationStateStore implements FederationStateStore {
    * @return new SequenceNum.
    * @throws Exception exception occurs.
    */
-  private int incrSharedCount(SharedCount sharedCount, int batchSize)
-      throws Exception {
+  private int incrSharedCount(SharedCount sharedCount, int batchSize,
+      String path) throws Exception {
+    int recoveryAttempts = 0;
     while (true) {
       // Loop until we successfully increment the counter
       VersionedValue<Integer> versionedValue = sharedCount.getVersionedValue();
+      if (versionedValue.getVersion() == ZK_RESERVED_VERSION) {
+        // The counter znode's data version is ZooKeeper's reserved value
+        // (-1, the "match any version" sentinel of update requests), which
+        // Curator refuses for CAS updates, so trySetCount can never succeed
+        // again. The counter's cached value cannot be trusted here (it
+        // stays at the seed once the znode version reaches the reserved
+        // value), so the current value is read back from the server and
+        // rewritten, moving the znode's version off the reserved value
+        // while preserving the value. Recovery is serialized per state
+        // store and re-checks the znode's version before writing, but
+        // ZooKeeper has no value-conditional write, so a concurrent
+        // recovery by another federation RM sharing the znode can still
+        // interleave with this write and reuse a small range of already
+        // issued sequence numbers; that residual window cannot be closed
+        // with this approach.
+        if (++recoveryAttempts > RESERVED_VERSION_MAX_ATTEMPTS) {
+          throw new IOException("Shared counter znode " + path
+              + " could not be advanced: the counter's cached version is "
+              + "still ZooKeeper's reserved value after "
+              + RESERVED_VERSION_MAX_ATTEMPTS + " recovery attempts.");
+        }
+        if (!recoverReservedVersion(sharedCount, path)) {
+          waitForCachedVersion(path);
+        }
+        continue;
+      }
       if (sharedCount.trySetCount(versionedValue, versionedValue.getValue() + batchSize)) {
         return versionedValue.getValue();
       }
+    }
+  }
+
+  /**
+   * Another client moved the znode. The cached version follows when the
+   * watcher fires, so give it time instead of asking ZooKeeper again at once.
+   * An interrupt becomes an IOException: the callers take an
+   * InterruptedException for a shutdown and go on as if the counter had been
+   * incremented, which would issue a number outside the reserved range.
+   */
+  private static void waitForCachedVersion(String path) throws IOException {
+    try {
+      Thread.sleep(RESERVED_VERSION_RETRY_INTERVAL_MS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      InterruptedIOException interrupted = new InterruptedIOException(
+          "Interrupted while recovering shared counter znode " + path);
+      interrupted.initCause(e);
+      throw interrupted;
+    }
+  }
+
+  /**
+   * Moves a counter znode off the reserved version, keeping its value.
+   *
+   * @return true if the znode was rewritten, false if another client had
+   *         already moved it and nothing was written.
+   */
+  private boolean recoverReservedVersion(SharedCount sharedCount, String path)
+      throws Exception {
+    // Recovery is serialized per state store so two threads sharing this
+    // store cannot interleave a read-back with another recoverer's
+    // write-back and roll the counter back. The znode's version is
+    // re-checked after the read: if another federation RM's recovery or a
+    // normal CAS advance moved the znode off the reserved version in the
+    // meantime, the write-back is skipped so the other writer's value is
+    // kept and the CAS loop proceeds with it.
+    synchronized (reservedVersionRecoveryLock) {
+      byte[] data = zkManager.getCurator().getData().forPath(path);
+      if (data == null || data.length != Integer.BYTES) {
+        // SharedCount always writes exactly four bytes. Anything else is not
+        // a counter value, and recovering it would mean guessing one: fail
+        // loudly instead, so the corruption surfaces rather than reissuing
+        // sequence numbers that were already issued.
+        throw new IOException("Shared counter znode " + path
+            + " is at ZooKeeper's reserved data version but holds "
+            + ((data == null) ? "no data" : data.length + " bytes of data")
+            + ", which does not encode a counter value; refusing to "
+            + "recover it with a guessed value, which could reissue "
+            + "sequence numbers that were already issued.");
+      }
+      int value = ByteBuffer.wrap(data).getInt();
+      Stat stat = zkManager.getCurator().checkExists().forPath(path);
+      if (stat == null) {
+        throw new IOException("Shared counter znode " + path
+            + " disappeared while recovering it from ZooKeeper's "
+            + "reserved data version.");
+      }
+      if (stat.getVersion() < 0 && stat.getVersion() != ZK_RESERVED_VERSION) {
+        // Another writer moving the znode off the reserved version takes
+        // it to version 0 or above, never to another negative version. A
+        // negative version here means the counter's cached version (-1)
+        // does not track the znode: Curator releases that order cached
+        // values by data version (before 5.7.0, see CURATOR-688) leave the
+        // cache at its uninitialized -1 once the znode version has wrapped
+        // negative.
+        // Skipping the write would retry forever, and writing would not
+        // move the cache either, so fail loudly instead.
+        throw new IOException("Shared counter znode " + path
+            + " is at data version " + stat.getVersion() + " while the "
+            + "counter's cached version is ZooKeeper's reserved value; "
+            + "the cache cannot follow a wrapped negative znode version, "
+            + "so the counter cannot be advanced or recovered.");
+      }
+      if (stat.getVersion() != ZK_RESERVED_VERSION) {
+        LOG.warn("Shared counter znode {} left ZooKeeper's reserved data "
+            + "version while it was being recovered (now version {}); "
+            + "skipping the recovery write so the value written by the "
+            + "other writer is kept", path, stat.getVersion());
+        return false;
+      }
+      LOG.warn("Shared counter znode {} is at ZooKeeper's reserved data "
+          + "version, recovering it with its current value {}", path, value);
+      sharedCount.setCount(value);
+      return true;
     }
   }
 
@@ -1891,7 +2030,7 @@ public class ZookeeperFederationStateStore implements FederationStateStore {
   public int incrementCurrentKeyId() {
     try {
       // It should be noted that the BatchSize of MasterKeyId defaults to 1.
-      incrSharedCount(keyIdSeqCounter, 1);
+      incrSharedCount(keyIdSeqCounter, 1, routerRMMasterKeyIdPath);
     } catch (InterruptedException e) {
       // The ExpirationThread is just finishing.. so don't do anything..
       LOG.debug("Thread interrupted while performing Master keyId increment", e);
