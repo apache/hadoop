@@ -1258,6 +1258,24 @@
 </property>
 
 <property>
+  <name>dfs.namenode.decommission.ec.prefer.reconstruct</name>
+  <value>false</value>
+  <description>
+    When decommissioning or entering-maintenance datanodes hold replicas of a
+    striped block group and all the internal blocks are available, the NameNode
+    by default copies the individual internal blocks from the leaving-service
+    nodes to new targets, one single source per internal block. If this
+    property is enabled, the NameNode schedules a full EC reconstruction using
+    only the in-service source nodes instead, provided that the in-service
+    nodes hold enough distinct internal blocks for reconstruction; otherwise it
+    falls back to the legacy per-block replication. Since an EC reconstruction
+    can read from multiple in-service datanodes in parallel, this can
+    significantly speed up the decommission of datanodes holding a large
+    amount of EC data.
+  </description>
+</property>
+
+<property>
   <name>dfs.namenode.redundancy.interval.seconds</name>
   <value>3</value>
   <description>The periodicity in seconds with which the namenode computes 
