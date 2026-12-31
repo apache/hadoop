@@ -16,20 +16,25 @@ package org.apache.hadoop.security.authentication.util;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 
 import org.junit.jupiter.api.Test;
 
 public class TestRolloverSignerSecretProvider {
 
+  private final int timeout = 500;
+  private final long rolloverFrequency = timeout / 2;
+
   @Test
   public void testGetAndRollSecrets() throws Exception {
-    long rolloverFrequency = 15 * 1000; // rollover every 15 sec
     byte[] secret1 = "doctor".getBytes();
     byte[] secret2 = "who".getBytes();
     byte[] secret3 = "tardis".getBytes();
-    TRolloverSignerSecretProvider secretProvider =
-        new TRolloverSignerSecretProvider(
-            new byte[][]{secret1, secret2, secret3});
+    TRolloverSignerSecretProvider secretProvider = spy(
+        new TRolloverSignerSecretProvider(new byte[][]{secret1, secret2,
+            secret3}));
     try {
       secretProvider.init(null, null, rolloverFrequency);
 
@@ -39,7 +44,8 @@ public class TestRolloverSignerSecretProvider {
       assertEquals(2, allSecrets.length);
       assertArrayEquals(secret1, allSecrets[0]);
       assertNull(allSecrets[1]);
-      Thread.sleep(rolloverFrequency + 2000);
+      verify(secretProvider, timeout(timeout).atLeastOnce()).rollSecret();
+      secretProvider.realRollSecret();
 
       currentSecret = secretProvider.getCurrentSecret();
       allSecrets = secretProvider.getAllSecrets();
@@ -47,7 +53,8 @@ public class TestRolloverSignerSecretProvider {
       assertEquals(2, allSecrets.length);
       assertArrayEquals(secret2, allSecrets[0]);
       assertArrayEquals(secret1, allSecrets[1]);
-      Thread.sleep(rolloverFrequency + 2000);
+      verify(secretProvider, timeout(timeout).atLeast(2)).rollSecret();
+      secretProvider.realRollSecret();
 
       currentSecret = secretProvider.getCurrentSecret();
       allSecrets = secretProvider.getAllSecrets();
@@ -55,7 +62,7 @@ public class TestRolloverSignerSecretProvider {
       assertEquals(2, allSecrets.length);
       assertArrayEquals(secret3, allSecrets[0]);
       assertArrayEquals(secret2, allSecrets[1]);
-      Thread.sleep(rolloverFrequency + 2000);
+      verify(secretProvider, timeout(timeout).atLeast(3)).rollSecret();
     } finally {
       secretProvider.destroy();
     }
@@ -76,6 +83,15 @@ public class TestRolloverSignerSecretProvider {
     @Override
     protected byte[] generateNewSecret() {
       return newSecretSequence[newSecretSequenceIndex++];
+    }
+
+    @Override
+    protected synchronized void rollSecret() {
+      // This is a no-op for Mockito to verify scheduler invocations.
+    }
+
+    public void realRollSecret() {
+      super.rollSecret();
     }
 
   }
