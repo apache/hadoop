@@ -21,6 +21,7 @@ package org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -2219,7 +2220,10 @@ public class CapacityScheduler extends
     for (String label : updateLabels) {
       Set<NodeId> nodes = labelMapping.get(label);
       if (nodes == null) {
-        continue;
+        if (RMNodeLabelsManager.NO_LABEL.equals(label)) {
+          continue;
+        }
+        nodes = Collections.emptySet();
       }
       nodeTracker.updateNodesPerPartition(label, nodes);
     }

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -916,6 +917,65 @@ public class TestCapacitySchedulerNodeLabelUpdate {
       Thread.sleep(100);
     }
     return size;
+  }
+
+  @Test
+  public void testPartitionCacheAfterLastNodeRelabeled() throws Exception {
+    mgr.addToCluserNodeLabelsWithDefaultExclusivity(toSet("x", "y"));
+    NodeId nodeId = NodeId.newInstance("h1", 1234);
+    mgr.addLabelsToNode(ImmutableMap.of(nodeId, toSet("x")));
+
+    try (MockRM rm = new MockRM(conf) {
+      @Override
+      public RMNodeLabelsManager createNodeLabelManager() {
+        return mgr;
+      }
+    }) {
+      rm.start();
+      rm.registerNode("h1:1234", 8000);
+      CapacityScheduler cs = (CapacityScheduler) rm.getResourceScheduler();
+      assertEquals(Collections.singletonList(cs.getSchedulerNode(nodeId)),
+          cs.getNodeTracker().getNodesPerPartition("x"));
+
+      mgr.replaceLabelsOnNode(ImmutableMap.of(nodeId, toSet("y")));
+      rm.drainEvents();
+
+      assertTrue(mgr.getLabelsToNodes(toSet("x")).isEmpty());
+      assertEquals(Collections.emptyList(),
+          cs.getNodeTracker().getNodesPerPartition("x"));
+      assertEquals(Collections.singletonList(cs.getSchedulerNode(nodeId)),
+          cs.getNodeTracker().getNodesPerPartition("y"));
+      assertEquals("y", cs.getSchedulerNode(nodeId).getPartition());
+    }
+  }
+
+  @Test
+  public void testPartitionCacheAfterClusterLabelRemoved() throws Exception {
+    mgr.addToCluserNodeLabelsWithDefaultExclusivity(toSet("x"));
+    NodeId nodeId = NodeId.newInstance("h1", 1234);
+    mgr.addLabelsToNode(ImmutableMap.of(nodeId, toSet("x")));
+
+    try (MockRM rm = new MockRM(conf) {
+      @Override
+      public RMNodeLabelsManager createNodeLabelManager() {
+        return mgr;
+      }
+    }) {
+      rm.start();
+      rm.registerNode("h1:1234", 8000);
+      CapacityScheduler cs = (CapacityScheduler) rm.getResourceScheduler();
+      assertEquals(Collections.singletonList(cs.getSchedulerNode(nodeId)),
+          cs.getNodeTracker().getNodesPerPartition("x"));
+
+      mgr.removeFromClusterNodeLabels(toSet("x"));
+      rm.drainEvents();
+
+      assertTrue(mgr.getClusterNodeLabelNames().isEmpty());
+      assertEquals(Collections.emptyList(),
+          cs.getNodeTracker().getNodesPerPartition("x"));
+      assertEquals(RMNodeLabelsManager.NO_LABEL,
+          cs.getSchedulerNode(nodeId).getPartition());
+    }
   }
 
   @Test
