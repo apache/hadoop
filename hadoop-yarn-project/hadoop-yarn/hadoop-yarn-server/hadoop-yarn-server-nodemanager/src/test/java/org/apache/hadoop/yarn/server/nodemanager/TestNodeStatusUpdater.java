@@ -1611,8 +1611,6 @@ public class TestNodeStatusUpdater extends NodeManagerTestBase {
     final long connectionRetryIntervalMs = 1000;
     int port = ServerSocketUtil.getPort(49156, 10);
     YarnConfiguration conf = createNMConfig(port);
-    // startContainer connects to 127.0.0.1
-    conf.set(YarnConfiguration.NM_ADDRESS, "127.0.0.1:" + port);
     conf.setLong(YarnConfiguration.RESOURCEMANAGER_CONNECT_MAX_WAIT_MS,
         connectionWaitSecs);
     conf.setLong(YarnConfiguration
