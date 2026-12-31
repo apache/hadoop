@@ -39,5 +39,4 @@
       <maxResources>16384 mb, 8 vcores</maxResources>
     </queue>
   </queue>
-  <userMaxAppsDefault>5</userMaxAppsDefault>
 </allocations>
