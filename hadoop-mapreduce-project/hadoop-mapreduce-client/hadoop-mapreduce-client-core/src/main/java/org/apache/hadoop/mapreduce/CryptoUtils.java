@@ -62,8 +62,8 @@ public class CryptoUtils {
    * @throws IOException exception in case of error
    */
   public static byte[] createIV(Configuration conf) throws IOException {
-    CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
     if (isEncryptedSpillEnabled(conf)) {
+      CryptoCodec cryptoCodec = CryptoCodec.getInstanceOrThrow(conf);
       byte[] iv = new byte[cryptoCodec.getCipherSuite().getAlgorithmBlockSize()];
       cryptoCodec.generateSecureRandom(iv);
       cryptoCodec.close();
@@ -78,7 +78,7 @@ public class CryptoUtils {
     if (!isEncryptedSpillEnabled(conf)) {
       return 0;
     }
-    final CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
+    final CryptoCodec cryptoCodec = CryptoCodec.getInstanceOrThrow(conf);
     try {
       return cryptoCodec.getCipherSuite().getAlgorithmBlockSize() + 8;
     } finally {
@@ -137,7 +137,7 @@ public class CryptoUtils {
         LOG.debug("IV written to Stream ["
             + Base64.encodeBase64URLSafeString(iv) + "]");
       }
-      return new CryptoFSDataOutputStream(out, CryptoCodec.getInstance(conf),
+      return new CryptoFSDataOutputStream(out, CryptoCodec.getInstanceOrThrow(conf),
           getBufferSize(conf), getEncryptionKey(), iv, closeOutputStream);
     } else {
       return out;
@@ -173,7 +173,7 @@ public class CryptoUtils {
       byte[] offsetArray = new byte[8];
       IOUtils.readFully(in, offsetArray, 0, 8);
       long offset = ByteBuffer.wrap(offsetArray).getLong();
-      CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
+      CryptoCodec cryptoCodec = CryptoCodec.getInstanceOrThrow(conf);
       byte[] iv = 
           new byte[cryptoCodec.getCipherSuite().getAlgorithmBlockSize()];
       IOUtils.readFully(in, iv, 0, 
@@ -204,7 +204,7 @@ public class CryptoUtils {
   public static FSDataInputStream wrapIfNecessary(Configuration conf,
       FSDataInputStream in) throws IOException {
     if (isEncryptedSpillEnabled(conf)) {
-      CryptoCodec cryptoCodec = CryptoCodec.getInstance(conf);
+      CryptoCodec cryptoCodec = CryptoCodec.getInstanceOrThrow(conf);
       int bufferSize = getBufferSize(conf);
       // Not going to be used... but still has to be read...
       // Since the O/P stream always writes it..

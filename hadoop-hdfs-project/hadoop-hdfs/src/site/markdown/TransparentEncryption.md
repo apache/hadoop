@@ -109,7 +109,7 @@ The prefix for a given crypto codec, contains a comma-separated list of implemen
 
 Default: `org.apache.hadoop.crypto.OpensslAesCtrCryptoCodec, org.apache.hadoop.crypto.JceAesCtrCryptoCodec`
 
-Comma-separated list of crypto codec implementations for AES/CTR/NoPadding. The first implementation will be used if available, others are fallbacks.
+Comma-separated list of crypto codec implementations for AES/CTR/NoPadding. The first implementation will be used if available, others are fallbacks. The OpenSSL codec runs a one-time known-answer self-test; if it fails, the codec is skipped with one WARN and the next listed codec is used. To fail instead of falling back, list only `org.apache.hadoop.crypto.OpensslAesCtrCryptoCodec`.
 
 #### hadoop.security.crypto.codec.classes.sm4.ctr.nopadding
 

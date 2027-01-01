@@ -31,6 +31,8 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
+import org.apache.hadoop.test.LambdaTestUtils;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension.EncryptedKeyVersion;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -500,5 +502,56 @@ public class TestKeyProviderCryptoExtension {
     public void reencryptEncryptedKeys(List<EncryptedKeyVersion> ekvs)
         throws IOException, GeneralSecurityException {
     }
+  }
+
+  private static final String NO_CODEC_KEY_NAME = "noCodecKey";
+
+  /**
+   * @return an extension whose only configured codec does not exist, as when
+   *     the OpenSSL codec is the only codec and fails its self-test. It uses
+   *     its own provider and key, so it shares no state with other tests.
+   */
+  private static KeyProviderCryptoExtension extensionWithoutCodec()
+      throws Exception {
+    Configuration noCodecConf = new Configuration(conf);
+    noCodecConf.set(CommonConfigurationKeysPublic
+            .HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_AES_CTR_NOPADDING_KEY,
+        "org.apache.hadoop.crypto.NoSuchCryptoCodec");
+    KeyProvider noCodecKp = new UserProvider.Factory()
+        .createProvider(new URI("user:///"), noCodecConf);
+    if (noCodecKp.getCurrentKey(NO_CODEC_KEY_NAME) == null) {
+      noCodecKp.createKey(NO_CODEC_KEY_NAME, SecureRandom.getSeed(16),
+          options);
+    }
+    return KeyProviderCryptoExtension.createKeyProviderCryptoExtension(
+        noCodecKp);
+  }
+
+  @Test
+  public void testGenerateEncryptedKeyFailsClearlyWithoutCodec()
+      throws Exception {
+    KeyProviderCryptoExtension noCodec = extensionWithoutCodec();
+    LambdaTestUtils.intercept(IOException.class, CommonConfigurationKeysPublic
+            .HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_AES_CTR_NOPADDING_KEY,
+        () -> noCodec.generateEncryptedKey(NO_CODEC_KEY_NAME));
+  }
+
+  @Test
+  public void testDecryptAndReencryptFailClearlyWithoutCodec()
+      throws Exception {
+    KeyProviderCryptoExtension noCodec = extensionWithoutCodec();
+    EncryptedKeyVersion ekv = EncryptedKeyVersion.createForDecryption(
+        NO_CODEC_KEY_NAME,
+        noCodec.getCurrentKey(NO_CODEC_KEY_NAME).getVersionName(),
+        new byte[16], new byte[16]);
+    LambdaTestUtils.intercept(IOException.class, "No crypto codec",
+        () -> noCodec.decryptEncryptedKey(ekv));
+    List<EncryptedKeyVersion> ekvs = new ArrayList<>();
+    ekvs.add(ekv);
+    LambdaTestUtils.intercept(IOException.class, "No crypto codec",
+        () -> {
+          noCodec.reencryptEncryptedKeys(ekvs);
+          return null;
+        });
   }
 }

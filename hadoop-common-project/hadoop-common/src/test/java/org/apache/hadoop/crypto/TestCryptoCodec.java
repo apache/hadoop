@@ -20,6 +20,8 @@ package org.apache.hadoop.crypto;
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.
     HADOOP_SECURITY_CRYPTO_CIPHER_SUITE_KEY;
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.
+    HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_AES_CTR_NOPADDING_KEY;
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.
     HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_SM4_CTR_NOPADDING_KEY;
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.
     HADOOP_SECURITY_CRYPTO_JCE_PROVIDER_KEY;
@@ -44,6 +46,7 @@ import org.apache.hadoop.io.DataInputBuffer;
 import org.apache.hadoop.io.DataOutputBuffer;
 import org.apache.hadoop.io.RandomDatum;
 import org.apache.hadoop.test.GenericTestUtils;
+import org.apache.hadoop.test.LambdaTestUtils;
 import org.apache.hadoop.util.NativeCodeLoader;
 import org.apache.hadoop.util.ReflectionUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -376,6 +379,24 @@ public class TestCryptoCodec {
     BigInteger ref = calculateRef(initIV, counter);
 
     assertEquals(iv, ref, "Calculated IV don't match with the reference");
+  }
+
+  @Test
+  public void testGetInstanceOrThrow() throws Exception {
+    try (CryptoCodec codec =
+        CryptoCodec.getInstanceOrThrow(new Configuration(false))) {
+      assertEquals(CipherSuite.AES_CTR_NOPADDING, codec.getCipherSuite(),
+          "Unexpected cipher suite");
+    }
+    Configuration noCodecConf = new Configuration(false);
+    noCodecConf.set(HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_AES_CTR_NOPADDING_KEY,
+        "org.apache.hadoop.crypto.NoSuchCryptoCodec");
+    LambdaTestUtils.intercept(IOException.class,
+        HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_AES_CTR_NOPADDING_KEY,
+        () -> CryptoCodec.getInstanceOrThrow(noCodecConf));
+    LambdaTestUtils.intercept(IOException.class, "No crypto codec",
+        () -> CryptoCodec.getInstanceOrThrow(noCodecConf,
+            CipherSuite.AES_CTR_NOPADDING));
   }
 
   private static BigInteger calculateRef(byte[] initIV, long counter) {

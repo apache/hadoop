@@ -115,7 +115,9 @@ public final class HdfsKMSUtil {
               + HADOOP_SECURITY_CRYPTO_CODEC_CLASSES_KEY_PREFIX
               + ". Please see the example configuration "
               + "hadoop.security.crypto.codec.classes.EXAMPLECIPHERSUITE "
-              + "at core-default.xml for details.");
+              + "at core-default.xml for details. If the cipher suite is "
+              + "configured, none of the configured codecs is available; "
+              + "their log messages say why.");
     }
     return codec;
   }

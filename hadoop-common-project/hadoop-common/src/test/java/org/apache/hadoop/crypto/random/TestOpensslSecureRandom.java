@@ -17,10 +17,16 @@
  */
 package org.apache.hadoop.crypto.random;
 
+import java.lang.reflect.Field;
 import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 public class TestOpensslSecureRandom {
   
@@ -115,6 +121,87 @@ public class TestOpensslSecureRandom {
     double rand2 = random.nextDouble();
     while (rand1 == rand2) {
       rand2 = random.nextDouble();
+    }
+  }
+
+  /**
+   * When native code is loaded but RAND_bytes fails, nextBytes must use the
+   * Java fallback instead of failing with a NullPointerException.
+   */
+  @Test
+  @Timeout(value = 120)
+  public void testFallbackWhenNativeRandBytesFails() throws Exception {
+    Field nativeEnabled =
+        OpensslSecureRandom.class.getDeclaredField("nativeEnabled");
+    nativeEnabled.setAccessible(true);
+    boolean saved = nativeEnabled.getBoolean(null);
+    nativeEnabled.setBoolean(null, true);
+    try {
+      OpensslSecureRandom random = new OpensslSecureRandom() {
+        @Override
+        boolean nativeNextBytes(byte[] bytes) {
+          return false;
+        }
+      };
+      byte[] bytes = new byte[32];
+      random.nextBytes(bytes);
+      assertFalse(Arrays.equals(new byte[32], bytes),
+          "The Java fallback must fill the array");
+    } finally {
+      nativeEnabled.setBoolean(null, saved);
+    }
+  }
+
+  /**
+   * A failed native call falls back for that call only: the next call uses
+   * native again, and the Java fallback is created once.
+   */
+  @Test
+  @Timeout(value = 120)
+  public void testNativeUsedAgainAfterFailedCall() throws Exception {
+    Field nativeEnabled =
+        OpensslSecureRandom.class.getDeclaredField("nativeEnabled");
+    nativeEnabled.setAccessible(true);
+    Field fallbackField =
+        OpensslSecureRandom.class.getDeclaredField("fallback");
+    fallbackField.setAccessible(true);
+    boolean saved = nativeEnabled.getBoolean(null);
+    nativeEnabled.setBoolean(null, true);
+    try {
+      final int[] calls = new int[1];
+      OpensslSecureRandom random = new OpensslSecureRandom() {
+        @Override
+        boolean nativeNextBytes(byte[] bytes) {
+          calls[0]++;
+          if (calls[0] == 2) {
+            Arrays.fill(bytes, (byte) 0x5A);
+            return true;
+          }
+          return false;
+        }
+      };
+      byte[] first = new byte[32];
+      random.nextBytes(first);
+      assertFalse(Arrays.equals(new byte[32], first),
+          "The Java fallback must fill the array after a failed native call");
+      Object fallbackAfterFirst = fallbackField.get(random);
+      assertNotNull(fallbackAfterFirst, "Fallback must exist after a failure");
+
+      byte[] second = new byte[32];
+      random.nextBytes(second);
+      byte[] expected = new byte[32];
+      Arrays.fill(expected, (byte) 0x5A);
+      assertArrayEquals(expected, second,
+          "Native must be used again after a failed call");
+
+      byte[] third = new byte[32];
+      random.nextBytes(third);
+      assertFalse(Arrays.equals(new byte[32], third),
+          "The Java fallback must fill the array after a second failure");
+      assertSame(fallbackAfterFirst, fallbackField.get(random),
+          "The Java fallback must be created only once");
+    } finally {
+      nativeEnabled.setBoolean(null, saved);
     }
   }
 }
