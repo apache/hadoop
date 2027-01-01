@@ -36,14 +36,17 @@ import java.nio.ByteBuffer;
 import java.nio.channels.AsynchronousFileChannel;
 import java.nio.channels.CompletionHandler;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.StringTokenizer;
 import java.util.concurrent.atomic.AtomicLong;
@@ -94,6 +97,8 @@ import static org.apache.hadoop.fs.statistics.impl.IOStatisticsBinding.iostatist
 @InterfaceStability.Stable
 public class RawLocalFileSystem extends FileSystem {
   static final URI NAME = URI.create("file:///");
+  /** The set-group-ID bit of a Unix file mode. */
+  private static final int S_ISGID = 02000;
   private Path workingDir;
   private long defaultBlockSize;
   // Temporary workaround for HADOOP-9652.
@@ -909,11 +914,38 @@ public class RawLocalFileSystem extends FileSystem {
         return false;
       }
     } else {
-      boolean b = p2f.mkdir();
+      boolean b = mkdirWithMode(p2f, permission);
       if (b) {
         setPermission(p, permission);
       }
       return b;
+    }
+  }
+
+  /**
+   * Create a directory, passing the permission to mkdir(2) so that a later
+   * chmod(2) has nothing to change unless the process umask is stricter.
+   */
+  private static boolean mkdirWithMode(File dir, FsPermission permission) {
+    if (Shell.WINDOWS) {
+      return dir.mkdir();
+    }
+    // PosixFilePermission has no sticky bit; setPermission takes care of it.
+    String mode = new FsPermission(permission.getUserAction(),
+        permission.getGroupAction(), permission.getOtherAction()).toString();
+    try {
+      Files.createDirectory(dir.toPath(), PosixFilePermissions
+          .asFileAttribute(PosixFilePermissions.fromString(mode)));
+      return true;
+    } catch (java.nio.file.FileAlreadyExistsException e) {
+      // Created concurrently, or not a directory; the caller checks which.
+      return false;
+    } catch (InvalidPathException e) {
+      // java.io accepts names that the file name encoding lacks.
+      return dir.mkdir();
+    } catch (IOException e) {
+      LOG.debug("Failed to create directory {}", dir, e);
+      return false;
     }
   }
 
@@ -946,7 +978,11 @@ public class RawLocalFileSystem extends FileSystem {
             + parent);
       }
     }
-    if (p2f.exists() && !p2f.isDirectory()) {
+    if (p2f.exists()) {
+      if (p2f.isDirectory()) {
+        // Common, as create() calls mkdirs on the parent of every file.
+        return true;
+      }
       throw new FileAlreadyExistsException("Destination exists" +
               " and is not a directory: " + p2f.getCanonicalPath());
     }
@@ -1219,18 +1255,50 @@ public class RawLocalFileSystem extends FileSystem {
   }
 
   /**
-   * Use the command chmod to set permission.
+   * Use the command chmod to set permission. The setgid bit of a directory,
+   * which {@link FsPermission} cannot express, is kept. Linux still clears it
+   * when the mode changes and the caller is not in the group of the directory.
    */
   @Override
   public void setPermission(Path p, FsPermission permission)
     throws IOException {
+    File file = pathToFile(p);
+    int mode = permission.toShort();
+    int setgidDirMode = getSetgidDirMode(file);
+    if (setgidDirMode != 0) {
+      mode |= S_ISGID;
+      if (mode == setgidDirMode) {
+        // Even a chmod(2) to the same mode clears setgid when the caller is
+        // not in the group of the directory.
+        return;
+      }
+    }
     if (NativeIO.isAvailable()) {
-      NativeIO.POSIX.chmod(pathToFile(p).getCanonicalPath(),
-                     permission.toShort());
+      NativeIO.POSIX.chmod(file.getCanonicalPath(), mode);
     } else {
-      String perm = String.format("%04o", permission.toShort());
+      String perm = String.format("%04o", mode);
       Shell.execCommand(Shell.getSetPermissionCommand(perm, false,
-        FileUtil.makeShellPath(pathToFile(p), true)));
+        FileUtil.makeShellPath(file, true)));
+    }
+  }
+
+  /**
+   * Get the permission, sticky and setgid bits of a setgid directory.
+   * @return the mode, or 0 if the file is not a setgid directory
+   */
+  private static int getSetgidDirMode(File file) {
+    if (Shell.WINDOWS) {
+      return 0;
+    }
+    try {
+      Map<String, Object> attrs =
+          Files.readAttributes(file.toPath(), "unix:mode,isDirectory");
+      int mode = (Integer) attrs.get("mode");
+      return (Boolean) attrs.get("isDirectory") && (mode & S_ISGID) != 0
+          ? mode & (S_ISGID | 01777) : 0;
+    } catch (IOException | InvalidPathException e) {
+      // Leave it to chmod to report a missing or inaccessible file.
+      return 0;
     }
   }
  
