@@ -1179,6 +1179,35 @@ public class TestAppManager extends AppManagerTestBase{
   }
 
   @Test
+  public void testCompletedAppsMetrics() throws Exception {
+    long now = System.currentTimeMillis();
+
+    RMContext rmContext = mockRMContext(10, now - 20000);
+    Configuration conf = new YarnConfiguration();
+    conf.setInt(YarnConfiguration.RM_STATE_STORE_MAX_COMPLETED_APPLICATIONS, 3);
+    conf.setInt(YarnConfiguration.RM_MAX_COMPLETED_APPLICATIONS, 3);
+    TestRMAppManager appMonitor = new TestRMAppManager(rmContext, conf);
+
+    // add them to completed apps list, which should update the metrics
+    addToCompletedApps(appMonitor, rmContext);
+    assertEquals(10, RMAppManagerMetrics.getInstance()
+        .getCompletedAppsInStateStore(),
+        "CompletedAppsInStateStore metric incorrect after completion");
+    assertEquals(10, RMAppManagerMetrics.getInstance()
+        .getCompletedAppsInMemory(),
+        "CompletedAppsInMemory metric incorrect after completion");
+
+    // cleanup should be reflected in the metrics as well
+    appMonitor.checkAppNumCompletedLimit();
+    assertEquals(3, RMAppManagerMetrics.getInstance()
+        .getCompletedAppsInStateStore(),
+        "CompletedAppsInStateStore metric incorrect after cleanup");
+    assertEquals(3, RMAppManagerMetrics.getInstance()
+        .getCompletedAppsInMemory(),
+        "CompletedAppsInMemory metric incorrect after cleanup");
+  }
+
+  @Test
   public void testRMAppRetireSomeDifferentStates() throws Exception {
     long now = System.currentTimeMillis();
 

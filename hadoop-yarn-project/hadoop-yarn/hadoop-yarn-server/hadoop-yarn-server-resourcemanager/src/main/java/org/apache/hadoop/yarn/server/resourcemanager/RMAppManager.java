@@ -303,6 +303,10 @@ public class RMAppManager implements EventHandler<RMAppManagerEvent>,
 
       completedApps.add(applicationId);
       completedAppsInStateStore++;
+      RMAppManagerMetrics.getInstance()
+          .setCompletedAppsInStateStore(completedAppsInStateStore);
+      RMAppManagerMetrics.getInstance()
+          .setCompletedAppsInMemory(completedApps.size());
       writeAuditLog(applicationId);
     }
   }
@@ -355,6 +359,8 @@ public class RMAppManager implements EventHandler<RMAppManagerEvent>,
       removeApplicationIdFromStateStore(removeId);
       completedAppsInStateStore--;
     }
+    RMAppManagerMetrics.getInstance()
+        .setCompletedAppsInStateStore(completedAppsInStateStore);
 
     // check apps kept in memory.
     while (completedApps.size() > this.maxCompletedAppsInMemory) {
@@ -367,6 +373,8 @@ public class RMAppManager implements EventHandler<RMAppManagerEvent>,
       removeApplicationIdFromStateStore(removeId);
       this.applicationACLsManager.removeApplication(removeId);
     }
+    RMAppManagerMetrics.getInstance()
+        .setCompletedAppsInMemory(completedApps.size());
   }
 
   @VisibleForTesting
