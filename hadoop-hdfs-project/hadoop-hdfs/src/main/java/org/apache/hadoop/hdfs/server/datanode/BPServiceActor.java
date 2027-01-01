@@ -100,6 +100,13 @@ class BPServiceActor implements Runnable {
   final BPOfferService bpos;
   
   volatile long lastCacheReport = 0;
+  /**
+   * Whether the last cache report sent to this NameNode was empty. An empty
+   * report is still sent once after the DataNode uncaches its last block, so
+   * the NameNode drops the replicas it still believes are cached here.
+   * Reset on every registration, so the first report after it is always sent.
+   */
+  private volatile boolean lastCacheReportEmpty = false;
   private final Scheduler scheduler;
 
   Thread bpThread;
@@ -509,13 +516,15 @@ class BPServiceActor implements Runnable {
 
       String bpid = bpos.getBlockPoolId();
       List<Long> blockIds = dn.getFSDataset().getCacheReport(bpid);
-      // Skip cache report
-      if (blockIds.isEmpty()) {
+      // Skip the cache report if it is empty and the NameNode already got an
+      // empty one from us.
+      if (blockIds.isEmpty() && lastCacheReportEmpty) {
         return null;
       }
       long createTime = monotonicNow();
 
       cmd = bpNamenode.cacheReport(bpRegistration, bpid, blockIds);
+      lastCacheReportEmpty = blockIds.isEmpty();
       long sendTime = monotonicNow();
       long createCost = createTime - startTime;
       long sendCost = sendTime - createTime;
@@ -879,6 +888,9 @@ class BPServiceActor implements Runnable {
     // reset lease id whenever registered to NN.
     // ask for a new lease id at the next heartbeat.
     fullBlockReportLeaseId = 0;
+
+    // send the next cache report even if it is empty.
+    lastCacheReportEmpty = false;
 
     // random short delay - helps scatter the BR from all DNs
     scheduler.scheduleBlockReport(dnConf.initialBlockReportDelayMs, true);
