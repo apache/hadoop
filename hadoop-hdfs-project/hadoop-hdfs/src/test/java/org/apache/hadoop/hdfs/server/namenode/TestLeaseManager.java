@@ -30,6 +30,7 @@ import org.apache.hadoop.hdfs.DFSUtil;
 import org.apache.hadoop.hdfs.DistributedFileSystem;
 import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.hdfs.MiniDFSCluster;
+import org.apache.hadoop.hdfs.protocol.AlreadyBeingCreatedException;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
 import org.apache.hadoop.hdfs.protocol.OpenFilesIterator;
 import org.apache.hadoop.hdfs.protocol.QuotaExceededException;
@@ -37,6 +38,7 @@ import org.apache.hadoop.hdfs.server.blockmanagement.BlockInfo;
 import org.apache.hadoop.hdfs.server.namenode.snapshot.Snapshot;
 import org.apache.hadoop.hdfs.util.RwLockMode;
 import org.apache.hadoop.util.Lists;
+import org.apache.hadoop.util.Time;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -99,6 +101,172 @@ public class TestLeaseManager {
     //Initiate a call to checkLease. This should exit within the test timeout
     lm.checkLeases();
     assertTrue(lm.countLease() < numLease);
+  }
+
+  /**
+   * Verify that checkLeases stops once maxLockHoldToReleaseLeaseMs is exceeded
+   * even when internalReleaseLease throws IOException on each file.
+   */
+  @Test
+  public void testCheckLeasesRespectsMaxLockHoldOnReleaseFailure()
+      throws Exception {
+    final long maxHoldMs = 100L;
+    final int numFiles = 5;
+    FSNamesystem fsn = makeMockFsNameSystem();
+    when(fsn.getMaxLockHoldToReleaseLeaseMs()).thenReturn(maxHoldMs);
+    when(fsn.isFileDeleted(any(INodeFile.class))).thenReturn(false);
+
+    AtomicInteger releaseAttempts = new AtomicInteger(0);
+    when(fsn.internalReleaseLease(any(), anyString(), any(), anyString()))
+        .thenAnswer(invocation -> {
+          releaseAttempts.incrementAndGet();
+          waitPastMs(maxHoldMs + 20);
+          throw new AlreadyBeingCreatedException(
+              "Committed blocks are waiting to be minimally replicated");
+        });
+
+    LeaseManager lm = createExpiredLeaseWithFiles(fsn, "holder", numFiles);
+    lm.checkLeases();
+
+    assertEquals(1, releaseAttempts.get(),
+        "checkLeases should break out once max lock hold time is exceeded");
+    assertEquals(numFiles, lm.countPath(),
+        "Files failing internalReleaseLease should remain for retry");
+    assertEquals(1, lm.countLease());
+  }
+
+  /**
+   * Verify that checkLeases stops once maxLockHoldToReleaseLeaseMs is exceeded
+   * even when files in the lease are already deleted.
+   */
+  @Test
+  public void testCheckLeasesRespectsMaxLockHoldOnDeletedFiles()
+      throws Exception {
+    final long maxHoldMs = 100L;
+    final int numFiles = 5;
+    FSNamesystem fsn = makeMockFsNameSystem();
+    when(fsn.getMaxLockHoldToReleaseLeaseMs()).thenReturn(maxHoldMs);
+
+    AtomicInteger deletedChecks = new AtomicInteger(0);
+    when(fsn.isFileDeleted(any(INodeFile.class))).thenAnswer(invocation -> {
+      deletedChecks.incrementAndGet();
+      waitPastMs(maxHoldMs + 20);
+      return true;
+    });
+
+    LeaseManager lm = createExpiredLeaseWithFiles(fsn, "holder", numFiles);
+    lm.checkLeases();
+
+    assertEquals(1, deletedChecks.get(),
+        "checkLeases should break out once max lock hold time is exceeded");
+    assertEquals(numFiles - 1, lm.countPath(),
+        "Only the processed deleted file should be removed before yielding");
+    assertEquals(1, lm.countLease());
+    verify(fsn, never())
+        .internalReleaseLease(any(), anyString(), any(), anyString());
+  }
+
+  /**
+   * Verify that failing files are rotated to the end of the lease so they do
+   * not starve healthy files behind them across checkLeases cycles while
+   * maxLockHoldToReleaseLeaseMs remains enforced.
+   */
+  @Test
+  public void testCheckLeasesDoesNotStarveHealthyFilesAfterFailures()
+      throws Exception {
+    final long maxHoldMs = 100L;
+    final int numFailing = 3;
+    final int numHealthy = 4;
+    final long lastFailingId = INodeId.ROOT_INODE_ID + numFailing;
+
+    FSNamesystem fsn = makeMockFsNameSystem();
+    when(fsn.getMaxLockHoldToReleaseLeaseMs()).thenReturn(maxHoldMs);
+    when(fsn.isFileDeleted(any(INodeFile.class))).thenReturn(false);
+
+    LeaseManager lm = createExpiredLeaseWithFiles(
+        fsn, "holder", numFailing + numHealthy);
+
+    AtomicInteger attemptsInCycle = new AtomicInteger(0);
+    AtomicInteger failingAttemptsInCycle = new AtomicInteger(0);
+    Set<Long> attemptedFailing = new HashSet<>();
+    Set<Long> closedHealthy = new HashSet<>();
+    when(fsn.internalReleaseLease(any(), anyString(), any(), anyString()))
+        .thenAnswer(invocation -> {
+          attemptsInCycle.incrementAndGet();
+          INodesInPath iip = invocation.getArgument(2);
+          long inodeId = iip.getLastINode().getId();
+          if (inodeId <= lastFailingId) {
+            failingAttemptsInCycle.incrementAndGet();
+            attemptedFailing.add(inodeId);
+            waitPastMs(maxHoldMs + 20);
+            throw new AlreadyBeingCreatedException(
+                "Committed blocks are waiting to be minimally replicated");
+          }
+          lm.removeLease(inodeId);
+          closedHealthy.add(inodeId);
+          return true;
+        });
+
+    // Cycle 1 must still stop after exceeding maxHoldMs on the first failing
+    // file rather than scanning the whole lease.
+    lm.checkLeases();
+    assertEquals(1, attemptsInCycle.get(),
+        "Cycle 1 should yield once max lock hold time is exceeded");
+    assertTrue(closedHealthy.isEmpty(),
+        "Failing files should be ahead of healthy files in cycle 1");
+
+    // Subsequent cycles should rotate past the failing files and close all
+    // healthy files while continuing to honor maxHoldMs on every cycle.
+    for (int cycle = 1;
+        cycle < numFailing + numHealthy && closedHealthy.size() < numHealthy;
+        cycle++) {
+      attemptsInCycle.set(0);
+      failingAttemptsInCycle.set(0);
+      lm.checkLeases();
+      assertTrue(attemptsInCycle.get() >= 1,
+          "Each cycle should make forward progress");
+      assertTrue(failingAttemptsInCycle.get() <= 1,
+          "Each cycle should break after exceeding max lock hold time");
+    }
+
+    assertEquals(numFailing, attemptedFailing.size(),
+        "All failing files should have been rotated through");
+    assertEquals(numHealthy, closedHealthy.size(),
+        "Healthy files behind failing files should not be starved");
+    assertEquals(numFailing, lm.countPath(),
+        "Only failing files should remain in the lease for retry");
+    assertEquals(1, lm.countLease());
+  }
+
+  private static LeaseManager createExpiredLeaseWithFiles(
+      FSNamesystem fsn, String holder, int numFiles)
+      throws InterruptedException {
+    FSDirectory fsd = fsn.getFSDirectory();
+    final PermissionStatus perm = PermissionStatus.createImmutable(
+        "user", "group", FsPermission.createImmutable((short) 0755));
+    INodeDirectory root = new INodeDirectory(
+        HdfsConstants.GRANDFATHER_INODE_ID, DFSUtil.string2Bytes(""),
+        perm, 0L);
+
+    LeaseManager lm = new LeaseManager(fsn);
+    lm.setLeasePeriod(0, 0);
+    for (int i = 1; i <= numFiles; i++) {
+      long inodeId = INodeId.ROOT_INODE_ID + i;
+      INodeFile file = stubInodeFile(inodeId);
+      file.toUnderConstruction(holder, "client-host");
+      file.setParent(root);
+      when(fsd.getInode(inodeId)).thenReturn(file);
+      lm.addLease(holder, inodeId);
+    }
+    waitPastMs(5);
+    return lm;
+  }
+
+  private static void waitPastMs(long durationMs) throws InterruptedException {
+    long deadline = Time.monotonicNow() + durationMs;
+    while (Time.monotonicNow() <= deadline) {
+      Thread.sleep(5);
+    }
   }
 
   /**
