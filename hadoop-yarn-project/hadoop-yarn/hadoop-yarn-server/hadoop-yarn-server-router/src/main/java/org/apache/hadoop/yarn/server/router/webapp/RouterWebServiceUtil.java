@@ -469,6 +469,8 @@ public final class RouterWebServiceUtil {
         metrics.getAvailableMB() + metricsResponse.getAvailableMB());
     metrics.setAllocatedMB(
         metrics.getAllocatedMB() + metricsResponse.getAllocatedMB());
+    metrics.setPendingMB(
+        metrics.getPendingMB() + metricsResponse.getPendingMB());
 
     metrics.setReservedVirtualCores(metrics.getReservedVirtualCores()
         + metricsResponse.getReservedVirtualCores());
@@ -476,6 +478,8 @@ public final class RouterWebServiceUtil {
         + metricsResponse.getAvailableVirtualCores());
     metrics.setAllocatedVirtualCores(metrics.getAllocatedVirtualCores()
         + metricsResponse.getAllocatedVirtualCores());
+    metrics.setPendingVirtualCores(metrics.getPendingVirtualCores()
+        + metricsResponse.getPendingVirtualCores());
 
     metrics.setContainersAllocated(metrics.getContainersAllocated()
         + metricsResponse.getContainersAllocated());
