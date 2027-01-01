@@ -2235,6 +2235,16 @@
   </property>
 
   <property>
+    <description>Whether to serialize pulls for the same image reference within
+      a NodeManager. Disabled by default to preserve concurrent pulls. Enable
+      this to limit local resource contention when the container runtime does
+      not coordinate concurrent pulls. Pulls for different image references
+      remain concurrent. Pull requests are not combined or skipped.</description>
+    <name>yarn.nodemanager.runtime.linux.docker.same-image-pull-serialization.enabled</name>
+    <value>false</value>
+  </property>
+
+  <property>
     <description>This configuration setting determines if privileged docker
       containers are allowed on this cluster. Privileged containers are granted
       the complete set of capabilities and are not subject to the limitations

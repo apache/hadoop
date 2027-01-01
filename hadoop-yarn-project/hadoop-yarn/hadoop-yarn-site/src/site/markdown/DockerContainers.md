@@ -141,6 +141,19 @@ The following properties should be set in yarn-site.xml:
   </property>
 
   <property>
+    <name>yarn.nodemanager.runtime.linux.docker.same-image-pull-serialization.enabled</name>
+    <value>false</value>
+    <description>
+      Optional. Serialize pulls for the same image reference within each
+      NodeManager when enabled. Disabled by default to preserve concurrent
+      pulls. Enable this to limit local resource contention when the container
+      runtime does not coordinate concurrent pulls. Different image references
+      can still be pulled concurrently. Pull requests are not combined or
+      skipped.
+    </description>
+  </property>
+
+  <property>
     <name>yarn.nodemanager.runtime.linux.docker.allowed-container-networks</name>
     <value>host,none,bridge</value>
     <description>

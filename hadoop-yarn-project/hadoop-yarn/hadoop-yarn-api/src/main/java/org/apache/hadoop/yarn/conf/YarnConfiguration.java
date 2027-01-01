@@ -2554,6 +2554,14 @@ public class YarnConfiguration extends Configuration {
   public static final String NM_DOCKER_IMAGE_UPDATE =
       DOCKER_CONTAINER_RUNTIME_PREFIX + "image-update";
 
+  /** Whether to serialize pulls for the same image reference on a NodeManager. */
+  public static final String NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED =
+      DOCKER_CONTAINER_RUNTIME_PREFIX + "same-image-pull-serialization.enabled";
+
+  /** Image pull serialization is disabled by default. */
+  public static final boolean
+      DEFAULT_NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED = false;
+
   /** Capabilities allowed (and added by default) for docker containers. **/
   public static final String NM_DOCKER_CONTAINER_CAPABILITIES =
       DOCKER_CONTAINER_RUNTIME_PREFIX + "capabilities";

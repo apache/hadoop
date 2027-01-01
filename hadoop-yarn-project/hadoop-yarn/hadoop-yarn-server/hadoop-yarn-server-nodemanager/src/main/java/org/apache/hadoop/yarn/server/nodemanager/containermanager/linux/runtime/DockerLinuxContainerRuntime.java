@@ -80,6 +80,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -212,6 +214,13 @@ public class DockerLinuxContainerRuntime extends OCIContainerRuntime {
 
   private static final String DEFAULT_PROCFS = "/proc";
 
+  private final ConcurrentMap<String, ImagePullLock> imagePullLocks =
+      new ConcurrentHashMap<>();
+
+  private static final class ImagePullLock {
+    private int referenceCount;
+  }
+
   @InterfaceAudience.Private
   private static final String RUNTIME_TYPE = "DOCKER";
 
@@ -271,6 +280,7 @@ public class DockerLinuxContainerRuntime extends OCIContainerRuntime {
   private int userRemappingUidThreshold;
   private int userRemappingGidThreshold;
   private Set<String> capabilities;
+  private boolean sameImagePullSerializationEnabled;
   private boolean delayedRemovalAllowed;
   private Set<String> defaultROMounts = new HashSet<>();
   private Set<String> defaultRWMounts = new HashSet<>();
@@ -350,6 +360,9 @@ public class DockerLinuxContainerRuntime extends OCIContainerRuntime {
         YarnConfiguration.NM_DOCKER_IMAGE_NAME, "");
     defaultImageUpdate = conf.getBoolean(
         YarnConfiguration.NM_DOCKER_IMAGE_UPDATE, false);
+    sameImagePullSerializationEnabled = conf.getBoolean(
+        YarnConfiguration.NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED,
+        YarnConfiguration.DEFAULT_NM_DOCKER_SAME_IMAGE_PULL_SERIALIZATION_ENABLED);
     allowedNetworks.addAll(Arrays.asList(
         conf.getTrimmedStrings(
             YarnConfiguration.NM_DOCKER_ALLOWED_CONTAINER_NETWORKS,
@@ -1218,6 +1231,42 @@ public class DockerLinuxContainerRuntime extends OCIContainerRuntime {
   }
 
   public void pullImageFromRemote(String containerIdStr, String imageName)
+      throws ContainerExecutionException {
+    if (!sameImagePullSerializationEnabled) {
+      doPullImageFromRemote(containerIdStr, imageName);
+      return;
+    }
+    ImagePullLock imagePullLock = acquireImagePullLock(imageName);
+    try {
+      synchronized (imagePullLock) {
+        doPullImageFromRemote(containerIdStr, imageName);
+      }
+    } finally {
+      releaseImagePullLock(imageName);
+    }
+  }
+
+  private ImagePullLock acquireImagePullLock(String imageName) {
+    return imagePullLocks.compute(imageName, (key, lock) -> {
+      ImagePullLock imagePullLock = lock == null ? new ImagePullLock() : lock;
+      imagePullLock.referenceCount++;
+      return imagePullLock;
+    });
+  }
+
+  private void releaseImagePullLock(String imageName) {
+    imagePullLocks.computeIfPresent(imageName, (key, lock) -> {
+      lock.referenceCount--;
+      return lock.referenceCount == 0 ? null : lock;
+    });
+  }
+
+  @VisibleForTesting
+  int getImagePullLockCount() {
+    return imagePullLocks.size();
+  }
+
+  private void doPullImageFromRemote(String containerIdStr, String imageName)
       throws ContainerExecutionException {
     long start = System.currentTimeMillis();
     DockerPullCommand dockerPullCommand = new DockerPullCommand(imageName);
