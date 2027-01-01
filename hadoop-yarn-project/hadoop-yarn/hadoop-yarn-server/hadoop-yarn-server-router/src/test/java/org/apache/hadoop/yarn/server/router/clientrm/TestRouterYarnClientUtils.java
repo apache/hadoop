@@ -38,6 +38,7 @@ import org.apache.hadoop.yarn.api.protocolrecords.GetNodesToLabelsResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.GetClusterNodeLabelsResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.GetLabelsToNodesResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.GetQueueUserAclsInfoResponse;
+import org.apache.hadoop.yarn.api.protocolrecords.GetQueueInfoResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.ReservationListResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.GetAllResourceTypeInfoResponse;
 import org.apache.hadoop.yarn.api.protocolrecords.GetResourceProfileResponse;
@@ -56,6 +57,7 @@ import org.apache.hadoop.yarn.api.records.YarnClusterMetrics;
 import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.api.records.NodeLabel;
 import org.apache.hadoop.yarn.api.records.QueueACL;
+import org.apache.hadoop.yarn.api.records.QueueInfo;
 import org.apache.hadoop.yarn.api.records.QueueUserACLInfo;
 import org.apache.hadoop.yarn.api.records.ReservationAllocationState;
 import org.apache.hadoop.yarn.api.records.ReservationDefinition;
@@ -76,6 +78,37 @@ import org.junit.jupiter.api.Test;
 public class TestRouterYarnClientUtils {
 
   private final static String PARTIAL_REPORT = "Partial Report ";
+
+  @Test
+  public void testMergeQueueResources() {
+    QueueInfo first = Records.newRecord(QueueInfo.class);
+    first.setMinResourceVCore(2);
+    first.setMinResourceMemory(20L);
+    first.setMaxResourceVCore(8);
+    first.setMaxResourceMemory(100L);
+    first.setReservedResourceVCore(1);
+    first.setReservedResourceMemory(10L);
+    QueueInfo second = Records.newRecord(QueueInfo.class);
+    second.setMinResourceVCore(4);
+    second.setMinResourceMemory(40L);
+    second.setMaxResourceVCore(16);
+    second.setMaxResourceMemory(200L);
+    second.setReservedResourceVCore(2);
+    second.setReservedResourceMemory(20L);
+    List<GetQueueInfoResponse> responses = new ArrayList<>();
+    responses.add(GetQueueInfoResponse.newInstance(first));
+    responses.add(GetQueueInfoResponse.newInstance(second));
+    GetQueueInfoResponse result = RouterYarnClientUtils.mergeQueues(responses);
+    assertNotNull(result);
+    QueueInfo merged = result.getQueueInfo();
+    assertNotNull(merged);
+    assertEquals(6, merged.getMinResourceVCore());
+    assertEquals(60L, merged.getMinResourceMemory());
+    assertEquals(24, merged.getMaxResourceVCore());
+    assertEquals(300L, merged.getMaxResourceMemory());
+    assertEquals(3, merged.getReservedResourceVCore());
+    assertEquals(30L, merged.getReservedResourceMemory());
+  }
 
   @Test
   public void testClusterMetricsMerge() {
