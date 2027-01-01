@@ -2166,9 +2166,9 @@ public class AbfsBlobClient extends AbfsClient {
   }
 
   private final ThreadLocal<SAXParser> saxParserThreadLocal = ThreadLocal.withInitial(() -> {
-    SAXParserFactory factory = SAXParserFactory.newInstance();
-    factory.setNamespaceAware(true);
     try {
+      SAXParserFactory factory = XMLUtils.newSecureSAXParserFactory();
+      factory.setNamespaceAware(true);
       return factory.newSAXParser();
     } catch (SAXException e) {
       throw new RuntimeException("Unable to create SAXParser", e);
