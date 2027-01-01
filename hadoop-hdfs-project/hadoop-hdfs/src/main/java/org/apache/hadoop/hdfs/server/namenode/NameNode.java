@@ -223,6 +223,12 @@ import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_BLOCKPLACEMENTPO
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_MAX_SLOWPEER_COLLECT_NODES_KEY;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_MAX_SLOWPEER_COLLECT_NODES_DEFAULT;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_RECONSTRUCTION_PENDING_TIMEOUT_SEC_KEY;
+import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_KEY;
+import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_DEFAULT;
+import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT;
+import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT_DEFAULT;
+import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_SEC_DEAFULT;
+import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_SEC_KEY;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_RECONSTRUCTION_PENDING_TIMEOUT_SEC_DEFAULT;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_DECOMMISSION_BACKOFF_MONITOR_PENDING_LIMIT;
 import static org.apache.hadoop.hdfs.DFSConfigKeys.DFS_NAMENODE_DECOMMISSION_BACKOFF_MONITOR_PENDING_LIMIT_DEFAULT;
@@ -387,7 +393,10 @@ public class NameNode extends ReconfigurableBase implements
           DFS_NAMENODE_WRITE_LOCK_REPORTING_THRESHOLD_MS_KEY,
           DFS_NAMENODE_READ_LOCK_REPORTING_THRESHOLD_MS_KEY,
           DFS_NAMENODE_SLOWPEER_COLLECT_INTERVAL_KEY,
-          DFS_NAMENODE_MAX_DIRECTORY_ITEMS_KEY));
+          DFS_NAMENODE_MAX_DIRECTORY_ITEMS_KEY,
+          DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_SEC_KEY,
+          DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT,
+          DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_KEY));
 
   private static final String USAGE = "Usage: hdfs namenode ["
       + StartupOption.BACKUP.getName() + "] | \n\t["
@@ -2394,6 +2403,10 @@ public class NameNode extends ReconfigurableBase implements
       return reconfigureFSNamesystemLockMetricsParameters(property, newVal);
     } else if (property.equals(DFS_NAMENODE_MAX_DIRECTORY_ITEMS_KEY)) {
       return reconfigureMaxDirItems(newVal);
+    } else if (property.equals(DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_SEC_KEY)
+        || property.equals(DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT)
+        || property.equals(DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_KEY)) {
+      return reconfigureExcessRedundancyTimeoutParameters(property, newVal);
     } else {
       throw new ReconfigurationException(property, newVal, getConf().get(
           property));
@@ -2758,6 +2771,32 @@ public class NameNode extends ReconfigurableBase implements
       }
       LOG.info("RECONFIGURE* changed reconfigureDecommissionBackoffMonitorParameters {} to {}",
           property, newSetting);
+      return newSetting;
+    } catch (IllegalArgumentException e) {
+      throw new ReconfigurationException(property, newVal, getConf().get(property), e);
+    }
+  }
+
+  private String reconfigureExcessRedundancyTimeoutParameters(String property,
+      String newVal) throws ReconfigurationException {
+    final BlockManager bm = namesystem.getBlockManager();
+    final String newSetting;
+    try {
+      if (property.equals(DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_SEC_KEY)) {
+        bm.setExcessRedundancyTimeout(newVal == null ?
+            DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_SEC_DEAFULT : Long.parseLong(newVal));
+        newSetting = String.valueOf(bm.getExcessRedundancyTimeout());
+      } else if (property.equals(DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT)) {
+        bm.setExcessRedundancyTimeoutCheckLimit(newVal == null ?
+            DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT_DEFAULT : Long.parseLong(newVal));
+        newSetting = String.valueOf(bm.getExcessRedundancyTimeoutCheckLimit());
+      } else {
+        bm.setExcessRedundancyTimeoutCheckInterval(newVal == null ?
+            DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_DEFAULT :
+            Long.parseLong(newVal));
+        newSetting = String.valueOf(bm.getExcessRedundancyTimeoutCheckInterval());
+      }
+      LOG.info("RECONFIGURE* changed {} to {}", property, newSetting);
       return newSetting;
     } catch (IllegalArgumentException e) {
       throw new ReconfigurationException(property, newVal, getConf().get(property), e);

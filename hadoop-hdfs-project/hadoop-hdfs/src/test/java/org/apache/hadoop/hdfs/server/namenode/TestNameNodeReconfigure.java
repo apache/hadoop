@@ -910,4 +910,75 @@ public class TestNameNodeReconfigure {
       cluster.shutdown();
     }
   }
+
+  @Test
+  public void testReconfigureExcessRedundancyTimeoutCheckInterval() throws Exception {
+    final NameNode nameNode = cluster.getNameNode();
+    final BlockManager bm = nameNode.getNamesystem().getBlockManager();
+    final String key =
+        DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_KEY;
+    final long defaultVal =
+        DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_INTERVAL_SEC_DEFAULT;
+    assertEquals(defaultVal, bm.getExcessRedundancyTimeoutCheckInterval());
+
+    // A non-numeric value is rejected and the current value is kept.
+    ReconfigurationException reconfigurationException =
+        LambdaTestUtils.intercept(ReconfigurationException.class,
+            () -> nameNode.reconfigurePropertyImpl(key, "non-numeric"));
+    assertTrue(reconfigurationException.getCause() instanceof NumberFormatException);
+    assertEquals(defaultVal, bm.getExcessRedundancyTimeoutCheckInterval());
+
+    assertEquals("600", nameNode.reconfigurePropertyImpl(key, "600"));
+    assertEquals(600, bm.getExcessRedundancyTimeoutCheckInterval());
+
+    // A non-positive value runs the check in every RedundancyMonitor iteration.
+    assertEquals("0", nameNode.reconfigurePropertyImpl(key, "-1"));
+    assertEquals(0, bm.getExcessRedundancyTimeoutCheckInterval());
+
+    // Unset the property to restore the default.
+    assertEquals(String.valueOf(defaultVal), nameNode.reconfigurePropertyImpl(key, null));
+    assertEquals(defaultVal, bm.getExcessRedundancyTimeoutCheckInterval());
+  }
+
+  @Test
+  public void testReconfigureExcessRedundancyTimeoutAndCheckLimit() throws Exception {
+    final NameNode nameNode = cluster.getNameNode();
+    final BlockManager bm = nameNode.getNamesystem().getBlockManager();
+    final String timeoutKey = DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_SEC_KEY;
+    final long defaultTimeout = DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_SEC_DEAFULT;
+    final String limitKey = DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT;
+    final long defaultLimit =
+        DFSConfigKeys.DFS_NAMENODE_EXCESS_REDUNDANCY_TIMEOUT_CHECK_LIMIT_DEFAULT;
+    assertEquals(defaultTimeout, bm.getExcessRedundancyTimeout());
+    assertEquals(defaultLimit, bm.getExcessRedundancyTimeoutCheckLimit());
+
+    // A non-numeric value is rejected and the current value is kept.
+    for (String key : new String[] {timeoutKey, limitKey}) {
+      ReconfigurationException reconfigurationException =
+          LambdaTestUtils.intercept(ReconfigurationException.class,
+              () -> nameNode.reconfigurePropertyImpl(key, "non-numeric"));
+      assertTrue(reconfigurationException.getCause() instanceof NumberFormatException);
+    }
+    assertEquals(defaultTimeout, bm.getExcessRedundancyTimeout());
+    assertEquals(defaultLimit, bm.getExcessRedundancyTimeoutCheckLimit());
+
+    assertEquals("7200", nameNode.reconfigurePropertyImpl(timeoutKey, "7200"));
+    assertEquals(7200, bm.getExcessRedundancyTimeout());
+    assertEquals("20000", nameNode.reconfigurePropertyImpl(limitKey, "20000"));
+    assertEquals(20000, bm.getExcessRedundancyTimeoutCheckLimit());
+
+    // A non-positive value falls back to the default.
+    assertEquals(String.valueOf(defaultTimeout),
+        nameNode.reconfigurePropertyImpl(timeoutKey, "0"));
+    assertEquals(defaultTimeout, bm.getExcessRedundancyTimeout());
+    assertEquals(String.valueOf(defaultLimit), nameNode.reconfigurePropertyImpl(limitKey, "-1"));
+    assertEquals(defaultLimit, bm.getExcessRedundancyTimeoutCheckLimit());
+
+    // Unset the property to restore the default.
+    nameNode.reconfigurePropertyImpl(timeoutKey, "7200");
+    nameNode.reconfigurePropertyImpl(limitKey, "20000");
+    assertEquals(String.valueOf(defaultTimeout),
+        nameNode.reconfigurePropertyImpl(timeoutKey, null));
+    assertEquals(String.valueOf(defaultLimit), nameNode.reconfigurePropertyImpl(limitKey, null));
+  }
 }
