@@ -97,6 +97,19 @@ public abstract class YarnConfigurationStore implements AutoCloseable {
       RMContext rmContext) throws Exception;
 
   /**
+   * Initialize the configuration store for the format operation only. The
+   * default implementation is a regular initialization; stores which would
+   * persist data in initialize() may override it to avoid that.
+   * @param conf configuration to initialize store with
+   * @param rmContext RMContext for this configuration store
+   * @throws Exception if initialization fails
+   */
+  public void initializeForFormat(Configuration conf, RMContext rmContext)
+      throws Exception {
+    initialize(conf, conf, rmContext);
+  }
+
+  /**
    * Closes the configuration store, releasing any required resources.
    * @throws IOException on failure to close
    */

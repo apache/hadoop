@@ -1961,7 +1961,7 @@ public class ResourceManager extends CompositeService
     if (scheduler instanceof MutableConfScheduler && isConfigurationMutable) {
       try (YarnConfigurationStore confStore = YarnConfigurationStoreFactory
           .getStore(conf)) {
-        confStore.initialize(conf, conf, rmContext);
+        confStore.initializeForFormat(conf, rmContext);
         confStore.format();
       }
     } else {

@@ -4643,6 +4643,8 @@
       Should the ZK configuration store being formatted while one of the RM
       is in the INIT state, allow retries using this interval in the hope that the store will be
       re-populated with some data soon.
+      It is also the wait between the attempts when the ZK store is formatted
+      concurrently while a ResourceManager initializes it.
     </description>
     <name>yarn.scheduler.configuration.zk-store.read-retry-secs</name>
     <value>3</value>
