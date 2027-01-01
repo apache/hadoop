@@ -1442,6 +1442,19 @@ public class BlockManager implements BlockStatsMXBean {
     return locations;
   }
 
+  /** Report eligible copies for Balancer move checks. */
+  private List<DatanodeStorageInfo> getMovePlacementStorages(BlockInfo block) {
+    final List<DatanodeStorageInfo> locations = getValidLocations(block);
+    final Collection<DatanodeDescriptor> corruptNodes = corruptReplicas.getNodes(block);
+    locations.removeIf(storage -> storage.getState() != State.NORMAL
+        || storage.areBlockContentsStale()
+        || !storage.getDatanodeDescriptor().isInService()
+        || isExcess(storage.getDatanodeDescriptor(), block)
+        || (corruptNodes != null
+            && corruptNodes.contains(storage.getDatanodeDescriptor())));
+    return locations;
+  }
+
   private void createLocatedBlockList(
       LocatedBlockBuilder locatedBlocks,
       final BlockInfo[] blocks,
@@ -4616,7 +4629,9 @@ public class BlockManager implements BlockStatsMXBean {
    * added block is a block group, return its approximate internal block size
    */
   private long addBlock(BlockInfo block, List<BlockWithLocations> results) {
-    final List<DatanodeStorageInfo> locations = getValidLocations(block);
+    final boolean protectPlacement = isEcRackFaultToleranceEnabled(block);
+    final List<DatanodeStorageInfo> locations = protectPlacement
+        ? getMovePlacementStorages(block) : getValidLocations(block);
     if(locations.size() == 0) {
       return 0;
     } else {
@@ -4639,7 +4654,8 @@ public class BlockManager implements BlockStatsMXBean {
               (byte) blockStriped.getStorageBlockIndex(locations.get(i));
         }
         results.add(new StripedBlockWithLocations(blkWithLocs, indices,
-            blockStriped.getDataBlockNum(), blockStriped.getCellSize()));
+            blockStriped.getDataBlockNum(), blockStriped.getCellSize(),
+            blockStriped.getParityBlockNum(), protectPlacement));
         // approximate size
         return block.getNumBytes() / blockStriped.getDataBlockNum();
       }else{

@@ -261,7 +261,9 @@ public class TestPBHelper {
         datanodeUuids, storageIDs, storageTypes);
     if (isStriped) {
       blkLocs = new StripedBlockWithLocations(blkLocs, indices, dataBlkNum,
-          StripedFileTestUtil.getDefaultECPolicy().getCellSize());
+          StripedFileTestUtil.getDefaultECPolicy().getCellSize(),
+          (short) StripedFileTestUtil.getDefaultECPolicy()
+              .getNumParityUnits(), true);
     }
     return blkLocs;
   }
@@ -270,9 +272,38 @@ public class TestPBHelper {
     assertEquals(locs1.getBlock(), locs2.getBlock());
     assertTrue(Arrays.equals(locs1.getStorageIDs(), locs2.getStorageIDs()));
     if (locs1 instanceof StripedBlockWithLocations) {
-      assertTrue(Arrays.equals(((StripedBlockWithLocations) locs1).getIndices(),
-          ((StripedBlockWithLocations) locs2).getIndices()));
+      StripedBlockWithLocations s1 = (StripedBlockWithLocations) locs1;
+      StripedBlockWithLocations s2 = (StripedBlockWithLocations) locs2;
+      assertTrue(Arrays.equals(s1.getIndices(), s2.getIndices()));
+      assertEquals(s1.getDataBlockNum(), s2.getDataBlockNum());
+      assertEquals(s1.getCellSize(), s2.getCellSize());
+      assertEquals(s1.getParityBlockNum(), s2.getParityBlockNum());
+      assertEquals(s1.isEcRackFaultToleranceEnabled(),
+          s2.isEcRackFaultToleranceEnabled());
     }
+  }
+
+  /** A striped block from an older NameNode has no parity count. */
+  @Test
+  public void testConvertStripedBlockWithLocationsWithoutParity() {
+    StripedBlockWithLocations locs = new StripedBlockWithLocations(
+        getBlockWithLocations(1, false), new byte[]{0, 1, 2}, (short) 6,
+        StripedFileTestUtil.getDefaultECPolicy().getCellSize());
+    BlockWithLocationsProto proto = PBHelper.convert(locs);
+    assertFalse(proto.hasParityBlockNum());
+    proto = proto.toBuilder().clearEcRackFaultToleranceEnabled().build();
+    StripedBlockWithLocations locs2 =
+        (StripedBlockWithLocations) PBHelper.convert(proto);
+    assertEquals(0, locs2.getParityBlockNum());
+    assertFalse(locs2.isEcRackFaultToleranceEnabled());
+  }
+
+  @Test
+  public void testConvertStripedBlockWithoutRackProtection() {
+    StripedBlockWithLocations locs = new StripedBlockWithLocations(
+        getBlockWithLocations(1, false), new byte[]{0, 1, 2}, (short) 6,
+        StripedFileTestUtil.getDefaultECPolicy().getCellSize(), (short) 3, false);
+    compare(locs, PBHelper.convert(PBHelper.convert(locs)));
   }
 
   @Test
