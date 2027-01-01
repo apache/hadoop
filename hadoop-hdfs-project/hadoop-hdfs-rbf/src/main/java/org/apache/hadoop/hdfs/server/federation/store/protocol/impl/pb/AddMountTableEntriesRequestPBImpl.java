@@ -77,12 +77,14 @@ public class AddMountTableEntriesRequestPBImpl
 
   @Override
   public void setEntries(List<MountTable> mountTables) {
+    List<MountTableRecordProto> entries = new ArrayList<>();
     for (MountTable mountTable : mountTables) {
       if (mountTable instanceof MountTablePBImpl) {
         MountTablePBImpl mountPB = (MountTablePBImpl) mountTable;
         MountTableRecordProto mountProto = mountPB.getProto();
-        translator.getBuilder().addEntry(mountProto);
+        entries.add(mountProto);
       }
     }
+    translator.getBuilder().clearEntry().addAllEntry(entries);
   }
 }

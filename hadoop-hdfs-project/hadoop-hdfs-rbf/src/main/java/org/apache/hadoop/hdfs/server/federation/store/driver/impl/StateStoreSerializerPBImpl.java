@@ -92,6 +92,10 @@ public final class StateStoreSerializerPBImpl extends StateStoreSerializer {
     return base64Encoded;
   }
 
+  /**
+   * Reads raw protobuf bytes. {@link #serialize(BaseRecord)} writes Base64
+   * text instead, which {@link #deserialize(String, Class)} reads.
+   */
   @Override
   public <T extends BaseRecord> T deserialize(
       byte[] byteArray, Class<T> clazz) throws IOException {

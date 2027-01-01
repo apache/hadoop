@@ -88,12 +88,13 @@ public class GetNamenodeRegistrationsResponsePBImpl
   @Override
   public void setNamenodeMemberships(List<MembershipState> records)
       throws IOException {
+    List<NamenodeMembershipRecordProto> memberships = new ArrayList<>();
     for (MembershipState member : records) {
       if (member instanceof MembershipStatePBImpl) {
         MembershipStatePBImpl memberPB = (MembershipStatePBImpl)member;
-        this.translator.getBuilder().addNamenodeMemberships(
-            memberPB.getProto());
+        memberships.add(memberPB.getProto());
       }
     }
+    this.translator.getBuilder().clearNamenodeMemberships().addAllNamenodeMemberships(memberships);
   }
 }

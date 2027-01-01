@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -32,6 +34,8 @@ import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.retry.RetryNTimes;
 import org.apache.curator.test.TestingServer;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hdfs.federation.protocol.proto.HdfsServerFederationProtos.MountTableRecordProto;
+import org.apache.hadoop.hdfs.protocol.proto.HdfsProtos.QuotaUsageProto;
 import org.apache.hadoop.hdfs.server.federation.router.RBFConfigKeys;
 import org.apache.hadoop.hdfs.server.federation.store.StateStoreUtils;
 import org.apache.hadoop.hdfs.server.federation.store.driver.impl.StateStoreZooKeeperImpl;
@@ -171,6 +175,20 @@ public class TestStateStoreZK extends TestStateStoreDriverBase {
     // test async mode
     stateStoreDriver.setEnableConcurrent(true);
     testGetNullRecord(stateStoreDriver);
+  }
+
+  @Test
+  public void testDeleteRecordMissingRequiredFields() throws Exception {
+    StateStoreDriver driver = getStateStoreDriver();
+    String znode = generateFakeZNode(MountTable.class);
+    byte[] incomplete = MountTableRecordProto.newBuilder().setSrcPath("/incomplete")
+        .setQuota(QuotaUsageProto.newBuilder().setQuota(1).buildPartial())
+        .buildPartial().toByteArray();
+    curatorFramework.create().withMode(CreateMode.PERSISTENT).withACL(null).forPath(znode,
+        Base64.getEncoder().encodeToString(incomplete).getBytes(StandardCharsets.UTF_8));
+
+    assertTrue(driver.get(MountTable.class).getRecords().isEmpty());
+    assertNull(curatorFramework.checkExists().forPath(znode));
   }
 
   @Test
