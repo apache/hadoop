@@ -1495,6 +1495,40 @@ implementation and could take advantage of parallel uploads and possible re-orde
 into the store to maximize throughput.
 
 
+## Extended attributes
+
+An extended attribute (xattr) associates a name and a byte-array value with
+a file or directory. The name includes its namespace, for example
+`user.checksum`. A filesystem may support only a subset of the operations
+below. The default `FileSystem` implementation throws
+`UnsupportedOperationException` for unsupported operations. Applications can
+query the `fs.capability.paths.xattrs` [path capability](pathcapabilities.html).
+
+### Setting an attribute
+
+`setXAttr(Path path, String name, byte[] value, EnumSet<XAttrSetFlag> flag)`
+sets one attribute. The flags determine how the operation handles an existing
+attribute of the same name.
+
+| Flags | Attribute absent | Attribute present |
+|-------|------------------|-------------------|
+| `CREATE` | Create it | Throw `IOException` |
+| `REPLACE` | Throw `IOException` | Replace its value |
+| `CREATE` and `REPLACE` | Create it | Replace its value |
+
+At least one flag is required. The overload
+`setXAttr(Path path, String name, byte[] value)` supplies both flags.
+
+### Reading and removing attributes
+
+| Operation | Result |
+|-----------|--------|
+| `getXAttr(Path path, String name)` | Returns the value of one named attribute. |
+| `getXAttrs(Path path)` | Returns a map of attribute names to values visible to the caller. |
+| `getXAttrs(Path path, List<String> names)` | Retrieves name/value pairs for the requested attributes, subject to the caller's permissions. |
+| `listXAttrs(Path path)` | Returns the attribute names visible to the caller. |
+| `removeXAttr(Path path, String name)` | Removes the named attribute from the file or directory. |
+
 ## <a name="RemoteIterator"></a> interface `RemoteIterator`
 
 The `RemoteIterator` interface is used as a remote-access equivalent
