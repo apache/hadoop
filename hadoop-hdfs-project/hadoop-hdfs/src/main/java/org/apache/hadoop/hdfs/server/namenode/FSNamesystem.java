@@ -513,6 +513,8 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
   private final boolean isStoragePolicySuperuserOnly;
   private final UserGroupInformation fsOwner;
   private final String supergroup;
+  private final boolean standbyReadsEnabled;
+  private final long standbyReadCatchupTimeoutMs;
   private final boolean standbyShouldCheckpoint;
   private final boolean isSnapshotTrashRootEnabled;
   private final int snapshotDiffReportLimit;
@@ -1002,6 +1004,15 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
 
       this.dtpReplaceDatanodeOnFailure = ReplaceDatanodeOnFailure.get(conf);
       
+      this.standbyReadsEnabled = conf.getBoolean(
+          DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_ENABLED_KEY,
+          DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_ENABLED_DEFAULT);
+      this.standbyReadCatchupTimeoutMs = conf.getTimeDuration(
+          DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_CATCHUP_TIMEOUT_KEY,
+          DFSConfigKeys.DFS_NAMENODE_STANDBY_READS_CATCHUP_TIMEOUT_DEFAULT,
+          TimeUnit.MILLISECONDS);
+      Preconditions.checkArgument(!standbyReadsEnabled || standbyReadCatchupTimeoutMs > 0,
+          "Standby read catch-up timeout must be positive");
       this.standbyShouldCheckpoint = conf.getBoolean(
           DFS_HA_STANDBY_CHECKPOINTS_KEY, DFS_HA_STANDBY_CHECKPOINTS_DEFAULT);
       // # edit autoroll threshold is a multiple of the checkpoint threshold 
@@ -1673,6 +1684,18 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     }
   }
 
+  /**
+   * Token authentication precedes RPC state alignment. A readable Standby may
+   * look up a token here, but its secret manager must still validate it. This
+   * permission does not grant an uncoordinated namespace read.
+   */
+  public void checkTokenReadAllowed() throws StandbyException {
+    if (standbyReadsEnabled && getState() == STANDBY) {
+      return;
+    }
+    checkOperation(OperationCategory.READ);
+  }
+
   public void checkOperation(OperationCategory op) throws StandbyException {
     if (haContext != null) {
       // null in some unit tests
@@ -2258,15 +2281,14 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
               SafeModeException se = newSafemodeException(
                   "Zero blocklocations for " + srcArg);
               if (haEnabled && haContext != null &&
-                  (haContext.getState().getServiceState() == ACTIVE ||
-                      haContext.getState().getServiceState() == OBSERVER)) {
+                  (haContext.getState().getServiceState() == ACTIVE || isReadReplica())) {
                 throw new RetriableException(se);
               } else {
                 throw se;
               }
             }
           }
-        } else if (isObserver()) {
+        } else if (isReadReplica()) {
           checkBlockLocationsWhenObserver(res.blocks, srcArg);
         }
       } finally {
@@ -3552,7 +3574,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       logAuditEvent(false, operationName, src);
       throw e;
     }
-    if (needLocation && isObserver() && stat instanceof HdfsLocatedFileStatus) {
+    if (needLocation && isReadReplica() && stat instanceof HdfsLocatedFileStatus) {
       LocatedBlocks lbs = ((HdfsLocatedFileStatus) stat).getLocatedBlocks();
       checkBlockLocationsWhenObserver(lbs, src);
     }
@@ -4284,7 +4306,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
       logAuditEvent(false, operationName, src);
       throw e;
     }
-    if (dl != null && needLocation && isObserver()) {
+    if (dl != null && needLocation && isReadReplica()) {
       for (HdfsFileStatus fs : dl.getPartialListing()) {
         if (fs instanceof HdfsLocatedFileStatus) {
           LocatedBlocks lbs = ((HdfsLocatedFileStatus) fs).getLocatedBlocks();
@@ -4363,7 +4385,7 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
           if (dirListing == null) {
             throw new FileNotFoundException("Path " + src + " does not exist");
           }
-          if (needLocation && isObserver()) {
+          if (needLocation && isReadReplica()) {
             for (HdfsFileStatus fs : dirListing.getPartialListing()) {
               if (fs instanceof HdfsLocatedFileStatus) {
                 LocatedBlocks lbs = ((HdfsLocatedFileStatus) fs).getLocatedBlocks();
@@ -9285,8 +9307,16 @@ public class FSNamesystem implements Namesystem, FSNamesystemMBean,
     }
   }
 
-  private boolean isObserver() {
-    return haEnabled && haContext != null && haContext.getState().getServiceState() == OBSERVER;
+  boolean isReadReplica() {
+    return haEnabled && haContext != null && haContext.getState() != null &&
+        (haContext.getState().getServiceState() == OBSERVER ||
+            (standbyReadsEnabled &&
+                haContext.getState().getServiceState() == STANDBY));
+  }
+
+  long getStandbyReadCatchupTimeoutMs() {
+    return standbyReadsEnabled && getState() == STANDBY
+        ? standbyReadCatchupTimeoutMs : 0;
   }
 
   private void checkBlockLocationsWhenObserver(LocatedBlocks blocks, String src)

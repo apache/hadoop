@@ -127,14 +127,22 @@ class GlobalStateIdContext implements AlignmentContext {
   @Override
   public long receiveRequestState(RpcRequestHeaderProto header,
       long clientWaitTime) throws IOException {
+    if (HAServiceState.STANDBY.equals(namesystem.getState()) &&
+        !namesystem.isReadReplica()) {
+      // Reject before queue alignment: an ordinary Standby cannot serve the
+      // request, even if it later catches up to the client's state ID.
+      namesystem.checkOperation(NameNode.OperationCategory.READ);
+    }
     if (!header.hasStateId() &&
-        HAServiceState.OBSERVER.equals(namesystem.getState())) {
+        namesystem.isReadReplica()) {
       // This could happen if client configured with non-observer proxy provider
       // (e.g., ConfiguredFailoverProxyProvider) is accessing a cluster with
       // observers. In this case, we should let the client failover to the
       // active node, rather than potentially serving stale result (client
       // stateId is 0 if not set).
-      throw new StandbyException("Observer Node received request without "
+      String replica = HAServiceState.STANDBY.equals(namesystem.getState())
+          ? "Standby read replica" : "Observer Node";
+      throw new StandbyException(replica + " received request without "
           + "stateId. This mostly likely is because client is not configured "
           + "with " + ObserverReadProxyProvider.class.getSimpleName());
     }
@@ -151,7 +159,7 @@ class GlobalStateIdContext implements AlignmentContext {
           clientStateId, serverStateId);
       return serverStateId;
     }
-    if (HAServiceState.OBSERVER.equals(namesystem.getState()) &&
+    if (namesystem.isReadReplica() &&
         clientStateId - serverStateId >
         ESTIMATED_TRANSACTIONS_PER_SECOND
             * TimeUnit.MILLISECONDS.toSeconds(clientWaitTime)
@@ -161,6 +169,11 @@ class GlobalStateIdContext implements AlignmentContext {
               + serverStateId + " clientStateId = " + clientStateId);
     }
     return clientStateId;
+  }
+
+  @Override
+  public long getStateAlignmentWaitTimeoutMs() {
+    return namesystem.getStandbyReadCatchupTimeoutMs();
   }
 
   @Override

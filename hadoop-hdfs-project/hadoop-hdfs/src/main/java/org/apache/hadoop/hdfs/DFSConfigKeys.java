@@ -1729,6 +1729,13 @@ public class DFSConfigKeys extends CommonConfigurationKeys {
       "dfs.namenode.send.qop.enabled";
   public static final boolean DFS_NAMENODE_SEND_QOP_ENABLED_DEFAULT = false;
 
+  public static final String DFS_NAMENODE_STANDBY_READS_ENABLED_KEY =
+      "dfs.namenode.standby.reads.enabled";
+  public static final boolean DFS_NAMENODE_STANDBY_READS_ENABLED_DEFAULT = false;
+  public static final String DFS_NAMENODE_STANDBY_READS_CATCHUP_TIMEOUT_KEY =
+      "dfs.namenode.standby.reads.catchup.timeout";
+  public static final long DFS_NAMENODE_STANDBY_READS_CATCHUP_TIMEOUT_DEFAULT = 1000L;
+
   public static final String DFS_NAMENODE_STATE_CONTEXT_ENABLED_KEY =
       "dfs.namenode.state.context.enabled";
   public static final boolean DFS_NAMENODE_STATE_CONTEXT_ENABLED_DEFAULT = false;

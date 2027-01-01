@@ -93,4 +93,13 @@ public interface AlignmentContext {
    * @return true if this method is async, false otherwise.
    */
   boolean isCoordinatedCall(String protocolName, String method);
+
+  /**
+   * Maximum time a coordinated call can wait for server state alignment.
+   * Zero retains the existing unlimited alignment wait.
+   * @return timeout in milliseconds, or zero to disable the deadline
+   */
+  default long getStateAlignmentWaitTimeoutMs() {
+    return 0;
+  }
 }
