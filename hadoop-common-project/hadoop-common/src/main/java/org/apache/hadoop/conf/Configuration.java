@@ -100,6 +100,7 @@ import org.apache.hadoop.security.alias.CredentialProvider;
 import org.apache.hadoop.security.alias.CredentialProvider.CredentialEntry;
 import org.apache.hadoop.security.alias.CredentialProviderFactory;
 import org.apache.hadoop.thirdparty.com.google.common.base.Strings;
+import org.apache.hadoop.thirdparty.com.google.common.net.InetAddresses;
 import org.apache.hadoop.util.ConfigurationHelper;
 import org.apache.hadoop.util.Preconditions;
 import org.apache.hadoop.util.ReflectionUtils;
@@ -2532,10 +2533,16 @@ public class Configuration implements Iterable<Map.Entry<String,String>>,
     InetSocketAddress bindAddr = getSocketAddr(
       addressProperty, defaultAddressValue, defaultPort);
 
-    final String host = get(hostProperty);
+    String host = get(hostProperty);
 
     if (host == null || host.isEmpty()) {
       return bindAddr;
+    }
+
+    host = host.trim();
+    // A bare IPv6 literal such as "::" is not a valid URI authority, so bracket it.
+    if (host.contains(":") && InetAddresses.isInetAddress(host)) {
+      host = "[" + host + "]";
     }
 
     return NetUtils.createSocketAddr(
