@@ -1378,6 +1378,68 @@ public class DatanodeManager {
     }
   }
 
+  /**
+   * Refresh the network location of a datanode: drop its cached mapping,
+   * resolve it again and, if it changed, move the datanode in the
+   * network topology.
+   * @param ipAddr the IP address or the host name of the datanode to refresh
+   * @return true if refresh is successful, false otherwise.
+   */
+  public boolean refreshTopology(final String ipAddr) {
+    // 1. Find the datanode by IP address or host name.
+    DatanodeDescriptor datanode = null;
+    synchronized (this) {
+      for (DatanodeDescriptor dn : datanodeMap.values()) {
+        if (dn.getIpAddr().equals(ipAddr)
+            || dn.getHostName().equalsIgnoreCase(ipAddr)) {
+          datanode = dn;
+          break;
+        }
+      }
+    }
+    if (datanode == null) {
+      LOG.warn("refreshTopology: no registered datanode for {}", ipAddr);
+      return false;
+    }
+
+    // 2. Reload DNS to switch mapping.
+    // CachedDNSToSwitchMapping is keyed by IP, so drop both IP and host name.
+    LOG.info("refreshTopology: {} ({}) ...",
+        datanode.getIpAddr(), datanode.getHostName());
+    dnsToSwitchMapping.reloadCachedMappings(
+        Arrays.asList(datanode.getIpAddr(), datanode.getHostName()));
+
+    // 3. Update network topology
+    String oldNetWorkLocation = datanode.getNetworkLocation();
+    String newNetWorkLocation;
+    try {
+      newNetWorkLocation = resolveNetworkLocation(datanode);
+    } catch (UnresolvedTopologyException ute) {
+      LOG.error(ute.getMessage());
+      return false;
+    }
+    if (!oldNetWorkLocation.equals(newNetWorkLocation)) {
+      namesystem.writeLock(RwLockMode.BM);
+      try {
+        // This datanode's network location changes.
+        // 1. Remove the old network location in NetworkTopology.
+        // 2. Set datanode's network location to the new one.
+        // 3. Add the updated datanode into the NetworkTopology.
+        networktopology.remove(datanode);
+        datanode.setNetworkLocation(newNetWorkLocation);
+        networktopology.add(datanode);
+        // Same as when a datanode is added: a formerly single-rack cluster
+        // may have become multi-rack.
+        checkIfClusterIsNowMultiRack(datanode);
+      } finally {
+        namesystem.writeUnlock(RwLockMode.BM, "refreshTopology");
+      }
+      LOG.info("refreshTopology: {} moved from {} to {}",
+          datanode.getHostName(), oldNetWorkLocation, newNetWorkLocation);
+    }
+    return true;
+  }
+
   /** Reread include/exclude files. */
   private void refreshHostsReader(Configuration conf) throws IOException {
     // Reread the conf to get dfs.hosts and dfs.hosts.exclude filenames.

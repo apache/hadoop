@@ -164,6 +164,8 @@ import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.Recove
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RecoverLeaseResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RefreshNodesRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RefreshNodesResponseProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RefreshTopologyRequestProto;
+import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RefreshTopologyResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RemoveCacheDirectiveRequestProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RemoveCacheDirectiveResponseProto;
 import org.apache.hadoop.hdfs.protocol.proto.ClientNamenodeProtocolProtos.RemoveCachePoolRequestProto;
@@ -760,6 +762,16 @@ public class RouterClientNamenodeProtocolServerSideTranslatorPB
       server.refreshNodes();
       return null;
     }, result -> VOID_REFRESHNODES_RESPONSE);
+    return null;
+  }
+
+  @Override
+  public RefreshTopologyResponseProto refreshTopology(
+      RpcController controller,
+      RefreshTopologyRequestProto request) {
+    asyncRouterServer(() -> server.refreshTopology(request.getIpAddr()),
+        result -> RefreshTopologyResponseProto.newBuilder().setResult(result)
+            .build());
     return null;
   }
 

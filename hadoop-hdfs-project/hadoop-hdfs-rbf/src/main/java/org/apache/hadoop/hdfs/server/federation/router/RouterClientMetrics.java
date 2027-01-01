@@ -78,6 +78,7 @@ public class RouterClientMetrics {
   @Metric private MutableCounterLong saveNamespaceOps;
   @Metric private MutableCounterLong rollEditsOps;
   @Metric private MutableCounterLong refreshNodesOps;
+  @Metric private MutableCounterLong refreshTopologyOps;
   @Metric private MutableCounterLong finalizeUpgradeOps;
   @Metric private MutableCounterLong upgradeStatusOps;
   @Metric private MutableCounterLong rollingUpgradeOps;
@@ -167,6 +168,7 @@ public class RouterClientMetrics {
   @Metric private MutableCounterLong concurrentSaveNamespaceOps;
   @Metric private MutableCounterLong concurrentRollEditsOps;
   @Metric private MutableCounterLong concurrentRefreshNodesOps;
+  @Metric private MutableCounterLong concurrentRefreshTopologyOps;
   @Metric private MutableCounterLong concurrentFinalizeUpgradeOps;
   @Metric private MutableCounterLong concurrentRollingUpgradeOps;
   @Metric private MutableCounterLong concurrentMetaSaveOps;
@@ -322,6 +324,9 @@ public class RouterClientMetrics {
       break;
     case "refreshNodes":
       refreshNodesOps.incr();
+      break;
+    case "refreshTopology":
+      refreshTopologyOps.incr();
       break;
     case "finalizeUpgrade":
       finalizeUpgradeOps.incr();
@@ -591,6 +596,9 @@ public class RouterClientMetrics {
       break;
     case "refreshNodes":
       concurrentRefreshNodesOps.incr();
+      break;
+    case "refreshTopology":
+      concurrentRefreshTopologyOps.incr();
       break;
     case "finalizeUpgrade":
       concurrentFinalizeUpgradeOps.incr();

@@ -370,6 +370,7 @@ Usage:
         hdfs dfsadmin [-rollEdits]
         hdfs dfsadmin [-restoreFailedStorage true |false |check]
         hdfs dfsadmin [-refreshNodes]
+        hdfs dfsadmin [-refreshTopology <ipAddr|hostname>]
         hdfs dfsadmin [-setQuota <quota> <dirname>...<dirname>]
         hdfs dfsadmin [-clrQuota <dirname>...<dirname>]
         hdfs dfsadmin [-setSpaceQuota <quota> [-storageType <storagetype>] <dirname>...<dirname>]
@@ -409,6 +410,7 @@ Usage:
 | `-rollEdits` | Rolls the edit log on the active NameNode. |
 | `-restoreFailedStorage` true\|false\|check | This option will turn on/off automatic attempt to restore failed storage replicas. If a failed storage becomes available again the system will attempt to restore edits and/or fsimage during checkpoint. 'check' option will return current setting. |
 | `-refreshNodes` | Re-read the hosts and exclude files to update the set of Datanodes that are allowed to connect to the Namenode and those that should be decommissioned or recommissioned. |
+| `-refreshTopology` \<ipAddr\|hostname\> | Drop the cached network location (rack) of the given Datanode, resolve it again and, if it changed, move the Datanode to the new location in the network topology of the Namenode. For an HA nameservice the request is sent to every Namenode. Existing block replicas are not moved. |
 | `-setQuota` \<quota\> \<dirname\>...\<dirname\> | See [HDFS Quotas Guide](../hadoop-hdfs/HdfsQuotaAdminGuide.html#Administrative_Commands) for the detail. |
 | `-clrQuota` \<dirname\>...\<dirname\> | See [HDFS Quotas Guide](../hadoop-hdfs/HdfsQuotaAdminGuide.html#Administrative_Commands) for the detail. |
 | `-setSpaceQuota` \<quota\> `[-storageType <storagetype>]` \<dirname\>...\<dirname\> | See [HDFS Quotas Guide](../hadoop-hdfs/HdfsQuotaAdminGuide.html#Administrative_Commands) for the detail. |
