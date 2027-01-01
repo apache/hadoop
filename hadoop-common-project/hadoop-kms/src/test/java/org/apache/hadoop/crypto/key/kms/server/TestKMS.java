@@ -33,6 +33,10 @@ import org.apache.hadoop.crypto.key.kms.KMSClientProvider;
 import org.apache.hadoop.crypto.key.kms.KMSDelegationToken;
 import org.apache.hadoop.crypto.key.kms.LoadBalancingKMSClientProvider;
 import org.apache.hadoop.crypto.key.kms.ValueQueue;
+import org.apache.hadoop.security.authentication.client.AuthenticationException;
+import org.apache.hadoop.security.authentication.server.AuthenticationToken;
+import org.apache.hadoop.security.authentication.util.SignerException;
+import org.apache.hadoop.security.token.delegation.web.PseudoDelegationTokenAuthenticationHandler;
 import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.Text;
@@ -61,6 +65,8 @@ import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.security.auth.login.AppConfigurationEntry;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -91,6 +97,8 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -103,6 +111,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
@@ -1431,6 +1440,144 @@ public class TestKMS {
             return null;
           }
         });
+  }
+
+  /**
+   * Refuses one request, once armed, with the reason an invalid signature
+   * produces, so that a test can drive the branch of KMSClientProvider's retry
+   * that reads it.
+   * <p>
+   * The refusal is thrown from managementOperation rather than from
+   * authenticate because authenticate is reached only by a request that
+   * carries no valid token, and such a request is answered 401, not 403. An
+   * AuthenticationException out of managementOperation is what makes
+   * AuthenticationFilter answer 403 - with the reason in the body only.
+   */
+  public static class FailWhenArmedAuthenticationHandler
+      extends PseudoDelegationTokenAuthenticationHandler {
+
+    private static final AtomicBoolean ARMED = new AtomicBoolean();
+    private static final AtomicInteger REFUSALS = new AtomicInteger();
+
+    @Override
+    public boolean managementOperation(AuthenticationToken token,
+        HttpServletRequest request, HttpServletResponse response)
+        throws IOException, AuthenticationException {
+      if (ARMED.compareAndSet(true, false)) {
+        REFUSALS.incrementAndGet();
+        throw new AuthenticationException(
+            new SignerException("Invalid signature"));
+      }
+      return super.managementOperation(token, request, response);
+    }
+  }
+
+  @Test
+  public void testKMSAuthFailureRetryOn403() throws Exception {
+    // The reason for a refusal reaches the client in the response body, not in
+    // the HTTP reason phrase: Jetty 12 sends only the canonical phrase. A
+    // client that reads only the phrase sees "Forbidden", fails to recognise
+    // an authentication failure, and gives up without re-authenticating.
+    Configuration conf = new Configuration();
+    File confDir = getTestDir();
+    conf = createBaseKMSConf(confDir, conf);
+    conf.set("hadoop.kms.authentication.type",
+        FailWhenArmedAuthenticationHandler.class.getName());
+    conf.set(KeyAuthorizationKeyProvider.KEY_ACL + "k1.ALL", "*");
+    conf.set(KeyAuthorizationKeyProvider.KEY_ACL + "k2.ALL", "*");
+    writeConf(confDir, conf);
+    FailWhenArmedAuthenticationHandler.ARMED.set(false);
+    FailWhenArmedAuthenticationHandler.REFUSALS.set(0);
+
+    runServer(null, null, confDir, new KMSCallable<Void>() {
+      @Override
+      public Void call() throws Exception {
+        final Configuration conf = new Configuration();
+        conf.setInt(KeyProvider.DEFAULT_BITLENGTH_NAME, 128);
+        final URI uri = createKMSUri(getKMSUrl());
+        KeyProvider kp = createProvider(uri, conf);
+        // Establish a token first, so the refusal below is the only thing
+        // standing between the client and a successful call.
+        kp.createKey("k1", new KeyProvider.Options(conf));
+
+        FailWhenArmedAuthenticationHandler.ARMED.set(true);
+        // Succeeds only if the 403 was recognised and the call retried.
+        kp.createKey("k2", new KeyProvider.Options(conf));
+        assertEquals(1, FailWhenArmedAuthenticationHandler.REFUSALS.get(),
+            "the armed request should have been refused exactly once");
+        return null;
+      }
+    });
+  }
+
+  /**
+   * Refuses one request, once armed, with a reason that matches none of the
+   * texts KMSClientProvider re-authenticates on - the "Authentication
+   * required" AuthenticationFilter answers a 403 with when it has no
+   * exception text to report. Pins the corner where the 403 error page is
+   * consumed while the client looks for a marker, yet the reason must still
+   * reach the caller: the JDK does not serve the error stream twice.
+   */
+  public static class FailWhenArmedMarkerlessAuthenticationHandler
+      extends PseudoDelegationTokenAuthenticationHandler {
+
+    private static final AtomicBoolean ARMED = new AtomicBoolean();
+    private static final AtomicInteger REFUSALS = new AtomicInteger();
+
+    @Override
+    public boolean managementOperation(AuthenticationToken token,
+        HttpServletRequest request, HttpServletResponse response)
+        throws IOException, AuthenticationException {
+      if (ARMED.compareAndSet(true, false)) {
+        REFUSALS.incrementAndGet();
+        throw new AuthenticationException("Authentication required");
+      }
+      return super.managementOperation(token, request, response);
+    }
+  }
+
+  @Test
+  public void testKMSAuthFailureNoRetryOnMarkerless403() throws Exception {
+    // A 403 whose reason matches none of the texts worth re-authenticating
+    // for is not retried. Its reason must still reach the caller even though
+    // the error page was already read while the client looked for a marker:
+    // reading the closed error stream again fails and would bury the reason.
+    Configuration conf = new Configuration();
+    File confDir = getTestDir();
+    conf = createBaseKMSConf(confDir, conf);
+    conf.set("hadoop.kms.authentication.type",
+        FailWhenArmedMarkerlessAuthenticationHandler.class.getName());
+    conf.set(KeyAuthorizationKeyProvider.KEY_ACL + "k1.ALL", "*");
+    conf.set(KeyAuthorizationKeyProvider.KEY_ACL + "k2.ALL", "*");
+    writeConf(confDir, conf);
+    FailWhenArmedMarkerlessAuthenticationHandler.ARMED.set(false);
+    FailWhenArmedMarkerlessAuthenticationHandler.REFUSALS.set(0);
+
+    runServer(null, null, confDir, new KMSCallable<Void>() {
+      @Override
+      public Void call() throws Exception {
+        final Configuration conf = new Configuration();
+        conf.setInt(KeyProvider.DEFAULT_BITLENGTH_NAME, 128);
+        final URI uri = createKMSUri(getKMSUrl());
+        KeyProvider kp = createProvider(uri, conf);
+        // Establish a token first, so the refusal below is the only thing
+        // standing between the client and a successful call.
+        kp.createKey("k1", new KeyProvider.Options(conf));
+
+        FailWhenArmedMarkerlessAuthenticationHandler.ARMED.set(true);
+        IOException failure = assertThrows(IOException.class,
+            () -> kp.createKey("k2", new KeyProvider.Options(conf)));
+        assertEquals(1,
+            FailWhenArmedMarkerlessAuthenticationHandler.REFUSALS.get(),
+            "the armed request should have been refused exactly once");
+        assertTrue(failure.getMessage().contains("Authentication required"),
+            "the reason read from the response body: " + failure.getMessage());
+        assertFalse(failure.getMessage().contains("stream is closed"),
+            "no second read of the closed error stream: "
+            + failure.getMessage());
+        return null;
+      }
+    });
   }
 
   @Test
