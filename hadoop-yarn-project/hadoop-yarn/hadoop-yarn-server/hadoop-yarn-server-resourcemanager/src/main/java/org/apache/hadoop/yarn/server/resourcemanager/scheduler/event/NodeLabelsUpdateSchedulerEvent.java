@@ -25,13 +25,24 @@ import org.apache.hadoop.yarn.api.records.NodeId;
 
 public class NodeLabelsUpdateSchedulerEvent extends SchedulerEvent {
   private Map<NodeId, Set<String>> nodeToLabels;
+  private final boolean fromAddNode;
 
   public NodeLabelsUpdateSchedulerEvent(Map<NodeId, Set<String>> nodeToLabels) {
+    this(nodeToLabels, false);
+  }
+
+  public NodeLabelsUpdateSchedulerEvent(Map<NodeId, Set<String>> nodeToLabels,
+      boolean fromAddNode) {
     super(SchedulerEventType.NODE_LABELS_UPDATE);
     this.nodeToLabels = nodeToLabels;
+    this.fromAddNode = fromAddNode;
   }
   
   public Map<NodeId, Set<String>> getUpdatedNodeToLabels() {
     return nodeToLabels;
+  }
+
+  public boolean isFromAddNode() {
+    return fromAddNode;
   }
 }

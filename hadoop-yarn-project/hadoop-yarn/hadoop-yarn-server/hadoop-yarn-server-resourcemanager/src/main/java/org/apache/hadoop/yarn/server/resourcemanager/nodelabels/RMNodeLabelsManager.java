@@ -227,6 +227,19 @@ public class RMNodeLabelsManager extends CommonNodeLabelsManager {
    * will update running nodes resource
    */
   public void activateNode(NodeId nodeId, Resource resource) {
+    activateNode(nodeId, resource, false);
+  }
+
+  /**
+   * Activate a node and update label resource accounting.
+   *
+   * @param nodeId node to activate
+   * @param resource resources of the node
+   * @param fromAddNode whether the scheduler refreshes queue resources as part
+   *     of adding this node
+   */
+  public void activateNode(NodeId nodeId, Resource resource,
+      boolean fromAddNode) {
     writeLock.lock();
     try {
       // save if we have a node before
@@ -259,7 +272,7 @@ public class RMNodeLabelsManager extends CommonNodeLabelsManager {
       // get the node after edition
       Map<String, Host> after = cloneNodeMap(ImmutableSet.of(nodeId));
       
-      updateResourceMappings(before, after);
+      updateResourceMappings(before, after, fromAddNode);
     } finally {
       writeLock.unlock();
     }
@@ -422,9 +435,14 @@ public class RMNodeLabelsManager extends CommonNodeLabelsManager {
     return map;
   }
 
-  @SuppressWarnings("unchecked")
   private void updateResourceMappings(Map<String, Host> before,
       Map<String, Host> after) {
+    updateResourceMappings(before, after, false);
+  }
+
+  @SuppressWarnings("unchecked")
+  private void updateResourceMappings(Map<String, Host> before,
+      Map<String, Host> after, boolean fromAddNode) {
     // Get NMs in before only
     Set<NodeId> allNMs = new HashSet<NodeId>();
     for (Entry<String, Host> entry : before.entrySet()) {
@@ -508,7 +526,7 @@ public class RMNodeLabelsManager extends CommonNodeLabelsManager {
     // Notify RM
     if (rmContext != null && rmContext.getDispatcher() != null) {
       rmContext.getDispatcher().getEventHandler().handle(
-          new NodeLabelsUpdateSchedulerEvent(newNodeToLabelsMap));
+          new NodeLabelsUpdateSchedulerEvent(newNodeToLabelsMap, fromAddNode));
     }
   }
   

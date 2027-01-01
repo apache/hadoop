@@ -21,6 +21,10 @@ package org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -56,6 +60,8 @@ import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ResourceInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.apache.hadoop.thirdparty.com.google.common.collect.ImmutableMap;
 import org.apache.hadoop.thirdparty.com.google.common.collect.ImmutableSet;
@@ -916,6 +922,46 @@ public class TestCapacitySchedulerNodeLabelUpdate {
       Thread.sleep(100);
     }
     return size;
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "x"})
+  @Timeout(value = 60)
+  public void testNodeAdditionRefreshesQueueResourcesOnce(String label)
+      throws Exception {
+    mgr.addToCluserNodeLabelsWithDefaultExclusivity(toSet("x", "y"));
+    NodeId nodeId = NodeId.newInstance("h1", 1234);
+    if (!label.isEmpty()) {
+      mgr.addLabelsToNode(ImmutableMap.of(nodeId, toSet(label)));
+    }
+
+    try (MockRM rm = new MockRM(getConfigurationWithQueueLabels(conf)) {
+      @Override
+      public RMNodeLabelsManager createNodeLabelManager() {
+        return mgr;
+      }
+    }) {
+      rm.start();
+      CapacityScheduler cs = (CapacityScheduler) rm.getResourceScheduler();
+      CSQueue rootQueue = spy(cs.getRootQueue());
+      cs.getCapacitySchedulerQueueManager().setRootQueue(rootQueue);
+
+      rm.registerNode("h1:1234", 4 * GB);
+      rm.drainEvents();
+
+      verify(rootQueue).updateClusterResource(any(), any());
+      assertEquals(label, cs.getSchedulerNode(nodeId).getPartition());
+      assertEquals(4 * GB,
+          cs.getQueue("a").getEffectiveCapacity(label).getMemorySize());
+
+      mgr.replaceLabelsOnNode(ImmutableMap.of(nodeId, toSet("y")));
+      rm.drainEvents();
+
+      verify(rootQueue, times(2)).updateClusterResource(any(), any());
+      assertEquals("y", cs.getSchedulerNode(nodeId).getPartition());
+      assertEquals(4 * GB,
+          cs.getQueue("a").getEffectiveCapacity("y").getMemorySize());
+    }
   }
 
   @Test
