@@ -48,6 +48,7 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdfs.BlockReader;
 import org.apache.hadoop.hdfs.DFSConfigKeys;
+import org.apache.hadoop.hdfs.DFSOutputStream;
 import org.apache.hadoop.hdfs.DFSTestUtil;
 import org.apache.hadoop.hdfs.DistributedFileSystem;
 import org.apache.hadoop.hdfs.HdfsConfiguration;
@@ -1033,6 +1034,40 @@ public class TestFsDatasetImpl {
     // Verify if volume can be removed safely when there
     // are read/write operation in-progress
     volRemoveCompletedLatch.await();
+  }
+
+  @Test
+  @Timeout(60)
+  public void testInvalidateRbwReleasesVolumeReference() throws Exception {
+    Configuration config = new HdfsConfiguration();
+    // The block scanner would otherwise hold its own volume reference.
+    config.setLong(DFS_DATANODE_SCAN_PERIOD_HOURS_KEY, -1);
+    try (MiniDFSCluster cluster = new MiniDFSCluster.Builder(config)
+        .numDataNodes(1).build()) {
+      cluster.waitActive();
+      FsDatasetImpl ds = (FsDatasetImpl) cluster.getDataNodes().get(0).getFSDataset();
+      FileSystem fs = cluster.getFileSystem();
+      Path path = new Path("/testInvalidateRbw");
+      FSDataOutputStream out = fs.create(path, (short) 1);
+      try {
+        out.write(1);
+        out.hflush();
+        ExtendedBlock block = DFSTestUtil.getFirstBlock(fs, path);
+        assertTrue(ds.isValidRbw(block));
+        FsVolumeImpl volume = ds.getVolume(block);
+        assertTrue(volume.getReferenceCount() > 0);
+
+        ds.invalidate(block.getBlockPoolId(), new Block[]{block.getLocalBlock()});
+        GenericTestUtils.waitFor(() -> ds.getPendingAsyncDeletions() == 0, 100, 10000);
+        assertNull(ds.getVolume(block));
+
+        // The writer must release its volume reference even with the stream open.
+        GenericTestUtils.waitFor(() -> volume.getReferenceCount() == 0, 100, 10000,
+            "The invalidated RBW writer did not release its volume reference");
+      } finally {
+        DFSTestUtil.abortStream((DFSOutputStream) out.getWrappedStream());
+      }
+    }
   }
 
   /**

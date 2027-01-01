@@ -2573,7 +2573,9 @@ class FsDatasetImpl implements FsDatasetSpi<FsVolumeImpl> {
       }
       datanode.getMetrics().incrBlocksRemoved(1);
       if (removing instanceof ReplicaInPipeline) {
-        ((ReplicaInPipeline) removing).releaseAllBytesReserved();
+        ReplicaInPipeline replica = (ReplicaInPipeline) removing;
+        replica.releaseAllBytesReserved();
+        replica.interruptThread();
       }
     }
 
