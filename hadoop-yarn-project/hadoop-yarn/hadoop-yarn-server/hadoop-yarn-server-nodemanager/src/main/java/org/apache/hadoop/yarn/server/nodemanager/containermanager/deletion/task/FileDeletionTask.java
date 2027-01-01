@@ -101,7 +101,10 @@ public class FileDeletionTask extends DeletionTask implements Runnable {
       if (baseDirs == null || baseDirs.size() == 0) {
         LOG.debug("NM deleting absolute path : {}", subDir);
         try {
-          lfs.delete(subDir, true);
+          if (!lfs.delete(subDir, true) && lfs.util().exists(subDir)) {
+            error = true;
+            LOG.warn("Failed to delete {}", subDir);
+          }
         } catch (IOException e) {
           error = true;
           LOG.warn("Failed to delete " + subDir);
@@ -111,7 +114,10 @@ public class FileDeletionTask extends DeletionTask implements Runnable {
           Path del = subDir == null? baseDir : new Path(baseDir, subDir);
           LOG.debug("NM deleting path : {}", del);
           try {
-            lfs.delete(del, true);
+            if (!lfs.delete(del, true) && lfs.util().exists(del)) {
+              error = true;
+              LOG.warn("Failed to delete {}", del);
+            }
           } catch (IOException e) {
             error = true;
             LOG.warn("Failed to delete " + subDir);
