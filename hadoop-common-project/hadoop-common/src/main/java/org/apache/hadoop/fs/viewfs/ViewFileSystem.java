@@ -126,25 +126,43 @@ public class ViewFileSystem extends FileSystem {
       this.fsCreator = fsCreator;
     }
 
-    // computeIfAbsent() does not support a mapping function which throws IOException.
-    // Wrap fsCreator.getNewInstance() to not throw IOException and return null instead.
-    FileSystem getNewFileSystem(URI uri, Configuration config) {
-      try {
-        return fsCreator.getNewInstance(uri, config);
-      } catch (IOException e) {
-        LOG.error("Failed to create new FileSystem instance for " + uri, e);
-        return null;
-      }
-    }
-
+    /**
+     * Returns the cached child filesystem for the given URI, creating it on a
+     * cache miss.
+     *
+     * <p>The instance is created outside the map on purpose.
+     * {@link FsGetter#getNewInstance} calls {@code FileSystem#newInstance},
+     * which enters the global {@code FileSystem.CACHE} monitor and can block
+     * for seconds while connecting to the target filesystem. Running that call
+     * from a {@code computeIfAbsent} mapping function holds the map bin while
+     * it runs, and {@code ConcurrentHashMap#clear()} synchronizes on the same
+     * bin heads. A concurrent {@code FileSystem.CACHE#closeAll} teardown, which
+     * holds the CACHE monitor and then calls {@link #clear()}, therefore waits
+     * for the bin lock while the creating thread waits for the CACHE monitor.
+     */
     FileSystem get(URI uri, Configuration config) throws IOException {
       Key key = new Key(uri);
 
-      FileSystem fs = map.computeIfAbsent(key, k -> getNewFileSystem(uri, config));
-      if (fs == null) {
-        throw new IOException("Failed to create new FileSystem instance for " + uri);
+      FileSystem fs = map.get(key);
+      if (fs != null) {
+        return fs;
       }
-      return fs;
+      FileSystem created = fsCreator.getNewInstance(uri, config);
+      FileSystem old = map.putIfAbsent(key, created);
+      if (old != null) {
+        // Another thread populated the cache first, discard our instance.
+        closeQuietly(created);
+        return old;
+      }
+      return created;
+    }
+
+    private void closeQuietly(FileSystem fs) {
+      try {
+        fs.close();
+      } catch (IOException e) {
+        LOG.warn("Fail closing unused child filesystem " + fs, e);
+      }
     }
 
     void closeAll() {
