@@ -30,6 +30,7 @@ import org.apache.hadoop.hdfs.DFSUtil;
 import org.apache.hadoop.hdfs.DistributedFileSystem;
 import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.hdfs.MiniDFSCluster;
+import org.apache.hadoop.hdfs.protocol.AlreadyBeingCreatedException;
 import org.apache.hadoop.hdfs.protocol.HdfsConstants;
 import org.apache.hadoop.hdfs.protocol.OpenFilesIterator;
 import org.apache.hadoop.hdfs.protocol.QuotaExceededException;
@@ -37,6 +38,10 @@ import org.apache.hadoop.hdfs.server.blockmanagement.BlockInfo;
 import org.apache.hadoop.hdfs.server.namenode.snapshot.Snapshot;
 import org.apache.hadoop.hdfs.util.RwLockMode;
 import org.apache.hadoop.util.Lists;
+import org.apache.hadoop.util.Time;
+import org.apache.log4j.AppenderSkeleton;
+import org.apache.log4j.Logger;
+import org.apache.log4j.spi.LoggingEvent;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -46,9 +51,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.mockito.Mockito.*;
@@ -99,6 +109,235 @@ public class TestLeaseManager {
     //Initiate a call to checkLease. This should exit within the test timeout
     lm.checkLeases();
     assertTrue(lm.countLease() < numLease);
+  }
+
+  /**
+   * Verify that LeaseManager.Monitor emits checkLeases logs after releasing
+   * the FSNamesystem global write lock rather than while holding it.
+   */
+  @Test
+  public void testMonitorLogsOutsideWriteLock() throws Exception {
+    FSNamesystem fsn = makeMockFsNameSystem();
+    FSDirectory fsd = fsn.getFSDirectory();
+
+    AtomicBoolean writeLockHeld = new AtomicBoolean(false);
+    AtomicInteger runningChecks = new AtomicInteger(0);
+    CountDownLatch cycleDone = new CountDownLatch(1);
+
+    when(fsn.isRunning()).thenAnswer(invocation -> {
+      if (runningChecks.incrementAndGet() == 1) {
+        return true;
+      }
+      cycleDone.countDown();
+      return false;
+    });
+    when(fsn.isInSafeMode()).thenReturn(false);
+    when(fsn.getLeaseRecheckIntervalMs()).thenReturn(10L);
+    when(fsn.getEditLog()).thenReturn(mock(FSEditLog.class));
+    doAnswer(invocation -> {
+      writeLockHeld.set(true);
+      return null;
+    }).when(fsn).writeLockInterruptibly(RwLockMode.GLOBAL);
+    doAnswer(invocation -> {
+      writeLockHeld.set(false);
+      return null;
+    }).when(fsn).writeUnlock(RwLockMode.GLOBAL, "leaseManager");
+    when(fsn.hasWriteLock(RwLockMode.GLOBAL))
+        .thenAnswer(invocation -> writeLockHeld.get());
+    when(fsn.isFileDeleted(any(INodeFile.class))).thenReturn(false);
+    when(fsn.internalReleaseLease(any(), anyString(), any(), anyString()))
+        .thenThrow(new AlreadyBeingCreatedException(
+            "Committed blocks are waiting to be minimally replicated"));
+
+    final PermissionStatus perm = PermissionStatus.createImmutable(
+        "user", "group", FsPermission.createImmutable((short) 0755));
+    INodeDirectory root = new INodeDirectory(
+        HdfsConstants.GRANDFATHER_INODE_ID, DFSUtil.string2Bytes(""),
+        perm, 0L);
+
+    long failingInodeId = INodeId.ROOT_INODE_ID + 1;
+    INodeFile failingFile = stubInodeFile(failingInodeId);
+    failingFile.toUnderConstruction("holder", "client-host");
+    failingFile.setParent(root);
+    when(fsd.getInode(failingInodeId)).thenReturn(failingFile);
+
+    long invalidInodeId = INodeId.ROOT_INODE_ID + 2;
+    when(fsd.getInode(invalidInodeId)).thenReturn(null);
+
+    LeaseManager lm = new LeaseManager(fsn);
+    lm.setLeasePeriod(0, 0);
+    lm.addLease("holder", failingInodeId);
+    lm.addLease("holder", invalidInodeId);
+    long deadline = Time.monotonicNow() + 5;
+    while (Time.monotonicNow() <= deadline) {
+      Thread.sleep(5);
+    }
+
+    List<String> loggedMessages = new CopyOnWriteArrayList<>();
+    List<String> loggedUnderWriteLock = new CopyOnWriteArrayList<>();
+    List<Throwable> loggedThrowables = new CopyOnWriteArrayList<>();
+    AppenderSkeleton appender = new AppenderSkeleton() {
+      @Override
+      protected void append(LoggingEvent event) {
+        String msg = event.getRenderedMessage();
+        loggedMessages.add(msg);
+        if (event.getThrowableInformation() != null) {
+          loggedThrowables.add(
+              event.getThrowableInformation().getThrowable());
+        }
+        if (writeLockHeld.get()) {
+          loggedUnderWriteLock.add(msg);
+        }
+      }
+
+      @Override
+      public void close() {
+      }
+
+      @Override
+      public boolean requiresLayout() {
+        return false;
+      }
+    };
+
+    Logger leaseLogger = Logger.getLogger(LeaseManager.class);
+    leaseLogger.addAppender(appender);
+    try {
+      lm.startMonitor();
+      assertTrue(cycleDone.await(10, TimeUnit.SECONDS),
+          "Monitor should complete one lease-check cycle");
+    } finally {
+      lm.stopMonitor();
+      leaseLogger.removeAppender(appender);
+    }
+
+    assertTrue(loggedUnderWriteLock.isEmpty(),
+        "LeaseManager.Monitor should not log while holding writeLock: "
+            + loggedUnderWriteLock);
+    assertTrue(loggedMessages.stream().anyMatch(m ->
+        m.contains("has expired hard limit")
+            && m.contains("pending creates: 2")),
+        "Expected expired hard limit log with pre-removal lease snapshot: "
+            + loggedMessages);
+    assertTrue(loggedMessages.stream().anyMatch(m ->
+        m.contains("Cannot release the path /foo-" + failingInodeId)),
+        "Expected release failure WARN log: " + loggedMessages);
+    assertTrue(loggedMessages.stream().anyMatch(m ->
+        m.contains("Removing lease with an invalid path")),
+        "Expected invalid path WARN log: " + loggedMessages);
+    assertTrue(loggedThrowables.stream().anyMatch(
+        t -> t instanceof AlreadyBeingCreatedException),
+        "Expected AlreadyBeingCreatedException attached to WARN log");
+    assertEquals(1, lm.countPath(),
+        "Invalid path should be removed while failing path remains for retry");
+  }
+
+  /**
+   * Verify that direct checkLeases() calls still emit expected log messages.
+   */
+  @Test
+  public void testDirectCheckLeasesStillLogs() throws Exception {
+    FSNamesystem fsn = makeMockFsNameSystem();
+    FSDirectory fsd = fsn.getFSDirectory();
+    when(fsn.isFileDeleted(any(INodeFile.class))).thenReturn(false);
+    when(fsn.internalReleaseLease(any(), anyString(), any(), anyString()))
+        .thenThrow(new AlreadyBeingCreatedException("test release failure"));
+
+    final PermissionStatus perm = PermissionStatus.createImmutable(
+        "user", "group", FsPermission.createImmutable((short) 0755));
+    INodeDirectory root = new INodeDirectory(
+        HdfsConstants.GRANDFATHER_INODE_ID, DFSUtil.string2Bytes(""),
+        perm, 0L);
+
+    long inodeId = INodeId.ROOT_INODE_ID + 1;
+    INodeFile file = stubInodeFile(inodeId);
+    file.toUnderConstruction("holder", "client-host");
+    file.setParent(root);
+    when(fsd.getInode(inodeId)).thenReturn(file);
+
+    LeaseManager lm = new LeaseManager(fsn);
+    lm.setLeasePeriod(0, 0);
+    lm.addLease("holder", inodeId);
+    long deadline = Time.monotonicNow() + 5;
+    while (Time.monotonicNow() <= deadline) {
+      Thread.sleep(5);
+    }
+
+    List<String> loggedMessages = new CopyOnWriteArrayList<>();
+    AppenderSkeleton appender = new AppenderSkeleton() {
+      @Override
+      protected void append(LoggingEvent event) {
+        loggedMessages.add(event.getRenderedMessage());
+      }
+
+      @Override
+      public void close() {
+      }
+
+      @Override
+      public boolean requiresLayout() {
+        return false;
+      }
+    };
+
+    Logger leaseLogger = Logger.getLogger(LeaseManager.class);
+    leaseLogger.addAppender(appender);
+    try {
+      lm.checkLeases();
+    } finally {
+      leaseLogger.removeAppender(appender);
+    }
+
+    assertTrue(loggedMessages.stream().anyMatch(m ->
+        m.contains("has expired hard limit")),
+        "Expected expired hard limit log from direct checkLeases()");
+    assertTrue(loggedMessages.stream().anyMatch(m ->
+        m.contains("Cannot release the path /foo-" + inodeId)),
+        "Expected release failure WARN log from direct checkLeases()");
+  }
+
+  /**
+   * Verify that DeferredLogs bounds buffered entries and logs a suppression
+   * summary when the per-cycle limit is exceeded.
+   */
+  @Test
+  public void testDeferredLogsBounded() {
+    LeaseManager.DeferredLogs deferredLogs = new LeaseManager.DeferredLogs(2);
+    AtomicInteger executed = new AtomicInteger(0);
+    for (int i = 0; i < 5; i++) {
+      deferredLogs.add(executed::incrementAndGet);
+    }
+
+    List<String> loggedMessages = new CopyOnWriteArrayList<>();
+    AppenderSkeleton appender = new AppenderSkeleton() {
+      @Override
+      protected void append(LoggingEvent event) {
+        loggedMessages.add(event.getRenderedMessage());
+      }
+
+      @Override
+      public void close() {
+      }
+
+      @Override
+      public boolean requiresLayout() {
+        return false;
+      }
+    };
+
+    Logger leaseLogger = Logger.getLogger(LeaseManager.class);
+    leaseLogger.addAppender(appender);
+    try {
+      deferredLogs.flush();
+    } finally {
+      leaseLogger.removeAppender(appender);
+    }
+
+    assertEquals(2, executed.get(),
+        "DeferredLogs should buffer at most maxEntries tasks");
+    assertTrue(loggedMessages.stream().anyMatch(m ->
+        m.contains("Suppressed 3 additional lease check log messages")),
+        "Expected suppression summary log: " + loggedMessages);
   }
 
   /**

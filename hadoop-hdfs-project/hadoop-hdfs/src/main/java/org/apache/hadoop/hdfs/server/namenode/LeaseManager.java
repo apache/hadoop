@@ -543,16 +543,21 @@ public class LeaseManager {
             continue;
           }
 
+          DeferredLogs deferredLogs = new DeferredLogs();
           fsnamesystem.writeLockInterruptibly(RwLockMode.GLOBAL);
           try {
             if (!fsnamesystem.isInSafeMode()) {
-              needSync = checkLeases(candidates);
+              needSync = checkLeases(candidates, deferredLogs);
             }
           } finally {
             fsnamesystem.writeUnlock(RwLockMode.GLOBAL, "leaseManager");
-            // lease reassignments should to be sync'ed.
-            if (needSync) {
-              fsnamesystem.getEditLog().logSync();
+            try {
+              // lease reassignments should to be sync'ed.
+              if (needSync) {
+                fsnamesystem.getEditLog().logSync();
+              }
+            } finally {
+              deferredLogs.flush();
             }
           }
         } catch(InterruptedException ie) {
@@ -564,15 +569,61 @@ public class LeaseManager {
     }
   }
 
+  /**
+   * Buffers log statements collected during {@code checkLeases} so they can
+   * be emitted after {@code FSNamesystem.writeUnlock} releases the global
+   * write lock, avoiding synchronous log appender I/O under the lock.
+   */
+  @VisibleForTesting
+  static final class DeferredLogs {
+    static final int DEFAULT_MAX_ENTRIES = 1024;
+    private final int maxEntries;
+    private final List<Runnable> entries = new ArrayList<>();
+    private int suppressed = 0;
+
+    DeferredLogs() {
+      this(DEFAULT_MAX_ENTRIES);
+    }
+
+    @VisibleForTesting
+    DeferredLogs(int maxEntries) {
+      this.maxEntries = maxEntries;
+    }
+
+    void add(Runnable logTask) {
+      if (entries.size() < maxEntries) {
+        entries.add(logTask);
+      } else {
+        suppressed++;
+      }
+    }
+
+    void flush() {
+      for (Runnable logTask : entries) {
+        logTask.run();
+      }
+      if (suppressed > 0) {
+        LOG.warn("Suppressed {} additional lease check log messages in this "
+            + "cycle.", suppressed);
+      }
+    }
+  }
+
   /** Check the leases beginning from the oldest.
    *  @return true is sync is needed.
    */
   @VisibleForTesting
   synchronized boolean checkLeases() {
-    return checkLeases(getExpiredCandidateLeases());
+    DeferredLogs deferredLogs = new DeferredLogs();
+    try {
+      return checkLeases(getExpiredCandidateLeases(), deferredLogs);
+    } finally {
+      deferredLogs.flush();
+    }
   }
 
-  private synchronized boolean checkLeases(Collection<Lease> leasesToCheck) {
+  private synchronized boolean checkLeases(
+      Collection<Lease> leasesToCheck, DeferredLogs deferredLogs) {
     boolean needSync = false;
     assert fsnamesystem.hasWriteLock(RwLockMode.GLOBAL);
 
@@ -584,7 +635,10 @@ public class LeaseManager {
       if (!leaseToCheck.expiredHardLimit(Time.monotonicNow())) {
         continue;
       }
-      LOG.info("{} has expired hard limit", leaseToCheck);
+      if (LOG.isInfoEnabled()) {
+        final String leaseStr = leaseToCheck.toString();
+        deferredLogs.add(() -> LOG.info("{} has expired hard limit", leaseStr));
+      }
       final List<Long> removing = new ArrayList<>();
       // need to create a copy of the oldest lease files, because
       // internalReleaseLease() removes files corresponding to empty files,
@@ -614,16 +668,25 @@ public class LeaseManager {
             completed = fsnamesystem.internalReleaseLease(
                 leaseToCheck, p, iip, newHolder);
           } catch (IOException e) {
-            LOG.warn("Cannot release the path {} in the lease {}. It will be "
-                + "retried.", p, leaseToCheck, e);
+            if (LOG.isWarnEnabled()) {
+              final String pathStr = p;
+              final String leaseStr = leaseToCheck.toString();
+              deferredLogs.add(() -> LOG.warn(
+                  "Cannot release the path {} in the lease {}. It will be "
+                      + "retried.", pathStr, leaseStr, e));
+            }
             continue;
           }
           if (LOG.isDebugEnabled()) {
             if (completed) {
-              LOG.debug("Lease recovery for inode {} is complete. File closed"
-                  + ".", id);
+              deferredLogs.add(() -> LOG.debug(
+                  "Lease recovery for inode {} is complete. File closed.",
+                  id));
             } else {
-              LOG.debug("Started block recovery {} lease {}", p, leaseToCheck);
+              final String pathStr = p;
+              final String leaseStr = leaseToCheck.toString();
+              deferredLogs.add(() -> LOG.debug(
+                  "Started block recovery {} lease {}", pathStr, leaseStr));
             }
           }
           // If a lease recovery happened, we need to sync later.
@@ -631,13 +694,22 @@ public class LeaseManager {
             needSync = true;
           }
         } catch (IOException e) {
-          LOG.warn("Removing lease with an invalid path: {},{}", p,
-              leaseToCheck, e);
+          if (LOG.isWarnEnabled()) {
+            final String pathStr = p;
+            final String leaseStr = leaseToCheck.toString();
+            deferredLogs.add(() -> LOG.warn(
+                "Removing lease with an invalid path: {},{}", pathStr,
+                leaseStr, e));
+          }
           removing.add(id);
         }
         if (isMaxLockHoldToReleaseLease(start)) {
-          LOG.debug("Breaking out of checkLeases after {} ms.",
-              fsnamesystem.getMaxLockHoldToReleaseLeaseMs());
+          if (LOG.isDebugEnabled()) {
+            final long maxLockHoldMs =
+                fsnamesystem.getMaxLockHoldToReleaseLeaseMs();
+            deferredLogs.add(() -> LOG.debug(
+                "Breaking out of checkLeases after {} ms.", maxLockHoldMs));
+          }
           break;
         }
       }
