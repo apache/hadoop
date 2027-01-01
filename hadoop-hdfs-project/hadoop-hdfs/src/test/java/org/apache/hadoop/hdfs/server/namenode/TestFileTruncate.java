@@ -28,9 +28,13 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.apache.hadoop.fs.CommonPathCapabilities;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockManager;
 import org.apache.hadoop.hdfs.server.blockmanagement.BlockManagerTestUtil;
 import org.apache.hadoop.hdfs.server.datanode.DataNodeFaultInjector;
 import org.apache.hadoop.ipc.RemoteException;
@@ -195,7 +199,7 @@ public class TestFileTruncate {
 
   /** Truncate the same file multiple times until its size is zero. */
   @Test
-  public void testSnapshotTruncateThenDeleteSnapshot() throws IOException {
+  public void testSnapshotTruncateThenDeleteSnapshot() throws Exception {
     Path dir = new Path("/testSnapshotTruncateThenDeleteSnapshot");
     fs.mkdirs(dir);
     fs.allowSnapshot(dir);
@@ -221,7 +225,7 @@ public class TestFileTruncate {
       checkBlockRecovery(p);
     }
     checkFullFile(p, newLength, data);
-    assertBlockNotPresent(lastBlock);
+    waitForBlockNotPresent(lastBlock);
     fs.delete(dir, true);
   }
 
@@ -394,7 +398,7 @@ public class TestFileTruncate {
     assertFileLength(snapshotFiles[2], length[2]);
     assertFileLength(snapshotFiles[1], length[1]);
     assertFileLength(snapshotFiles[0], length[0]);
-    assertBlockNotPresent(appendedBlk);
+    waitForBlockNotPresent(appendedBlk);
     // Diskspace consumed should be 16 bytes * 3. [blk 1,2,3 SS:4]
     contentSummary = fs.getContentSummary(parent);
     assertThat(contentSummary.getSpaceConsumed()).isEqualTo(48L);
@@ -438,7 +442,7 @@ public class TestFileTruncate {
         cluster.getNamesystem(0).getBlockManager());
     assertBlockExists(firstBlk);
     assertBlockExists(lastBlk);
-    assertBlockNotPresent(replacedBlk);
+    waitForBlockNotPresent(replacedBlk);
     // Diskspace consumed should be 16 bytes * 3. [SS:1,2,3,4]
     contentSummary = fs.getContentSummary(parent);
     assertThat(contentSummary.getSpaceConsumed()).isEqualTo(48L);
@@ -460,7 +464,7 @@ public class TestFileTruncate {
     contentSummary = fs.getContentSummary(parent);
     if(fs.exists(snapshotFiles[0])) {
       // Diskspace consumed should be 0 bytes * 3. [SS:1,2,3]
-      assertBlockNotPresent(lastBlk);
+      waitForBlockNotPresent(lastBlk);
       assertThat(contentSummary.getSpaceConsumed()).isEqualTo(36L);
     } else {
       // Diskspace consumed should be 48 bytes * 3. [SS:1,2,3,4]
@@ -470,8 +474,8 @@ public class TestFileTruncate {
     fs.deleteSnapshot(parent, ss[deleteOrder[2]]);
     BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(
         cluster.getNamesystem(0).getBlockManager());
-    assertBlockNotPresent(firstBlk);
-    assertBlockNotPresent(lastBlk);
+    waitForBlockNotPresent(firstBlk);
+    waitForBlockNotPresent(lastBlk);
     // Diskspace consumed should be 0 bytes * 3. []
     contentSummary = fs.getContentSummary(parent);
     assertThat(contentSummary.getSpaceConsumed()).isEqualTo(0L);
@@ -557,7 +561,7 @@ public class TestFileTruncate {
     } else {
       // Diskspace consumed should be 10 bytes * 3. [blk 1,4 SS:2]
       assertThat(contentSummary.getSpaceConsumed()).isEqualTo(30L);
-      assertBlockNotPresent(lastBlk);
+      waitForBlockNotPresent(lastBlk);
     }
 
     fs.deleteSnapshot(parent, ss[deleteOrder[1]]);
@@ -575,11 +579,11 @@ public class TestFileTruncate {
     } else if(fs.exists(snapshotFiles[1])) {
       // Diskspace consumed should be 10 bytes * 3. [blk 1,4 SS:2]
       assertThat(contentSummary.getSpaceConsumed()).isEqualTo(30L);
-      assertBlockNotPresent(lastBlk);
+      waitForBlockNotPresent(lastBlk);
     } else {
       // Diskspace consumed should be 6 bytes * 3. [blk 1,4 SS:]
       assertThat(contentSummary.getSpaceConsumed()).isEqualTo(18L);
-      assertBlockNotPresent(lastBlk);
+      waitForBlockNotPresent(lastBlk);
     }
 
     fs.deleteSnapshot(parent, ss[deleteOrder[2]]);
@@ -596,7 +600,7 @@ public class TestFileTruncate {
     fs.delete(src, false);
     BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(
         cluster.getNamesystem().getBlockManager());
-    assertBlockNotPresent(firstBlk);
+    waitForBlockNotPresent(firstBlk);
 
     // Diskspace consumed should be 0 bytes * 3. []
     contentSummary = fs.getContentSummary(parent);
@@ -1258,15 +1262,39 @@ public class TestFileTruncate {
     assertEquals(1, cluster.getNamesystem().getFSDirectory().getBlockManager().getTotalBlocks(),
         "block num should 1");
 
-    final boolean isReady = fs.truncate(p, 2);
-    assertFalse(isReady, "should be copy-on-truncate");
-    assertEquals(2, cluster.getNamesystem().getFSDirectory().getBlockManager().getTotalBlocks(),
-        "block num should 2");
-    fs.delete(p, true);
-    BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(
-        cluster.getNamesystem().getBlockManager());
-    assertEquals(0, cluster.getNamesystem().getFSDirectory().getBlockManager().getTotalBlocks(),
-        "block num should 0");
+    // Hold block recovery until the file is deleted: once recovery completes,
+    // the old block is removed and only one block is left.
+    final CountDownLatch recoveryLatch = new CountDownLatch(1);
+    final DataNodeFaultInjector originInjector = DataNodeFaultInjector.get();
+    DataNodeFaultInjector.set(new DataNodeFaultInjector() {
+      @Override
+      public void delay() {
+        try {
+          recoveryLatch.await(60, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+    });
+    final BlockManager bm =
+        cluster.getNamesystem().getFSDirectory().getBlockManager();
+    try {
+      final boolean isReady = fs.truncate(p, 2);
+      assertFalse(isReady, "should be copy-on-truncate");
+      assertEquals(2, getTotalBlocks(), "block num should 2");
+      fs.delete(p, true);
+      BlockManagerTestUtil.waitForMarkedDeleteQueueIsEmpty(bm);
+      // The scrubber may not have removed the polled blocks yet.
+      try {
+        GenericTestUtils.waitFor(() -> getTotalBlocks() == 0, 100, 10000);
+      } catch (TimeoutException e) {
+        // Fall through: the assertion below reports the block count.
+      }
+    } finally {
+      recoveryLatch.countDown();
+      DataNodeFaultInjector.set(originInjector);
+    }
+    assertEquals(0, getTotalBlocks(), "block num should 0");
     status = dfsadmin.run(new String[]{"-rollingUpgrade", "finalize"});
     assertEquals(0, status, "could not finalize rolling upgrade");
   }
@@ -1323,6 +1351,45 @@ public class TestFileTruncate {
   static void assertBlockNotPresent(Block blk) {
     assertNull(cluster.getNamesystem().getStoredBlock(blk),
         "BlocksMap should not contain block: " + blk);
+  }
+
+  /**
+   * BlockManagerTestUtil#waitForMarkedDeleteQueueIsEmpty returns once the
+   * MarkedDeleteBlockScrubber has polled the deleted blocks off its queue,
+   * but the scrubber removes them from the BlocksMap later. Wait for the
+   * block itself to be removed before asserting it is not present.
+   */
+  static void waitForBlockNotPresent(Block blk) throws InterruptedException {
+    try {
+      GenericTestUtils.waitFor(() -> !isBlockStored(blk), 100, 10000);
+    } catch (TimeoutException e) {
+      // Fall through: the assertion below reports the block.
+    }
+    assertBlockNotPresent(blk);
+  }
+
+  /**
+   * Look up the block under the BM read lock: the scrubber removes blocks
+   * from the BlocksMap under the BM write lock.
+   */
+  private static boolean isBlockStored(Block blk) {
+    final FSNamesystem fsn = cluster.getNamesystem();
+    fsn.readLock(RwLockMode.BM);
+    try {
+      return fsn.getStoredBlock(blk) != null;
+    } finally {
+      fsn.readUnlock(RwLockMode.BM, "isBlockStored");
+    }
+  }
+
+  private static long getTotalBlocks() {
+    final FSNamesystem fsn = cluster.getNamesystem();
+    fsn.readLock(RwLockMode.BM);
+    try {
+      return fsn.getBlockManager().getTotalBlocks();
+    } finally {
+      fsn.readUnlock(RwLockMode.BM, "getTotalBlocks");
+    }
   }
 
   static void assertFileLength(Path file, long length) throws IOException {

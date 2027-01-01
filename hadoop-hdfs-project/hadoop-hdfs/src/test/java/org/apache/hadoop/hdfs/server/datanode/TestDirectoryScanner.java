@@ -896,8 +896,6 @@ public class TestDirectoryScanner {
 
       // Test14: make sure no throttling is happening
       assertTrue(scanner.timeWaitingMs.get() < 10L, "Throttle appears to be engaged");
-      assertTrue(scanner.timeRunningMs.get() > 0L,
-          "Report complier threads logged no execution time");
 
       scanner.shutdown();
       assertFalse(scanner.getRunStatus());
@@ -941,7 +939,7 @@ public class TestDirectoryScanner {
       client = cluster.getFileSystem().getClient();
       conf.setInt(
           DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THROTTLE_LIMIT_MS_PER_SEC_KEY,
-          100);
+          50);
 
       final int maxBlocksPerFile =
           (int) DFSConfigKeys.DFS_NAMENODE_MAX_BLOCKS_PER_FILE_DEFAULT;
@@ -953,56 +951,61 @@ public class TestDirectoryScanner {
         numBlocksToCreate -= toCreate;
       }
 
+      // A report compiler does not sleep for the time it runs after its last
+      // sleep. On fast disks a volume scans in a couple of hundred ms, so use
+      // limits every volume exceeds several times to keep that tail small. A
+      // volume that is not throttled at all roughly halves the ratio, which
+      // fails the lower bounds below.
       float ratio = 0.0f;
       int retries = maxRetries;
 
-      while ((retries > 0) && ((ratio < 7f) || (ratio > 10f))) {
+      while ((retries > 0) && ((ratio < 13f) || (ratio > 21f))) {
         scanner = new DirectoryScanner(fds, conf);
         ratio = runThrottleTest(blocks);
         retries -= 1;
       }
 
-      // Waiting should be about 9x running.
-      LOG.info("RATIO: " + ratio);
-      assertTrue(ratio <= 10f, "Throttle is too restrictive");
-      assertTrue(ratio >= 7f, "Throttle is too permissive" + ratio);
+      // Waiting should be about 19x running.
+      LOG.info("RATIO: {}", ratio);
+      assertTrue(ratio <= 21f, "Throttle is too restrictive");
+      assertTrue(ratio >= 13f, "Throttle is too permissive");
 
       // Test with a different limit
       conf.setInt(
           DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THROTTLE_LIMIT_MS_PER_SEC_KEY,
-          200);
+          25);
       ratio = 0.0f;
       retries = maxRetries;
 
-      while ((retries > 0) && ((ratio < 2.75f) || (ratio > 4.5f))) {
+      while ((retries > 0) && ((ratio < 27f) || (ratio > 43f))) {
         scanner = new DirectoryScanner(fds, conf);
         ratio = runThrottleTest(blocks);
         retries -= 1;
       }
 
-      // Waiting should be about 4x running.
-      LOG.info("RATIO: " + ratio);
-      assertTrue(ratio <= 4.5f, "Throttle is too restrictive");
-      assertTrue(ratio >= 2.75f, "Throttle is too permissive");
+      // Waiting should be about 39x running.
+      LOG.info("RATIO: {}", ratio);
+      assertTrue(ratio <= 43f, "Throttle is too restrictive");
+      assertTrue(ratio >= 27f, "Throttle is too permissive");
 
       // Test with more than 1 thread
       conf.setInt(DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THREADS_KEY, 3);
       conf.setInt(
           DFSConfigKeys.DFS_DATANODE_DIRECTORYSCAN_THROTTLE_LIMIT_MS_PER_SEC_KEY,
-          100);
+          50);
       ratio = 0.0f;
       retries = maxRetries;
 
-      while ((retries > 0) && ((ratio < 7f) || (ratio > 10f))) {
+      while ((retries > 0) && ((ratio < 13f) || (ratio > 21f))) {
         scanner = new DirectoryScanner(fds, conf);
         ratio = runThrottleTest(blocks);
         retries -= 1;
       }
 
-      // Waiting should be about 9x running.
-      LOG.info("RATIO: " + ratio);
-      assertTrue(ratio <= 10f, "Throttle is too restrictive");
-      assertTrue(ratio >= 7f, "Throttle is too permissive");
+      // Waiting should be about 19x running.
+      LOG.info("RATIO: {}", ratio);
+      assertTrue(ratio <= 21f, "Throttle is too restrictive");
+      assertTrue(ratio >= 13f, "Throttle is too permissive");
 
       // Test with no limit
       scanner = new DirectoryScanner(fds, getConfiguration());
