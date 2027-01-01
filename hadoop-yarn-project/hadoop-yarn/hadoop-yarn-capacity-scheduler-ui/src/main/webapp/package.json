@@ -18,7 +18,7 @@
     "format": "prettier --write \"src/**/*.{ts,tsx,js,jsx,json,css,md}\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,js,jsx,json,css,md}\"",
     "prepare": "husky",
-    "lint:ci": "eslint src --ext ts,tsx --format @microsoft/eslint-formatter-sarif --output-file eslint-results.sarif"
+    "lint:ci": "eslint src --ext ts,tsx --format ./node_modules/eslint-sarif-next/dist/index.js --output-file eslint-results.sarif"
   },
   "lint-staged": {
     "*.{ts,tsx}": [
@@ -78,7 +78,7 @@
   "devDependencies": {
     "@eslint-react/eslint-plugin": "^2.2.4",
     "@eslint/js": "^9.30.1",
-    "@microsoft/eslint-formatter-sarif": "^3.1.0",
+    "eslint-sarif-next": "^0.1.0",
     "@react-router/dev": "^7.13.0",
     "@tailwindcss/vite": "^4.1.4",
     "@testing-library/jest-dom": "^6.6.3",
