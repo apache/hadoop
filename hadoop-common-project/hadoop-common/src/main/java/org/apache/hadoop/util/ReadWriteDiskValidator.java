@@ -41,8 +41,13 @@ public class ReadWriteDiskValidator implements DiskValidator {
 
   @Override
   public void checkStatus(File dir) throws DiskErrorException {
+    checkStatus(dir, dir);
+  }
+
+  @Override
+  public void checkStatus(File dir, File localDir) throws DiskErrorException {
     ReadWriteDiskValidatorMetrics metric =
-        ReadWriteDiskValidatorMetrics.getMetric(dir.toString());
+        ReadWriteDiskValidatorMetrics.getMetric(localDir.toString());
     Path tmpFile = null;
     try {
       if (!dir.isDirectory()) {

@@ -38,4 +38,14 @@ public interface DiskValidator {
    * @throws DiskErrorException if any disk error
    */
   void checkStatus(File dir) throws DiskErrorException;
+
+  /**
+   * Check a candidate directory and attribute any metrics to its local root.
+   * @param dir directory to check
+   * @param localDir configured local directory for reporting metrics
+   * @throws DiskErrorException if the check fails
+   */
+  default void checkStatus(File dir, File localDir) throws DiskErrorException {
+    checkStatus(dir);
+  }
 }
