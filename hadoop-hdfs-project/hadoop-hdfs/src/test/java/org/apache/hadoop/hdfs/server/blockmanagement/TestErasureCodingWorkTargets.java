@@ -70,7 +70,7 @@ public class TestErasureCodingWorkTargets {
     }
     ErasureCodingWork work = new ErasureCodingWork("bp", block,
         mock(BlockCollection.class), sources, Arrays.asList(sources), storages,
-        3, 0, indices, new byte[0], new byte[0]);
+        3, 0, indices, new byte[0], new byte[0], false);
     DatanodeStorageInfo[] targets = new DatanodeStorageInfo[3];
     for (int i = 0; i < targets.length; i++) {
       targets[i] = DFSTestUtil.createDatanodeStorageInfo(

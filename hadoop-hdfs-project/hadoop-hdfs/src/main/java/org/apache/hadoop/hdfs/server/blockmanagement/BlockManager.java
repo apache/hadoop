@@ -430,6 +430,10 @@ public class BlockManager implements BlockStatsMXBean {
 
   // Max write lock hold time for BlockReportProcessingThread(ms).
   private final long maxLockHoldTime;
+  // Whether to prefer EC reconstruction over copying individual internal
+  // blocks when decommissioning or entering-maintenance nodes hold the
+  // replicas of a striped block group.
+  private final boolean preferEcReconstruct;
 
   /**
    * When running inside a Standby node, the node may receive block reports
@@ -581,6 +585,9 @@ public class BlockManager implements BlockStatsMXBean {
         DFSConfigKeys.DFS_NAMENODE_BLOCKREPORT_MAX_LOCK_HOLD_TIME,
         DFSConfigKeys.DFS_NAMENODE_BLOCKREPORT_MAX_LOCK_HOLD_TIME_DEFAULT,
         TimeUnit.MILLISECONDS);
+    this.preferEcReconstruct =
+            conf.getBoolean(DFSConfigKeys.DFS_NAMENODE_DECOMMISSION_EC_PREFER_RECONSTRUCT_KEY,
+                DFSConfigKeys.DFS_NAMENODE_DECOMMISSION_EC_PREFER_RECONSTRUCT_DEFAULT);
     this.numBlocksPerIteration = conf.getInt(
         DFSConfigKeys.DFS_BLOCK_MISREPLICATION_PROCESSING_LIMIT,
         DFSConfigKeys.DFS_BLOCK_MISREPLICATION_PROCESSING_LIMIT_DEFAULT);
@@ -697,6 +704,7 @@ public class BlockManager implements BlockStatsMXBean {
     LOG.info("redundancyRecheckInterval  = {}ms", redundancyRecheckIntervalMs);
     LOG.info("encryptDataTransfer        = {}", encryptDataTransfer);
     LOG.info("maxNumBlocksToLog          = {}", maxNumBlocksToLog);
+    LOG.info("preferEcReconstruct        = {}", preferEcReconstruct);
   }
 
   private static BlockTokenSecretManager createBlockTokenSecretManager(
@@ -2346,7 +2354,8 @@ public class BlockManager implements BlockStatsMXBean {
       }
       return new ErasureCodingWork(getBlockPoolId(), block, bc, newSrcNodes,
           containingNodes, liveReplicaNodes, additionalReplRequired,
-          priority, newIndices, busyIndices, excludeReconstructedIndices);
+          priority, newIndices, busyIndices, excludeReconstructedIndices,
+          preferEcReconstruct);
     } else {
       return new ReplicationWork(block, bc, srcNodes,
           containingNodes, liveReplicaNodes, additionalReplRequired,

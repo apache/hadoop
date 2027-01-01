@@ -36,6 +36,10 @@ class ErasureCodingWork extends BlockReconstructionWork {
   private final byte[] liveBusyBlockIndices;
   private final byte[] excludeReconstructedIndices;
   private final String blockPoolId;
+  // Whether to prefer EC reconstruction over copying individual internal
+  // blocks when decommissioning or entering-maintenance nodes hold the
+  // replicas of a striped block group.
+  private final boolean preferEcReconstruct;
   private List<DatanodeStorageInfo> placementStorages;
 
   public ErasureCodingWork(String blockPoolId, BlockInfo block,
@@ -45,13 +49,14 @@ class ErasureCodingWork extends BlockReconstructionWork {
       List<DatanodeStorageInfo> liveReplicaStorages,
       int additionalReplRequired, int priority,
       byte[] liveBlockIndices, byte[] liveBusyBlockIndices,
-      byte[] excludeReconstrutedIndices) {
+      byte[] excludeReconstrutedIndices, boolean preferEcReconstruct) {
     super(block, bc, srcNodes, containingNodes,
         liveReplicaStorages, additionalReplRequired, priority);
     this.blockPoolId = blockPoolId;
     this.liveBlockIndices = liveBlockIndices;
     this.liveBusyBlockIndices = liveBusyBlockIndices;
     this.excludeReconstructedIndices = excludeReconstrutedIndices;
+    this.preferEcReconstruct = preferEcReconstruct;
     LOG.debug("Creating an ErasureCodingWork to {} reconstruct ",
         block);
   }
@@ -223,22 +228,99 @@ class ErasureCodingWork extends BlockReconstructionWork {
     } else if ((numberReplicas.decommissioning() > 0 ||
         numberReplicas.liveEnteringMaintenanceReplicas() > 0) &&
         hasAllInternalBlocks()) {
-      List<Integer> leavingServiceSources = findLeavingServiceSources();
-      // Each eligible leaving-service source uses at most one target.
-      final int num = Math.min(leavingServiceSources.size(), targets.length);
-      if (num == 0) {
-        flag = false;
+      // All the internal blocks are available, but some of them are on
+      // decommissioning or entering-maintenance nodes. Prefer scheduling a
+      // full EC reconstruction using only the in-service nodes, so that the
+      // leaving-service nodes do not become the bottleneck of the data
+      // recovery. Fall back to copying the individual internal blocks from
+      // the leaving-service nodes if the in-service nodes do not hold
+      // enough distinct blocks for reconstruction.
+      if (preferEcReconstruct &&
+          reconstructFromInServiceNodes(stripedBlk, targets)) {
+        setTargets(Arrays.copyOf(targets, 1));
+      } else {
+        List<Integer> leavingServiceSources = findLeavingServiceSources();
+        // Each eligible leaving-service source uses at most one target.
+        final int num = Math.min(leavingServiceSources.size(), targets.length);
+        if (num == 0) {
+          flag = false;
+        }
+        for (int i = 0; i < num; i++) {
+          createReplicationWork(leavingServiceSources.get(i), targets[i]);
+        }
+        setTargets(Arrays.copyOf(targets, num));
       }
-      for (int i = 0; i < num; i++) {
-        createReplicationWork(leavingServiceSources.get(i), targets[i]);
-      }
-      setTargets(Arrays.copyOf(targets, num));
     } else {
       targets[0].getDatanodeDescriptor().addBlockToBeErasureCoded(
           new ExtendedBlock(blockPoolId, stripedBlk), getSrcNodes(), targets,
           liveBlockIndices, excludeReconstructedIndices, stripedBlk.getErasureCodingPolicy());
     }
     return flag;
+  }
+
+  /**
+   * Try to schedule a full EC reconstruction task for the given striped
+   * block group using only the in-service source nodes.
+   *
+   * @return true if the reconstruction task has been scheduled; false if
+   *         the distinct blocks held by in-service nodes are not enough
+   *         for reconstruction, in which case the caller should fall back
+   *         to replicating individual internal blocks from the
+   *         leaving-service nodes.
+   */
+  private boolean reconstructFromInServiceNodes(BlockInfoStriped stripedBlk,
+      DatanodeStorageInfo[] targets) {
+    final int minRequiredBlocks = stripedBlk.getRealDataBlockNum();
+    final Map<Byte, DatanodeDescriptor> inServiceNodes =
+        getUniqueInServiceNodesMap();
+    if (inServiceNodes.size() < minRequiredBlocks) {
+      LOG.info("Cannot reconstruct block group {} from in-service nodes: " +
+          "only {} in-service blocks available but {} required, falling " +
+          "back to replication from leaving-service nodes.",
+          stripedBlk, inServiceNodes.size(), minRequiredBlocks);
+      return false;
+    }
+    final byte[] indicesForReconstruct = new byte[inServiceNodes.size()];
+    final DatanodeDescriptor[] inServiceSrcNodes =
+        new DatanodeDescriptor[inServiceNodes.size()];
+    int idx = 0;
+    for (Map.Entry<Byte, DatanodeDescriptor> entry
+        : inServiceNodes.entrySet()) {
+      indicesForReconstruct[idx] = entry.getKey();
+      inServiceSrcNodes[idx] = entry.getValue();
+      idx++;
+    }
+    LOG.info("Scheduling EC reconstruction for block group {} using " +
+        "in-service nodes only: sources={}, indices={}, target={}",
+        stripedBlk, Arrays.toString(inServiceSrcNodes),
+        Arrays.toString(indicesForReconstruct),
+        targets[0].getDatanodeDescriptor());
+    targets[0].getDatanodeDescriptor().addBlockToBeErasureCoded(
+        new ExtendedBlock(blockPoolId, stripedBlk), inServiceSrcNodes,
+        targets, indicesForReconstruct, excludeReconstructedIndices,
+        stripedBlk.getErasureCodingPolicy());
+    return true;
+  }
+
+  /**
+   * @return a map from the distinct internal block indices held by
+   *         in-service source nodes to the nodes holding them.
+   */
+  private Map<Byte, DatanodeDescriptor> getUniqueInServiceNodesMap() {
+    final Map<Byte, DatanodeDescriptor> map = new HashMap<>();
+    for (int i = 0; i < getSrcNodes().length; i++) {
+      final DatanodeDescriptor dn = getSrcNodes()[i];
+      if (dn.isInService()) {
+        final byte index = liveBlockIndices[i];
+        final DatanodeDescriptor prev = map.putIfAbsent(index, dn);
+        if (prev != null) {
+          LOG.warn("Block index {} of block group {} is held by both {} " +
+              "and {}; ignoring the duplicate node.",
+              index, getBlock(), prev, dn);
+        }
+      }
+    }
+    return map;
   }
 
   private void createReplicationWork(int sourceIndex,

@@ -72,7 +72,7 @@ public class TestErasureCodingWorkPlacement {
     ErasureCodingWork work = new ErasureCodingWork("bp", block,
         mock(BlockCollection.class), sources.toArray(new DatanodeDescriptor[0]),
         sources, placement, targetRacks.length, 0, sourceIndices,
-        new byte[0], new byte[0]);
+        new byte[0], new byte[0], false);
     DatanodeStorageInfo[] targets = new DatanodeStorageInfo[targetRacks.length];
     for (int i = 0; i < targets.length; i++) {
       targets[i] = storage(targetRacks[i]);
