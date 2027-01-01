@@ -1038,6 +1038,9 @@ public class ResourceLocalizationService extends CompositeService
     // Its a shared list between Private Localizer and dispatcher thread.
     final List<LocalizerResourceRequestEvent> pending;
     private AtomicBoolean killContainerLocalizer = new AtomicBoolean(false);
+    // Set once run() has released the scheduled resources. Separate from
+    // killContainerLocalizer, which makes LocalizerTracker replace the runner.
+    private final AtomicBoolean exited = new AtomicBoolean(false);
 
     // TODO: threadsafe, use outer?
     private final RecordFactory recordFactory =
@@ -1148,6 +1151,13 @@ public class ResourceLocalizationService extends CompositeService
       String user = context.getUser();
       ApplicationId applicationId =
           context.getContainerId().getApplicationAttemptId().getApplicationId();
+
+      if (exited.get()) {
+        // run() already released the scheduled resources and nobody would
+        // unlock a resource handed out now.
+        response.setLocalizerAction(LocalizerAction.DIE);
+        return response;
+      }
 
       boolean fetchFailed = false;
       // Update resource statuses.
@@ -1294,29 +1304,53 @@ public class ResourceLocalizationService extends CompositeService
           // On error, report failure to Container and signal ABORT
           // Notify resource of failed localization
           ContainerId cId = context.getContainerId();
-          dispatcher.getEventHandler().handle(new ContainerResourceFailedEvent(
-              cId, null, exception.getMessage()));
+          try {
+            dispatcher.getEventHandler().handle(new ContainerResourceFailedEvent(
+                cId, null, exception.getMessage()));
+          } catch (Exception e) {
+            if (e instanceof YarnRuntimeException
+                && e.getCause() instanceof InterruptedException) {
+              // Interrupted by container kill or re-init. The event is
+              // intentionally not delivered: in REINITIALIZING, RESOURCE_FAILED
+              // would abort the re-init. AsyncDispatcher already logged the
+              // stack trace.
+              LOG.info("Localizer {} interrupted, skip sending resource failed"
+                  + " event for {}", localizerId, cId);
+              Thread.currentThread().interrupt();
+            } else {
+              LOG.error("Failed to send resource failed event for {}", cId, e);
+            }
+          }
         }
         List<Path> paths = new ArrayList<Path>();
-        for (LocalizerResourceRequestEvent event : scheduled.values()) {
-          // This means some resources were in downloading state. Schedule
-          // deletion task for localization dir and tmp dir used for downloading
-          Path locRsrcPath = event.getResource().getLocalPath();
-          if (locRsrcPath != null) {
-            Path locRsrcDirPath = locRsrcPath.getParent();
-            paths.add(locRsrcDirPath);
-            paths.add(new Path(locRsrcDirPath + "_tmp"));
+        // processHeartbeat mutates scheduled and unlocks the same resources
+        // while holding the privLocalizers monitor.
+        synchronized (localizerTracker.privLocalizers) {
+          for (LocalizerResourceRequestEvent event : scheduled.values()) {
+            // This means some resources were in downloading state. Schedule
+            // deletion task for localization dir and tmp dir used for
+            // downloading
+            Path locRsrcPath = event.getResource().getLocalPath();
+            if (locRsrcPath != null) {
+              Path locRsrcDirPath = locRsrcPath.getParent();
+              paths.add(locRsrcDirPath);
+              paths.add(new Path(locRsrcDirPath + "_tmp"));
+            }
+            event.getResource().unlock();
           }
-          event.getResource().unlock();
+          scheduled.clear();
+          exited.set(true);
         }
         if (!paths.isEmpty()) {
           FileDeletionTask deletionTask = new FileDeletionTask(delService,
               context.getUser(), null, paths);
           delService.delete(deletionTask);
         }
-        FileDeletionTask deletionTask = new FileDeletionTask(delService, null,
-            nmPrivateCTokensPath, null);
-        delService.delete(deletionTask);
+        if (nmPrivateCTokensPath != null) {
+          FileDeletionTask deletionTask = new FileDeletionTask(delService,
+              null, nmPrivateCTokensPath, null);
+          delService.delete(deletionTask);
+        }
       }
     }
 

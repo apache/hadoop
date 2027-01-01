@@ -63,6 +63,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -70,6 +71,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hadoop.util.Sets;
 import org.apache.hadoop.yarn.server.nodemanager.containermanager.container.ContainerState;
 import org.apache.hadoop.yarn.server.nodemanager.containermanager.deletion.task.FileDeletionMatcher;
+import org.apache.hadoop.yarn.server.nodemanager.containermanager.deletion.task.FileDeletionTask;
 import org.apache.hadoop.yarn.server.nodemanager.executor.LocalizerStartContext;
 import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.conf.Configuration;
@@ -822,6 +824,96 @@ public class TestResourceLocalizationService {
 
   @Test
   @Timeout(value = 10)
+  public void testDownloadingResourcesCleanedUpWhenDispatchFails()
+      throws Exception {
+    DrainDispatcher dispatcher = new DrainDispatcher();
+    dispatcher.init(conf);
+    dispatcher.start();
+    try {
+      ContainerExecutor exec = mock(ContainerExecutor.class);
+      DeletionService delService = mock(DeletionService.class);
+      LocalDirsHandlerService dirsHandler =
+          mock(LocalDirsHandlerService.class);
+      // Fail localization so LocalizerRunner.run() takes the error path.
+      when(dirsHandler.getLocalPathForWrite(isA(String.class)))
+          .thenThrow(new IOException("Simulated disk failure"));
+
+      ResourceLocalizationService rls =
+          new ResourceLocalizationService(dispatcher, exec, delService,
+              dirsHandler, nmContext, metrics);
+      rls.init(conf);
+
+      final ApplicationId appId =
+          BuilderUtils.newApplicationId(314159265358979L, 3);
+      final Container c = getMockContainer(appId, 42, "user0");
+      LocalizerRunner runner = rls.new LocalizerRunner(
+          new LocalizerContext("user0", c.getContainerId(), null),
+          c.getContainerId().toString());
+
+      // A resource that was in DOWNLOADING state when the localizer died.
+      LocalizedResource rsrc = mock(LocalizedResource.class);
+      when(rsrc.getLocalPath()).thenReturn(
+          new Path("/local/usercache/user0/filecache/10/foo.jar"));
+      LocalizerResourceRequestEvent scheduledEvent =
+          mock(LocalizerResourceRequestEvent.class);
+      when(scheduledEvent.getResource()).thenReturn(rsrc);
+      runner.scheduled.put(mock(LocalResourceRequest.class), scheduledEvent);
+
+      // Simulate the localizer thread being interrupted by a container kill.
+      // Dispatching the failure event then fails in the real AsyncDispatcher:
+      // the queue put throws InterruptedException (clearing the flag) and
+      // it is rethrown as YarnRuntimeException.
+      assertFalse(Thread.currentThread().isInterrupted());
+      Thread.currentThread().interrupt();
+      boolean interrupted;
+      try {
+        // Must not propagate the dispatch failure, and must still unlock
+        // the DOWNLOADING resource and schedule the deletion task.
+        runner.run();
+      } finally {
+        interrupted = Thread.interrupted();
+      }
+      // The interrupt status must be restored after the dispatch failure
+      // was swallowed.
+      assertTrue(interrupted);
+
+      verify(rsrc).unlock();
+      assertTrue(runner.scheduled.isEmpty());
+
+      // A late heartbeat, e.g. an in-flight FETCH_FAILURE, arrives before
+      // cleanupPrivLocalizers() removes the runner. It must not hand out a
+      // pending resource, since nobody would unlock it.
+      LocalizedResource pendingRsrc = mock(LocalizedResource.class);
+      when(pendingRsrc.getState()).thenReturn(ResourceState.DOWNLOADING);
+      when(pendingRsrc.tryAcquire()).thenReturn(true);
+      LocalizerResourceRequestEvent pendingEvent =
+          mock(LocalizerResourceRequestEvent.class);
+      when(pendingEvent.getResource()).thenReturn(pendingRsrc);
+      runner.addResource(pendingEvent);
+      LocalizerHeartbeatResponse response = runner.processHeartbeat(
+          Collections.<LocalResourceStatus>emptyList());
+      assertEquals(LocalizerAction.DIE, response.getLocalizerAction());
+      verify(pendingRsrc, never()).tryAcquire();
+      // Only the localization dir and _tmp download dir of the DOWNLOADING
+      // resource. The nmPrivate token file path was never resolved, so no
+      // deletion task is scheduled for it.
+      ArgumentCaptor<FileDeletionTask> captor =
+          ArgumentCaptor.forClass(FileDeletionTask.class);
+      verify(delService, times(1)).delete(captor.capture());
+      FileDeletionTask rsrcTask = captor.getValue();
+      assertEquals("user0", rsrcTask.getUser());
+      assertNull(rsrcTask.getSubDir());
+      assertEquals(Arrays.asList(
+          new Path("/local/usercache/user0/filecache/10"),
+          new Path("/local/usercache/user0/filecache/10_tmp")),
+          rsrcTask.getBaseDirs());
+    } finally {
+      dispatcher.stop();
+    }
+  }
+
+  @Test
+  @Timeout(value = 10)
   @SuppressWarnings({"unchecked", "methodlength"}) // mocked generics
   public void testLocalizationHeartbeat() throws Exception {
     List<Path> localDirs = new ArrayList<Path>();
@@ -945,6 +1037,13 @@ public class TestResourceLocalizationService {
       privateResourceList.add(req2);
       privateResourceList.add(req3);
       rsrcs.put(LocalResourceVisibility.PRIVATE, privateResourceList);
+      // Keep the localizer running until the heartbeats are done, as a real
+      // localizer does. Heartbeats to an exited runner are answered with DIE.
+      final CountDownLatch localizerDone = new CountDownLatch(1);
+      doAnswer(invocation -> {
+        localizerDone.await();
+        return null;
+      }).when(exec).startLocalizer(isA(LocalizerStartContext.class));
       spyService.handle(new ContainerLocalizationRequestEvent(c, rsrcs));
       // Sigh. Thread init of private localizer not accessible
       Thread.sleep(1000);
@@ -1052,6 +1151,9 @@ public class TestResourceLocalizationService {
       response = spyService.heartbeat(stat);
       assertEquals(LocalizerAction.DIE, response.getLocalizerAction());
 
+      LocalizerRunner runner = spyService.getLocalizerRunner(ctnrStr);
+      localizerDone.countDown();
+      runner.join();
       dispatcher.await();
       // verify container notification
       ArgumentMatcher<ContainerEvent> matchesContainerLoc =
