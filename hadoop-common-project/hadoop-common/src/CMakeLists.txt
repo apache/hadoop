@@ -41,6 +41,32 @@ endif()
 # Configure JNI.
 include(HadoopJNI)
 
+# Windows builds winutils and hadoop.dll from a different set of sources, and
+# needs none of the configuration below.
+if(WIN32)
+    # Honor INTERPROCEDURAL_OPTIMIZATION with MSVC.
+    cmake_policy(SET CMP0069 NEW)
+
+    # The generator expression stops multi-configuration generators such as
+    # Visual Studio from appending the configuration name.
+    if(NOT HADOOP_BIN_DIR)
+        set(HADOOP_BIN_DIR ${CMAKE_BINARY_DIR}/bin)
+    endif()
+    file(TO_CMAKE_PATH "${HADOOP_BIN_DIR}" HADOOP_BIN_DIR)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY $<1:${HADOOP_BIN_DIR}>)
+    set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY $<1:${HADOOP_BIN_DIR}>)
+
+    # Link-time code generation, debug symbols and unused code elimination.
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    add_compile_definitions(UNICODE _UNICODE)
+    add_compile_options(/Zi $<$<CONFIG:Release>:/Oi> $<$<CONFIG:Release>:/Gy>)
+    add_link_options(/DEBUG $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+
+    add_subdirectory(main/winutils)
+    add_subdirectory(main/native)
+    return()
+endif()
+
 # Require zlib.
 set(STORED_CMAKE_FIND_LIBRARY_SUFFIXES ${CMAKE_FIND_LIBRARY_SUFFIXES})
 hadoop_set_find_shared_library_version("1")
