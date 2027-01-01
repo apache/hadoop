@@ -25,8 +25,9 @@ import org.apache.hadoop.yarn.api.protocolrecords.ValidateVolumeCapabilitiesRequ
 import org.apache.hadoop.yarn.api.protocolrecords.ValidateVolumeCapabilitiesRequest.VolumeCapability;
 import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.CsiAdaptorProtos;
-import org.apache.hadoop.yarn.proto.YarnProtos;
+import org.apache.hadoop.yarn.proto.YarnProtos.StringStringMapProto;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -79,14 +80,10 @@ public class NodePublishVolumeRequestPBImpl extends
   public void setSecrets(Map<String, String> secrets) {
     if (secrets != null) {
       Preconditions.checkNotNull(builder);
-      for(Map.Entry<String, String> entry : secrets.entrySet()) {
-        YarnProtos.StringStringMapProto mapEntry =
-            YarnProtos.StringStringMapProto.newBuilder()
-                .setKey(entry.getKey())
-                .setValue(entry.getValue())
-                .build();
-        builder.addSecrets(mapEntry);
-      }
+      List<StringStringMapProto> entries =
+          ProtoUtils.convertToProtoFormat(secrets);
+      builder.clearSecrets();
+      builder.addAllSecrets(entries);
     }
   }
 
@@ -120,14 +117,10 @@ public class NodePublishVolumeRequestPBImpl extends
   public void setPublishContext(Map<String, String> publishContext) {
     if (publishContext != null) {
       Preconditions.checkNotNull(builder);
-      for(Map.Entry<String, String> entry : publishContext.entrySet()) {
-        YarnProtos.StringStringMapProto mapEntry =
-            YarnProtos.StringStringMapProto.newBuilder()
-                .setKey(entry.getKey())
-                .setValue(entry.getValue())
-                .build();
-        builder.addPublishContext(mapEntry);
-      }
+      List<StringStringMapProto> entries =
+          ProtoUtils.convertToProtoFormat(publishContext);
+      builder.clearPublishContext();
+      builder.addAllPublishContext(entries);
     }
   }
 

@@ -96,11 +96,10 @@ public class ResourceAllocationRequestPBImpl extends
   @Override
   public void setCapability(Resource newCapability) {
     maybeInitBuilder();
+    capability = newCapability;
     if (newCapability == null) {
       builder.clearResource();
-      return;
     }
-    capability = newCapability;
   }
 
   @Override

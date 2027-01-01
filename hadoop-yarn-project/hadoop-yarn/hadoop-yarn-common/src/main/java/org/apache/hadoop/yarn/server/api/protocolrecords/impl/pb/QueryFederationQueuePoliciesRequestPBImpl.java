@@ -20,6 +20,7 @@ package org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb;
 
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
 import org.apache.hadoop.util.Preconditions;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.QueryFederationQueuePoliciesRequestProtoOrBuilder;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.QueryFederationQueuePoliciesRequestProto;
 import org.apache.hadoop.yarn.server.api.protocolrecords.QueryFederationQueuePoliciesRequest;
@@ -113,6 +114,7 @@ public class QueryFederationQueuePoliciesRequestPBImpl
   public void setQueues(List<String> pQueues) {
     if (pQueues == null || pQueues.isEmpty()) {
       maybeInitBuilder();
+      builder.clearQueues();
       if (this.queues != null) {
         this.queues.clear();
       }
@@ -121,8 +123,7 @@ public class QueryFederationQueuePoliciesRequestPBImpl
     if (this.queues == null) {
       this.queues = new ArrayList<>();
     }
-    this.queues.clear();
-    this.queues.addAll(pQueues);
+    ProtoUtils.replaceContents(this.queues, pQueues);
   }
 
   private void initQueues() {
@@ -175,7 +176,7 @@ public class QueryFederationQueuePoliciesRequestPBImpl
 
   private void addQueuesToProto() {
     maybeInitBuilder();
-    builder.clearQueue();
+    builder.clearQueues();
     if (this.queues == null) {
       return;
     }

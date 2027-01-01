@@ -115,6 +115,7 @@ public class PreemptionContractPBImpl extends PreemptionContract {
   @Override
   public synchronized void setContainers(
       final Set<PreemptionContainer> containers) {
+    maybeInitBuilder();
     if (null == containers) {
       builder.clearContainer();
     }
@@ -130,7 +131,8 @@ public class PreemptionContractPBImpl extends PreemptionContract {
   @Override
   public synchronized void setResourceRequest(
       final List<PreemptionResourceRequest> req) {
-    if (null == resources) {
+    maybeInitBuilder();
+    if (req == null) {
       builder.clearResource();
     }
     this.resources = req;

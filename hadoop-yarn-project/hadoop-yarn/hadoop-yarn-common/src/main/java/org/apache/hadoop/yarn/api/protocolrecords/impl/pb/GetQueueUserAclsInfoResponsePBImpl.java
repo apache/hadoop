@@ -62,6 +62,7 @@ public class GetQueueUserAclsInfoResponsePBImpl extends GetQueueUserAclsInfoResp
 
   @Override
   public void setUserAclsInfoList(List<QueueUserACLInfo> queueUserAclsList) {
+    maybeInitBuilder();
     if (queueUserAclsList == null) {
       builder.clearQueueUserAcls();
     }

@@ -141,7 +141,7 @@ extends ApplicationSubmissionContext {
     if (this.resource != null) {
       builder.setResource(convertToProtoFormat(this.resource));
     }
-    if (this.applicationTags != null && !this.applicationTags.isEmpty()) {
+    if (this.applicationTags != null) {
       builder.clearApplicationTags();
       builder.addAllApplicationTags(this.applicationTags);
     }
@@ -302,12 +302,13 @@ extends ApplicationSubmissionContext {
       this.applicationTags = null;
       return;
     }
-    // Convert applicationTags to lower case and add
-    this.applicationTags = new TreeSet<>();
+    // Convert applicationTags to lower case, and assign only after every tag
+    // converts, so a rejected tag keeps the current tags.
+    Set<String> converted = new TreeSet<>();
     for (String tag : tags) {
-      this.applicationTags.add(
-          forceLowerCaseTags ? StringUtils.toLowerCase(tag) : tag);
+      converted.add(forceLowerCaseTags ? StringUtils.toLowerCase(tag) : tag);
     }
+    this.applicationTags = converted;
   }
 
   @Override
@@ -408,11 +409,10 @@ extends ApplicationSubmissionContext {
   @Override
   public synchronized void setReservationID(ReservationId reservationID) {
     maybeInitBuilder();
+    this.reservationId = reservationID;
     if (reservationID == null) {
       builder.clearReservationId();
-      return;
     }
-    this.reservationId = reservationID;
   }
 
   @Override
@@ -627,8 +627,7 @@ extends ApplicationSubmissionContext {
       return;
     }
     initApplicationTimeout();
-    this.applicationTimeouts.clear();
-    this.applicationTimeouts.putAll(appTimeouts);
+    ProtoUtils.replaceContents(this.applicationTimeouts, appTimeouts);
   }
 
   private void addApplicationTimeouts() {
@@ -735,8 +734,7 @@ extends ApplicationSubmissionContext {
       return;
     }
     initApplicationSchedulingProperties();
-    this.schedulingProperties.clear();
-    this.schedulingProperties.putAll(schedulingPropertyMap);
+    ProtoUtils.replaceContents(this.schedulingProperties, schedulingPropertyMap);
   }
 
   @VisibleForTesting

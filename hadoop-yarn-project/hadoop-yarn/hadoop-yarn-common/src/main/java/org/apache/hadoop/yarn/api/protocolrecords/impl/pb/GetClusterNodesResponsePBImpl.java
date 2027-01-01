@@ -61,6 +61,7 @@ public class GetClusterNodesResponsePBImpl extends GetClusterNodesResponse {
   
   @Override
   public void setNodeReports(List<NodeReport> nodeManagers) {
+    maybeInitBuilder();
     if (nodeManagers == null) {
       builder.clearNodeReports();
     }

@@ -20,6 +20,7 @@ package org.apache.hadoop.yarn.server.api.protocolrecords.impl.pb;
 import org.apache.hadoop.classification.InterfaceAudience.Private;
 import org.apache.hadoop.classification.InterfaceStability.Unstable;
 import org.apache.hadoop.thirdparty.protobuf.TextFormat;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.DeleteFederationQueuePoliciesRequestProtoOrBuilder;
 import org.apache.hadoop.yarn.proto.YarnServerResourceManagerServiceProtos.DeleteFederationQueuePoliciesRequestProto;
 import org.apache.hadoop.yarn.server.api.protocolrecords.DeleteFederationQueuePoliciesRequest;
@@ -121,6 +122,7 @@ public class DeleteFederationQueuePoliciesRequestPBImpl
   public void setQueues(List<String> pQueues) {
     if (pQueues == null || pQueues.isEmpty()) {
       maybeInitBuilder();
+      builder.clearQueues();
       if (this.queues != null) {
         this.queues.clear();
       }
@@ -129,8 +131,7 @@ public class DeleteFederationQueuePoliciesRequestPBImpl
     if (this.queues == null) {
       this.queues = new ArrayList<>();
     }
-    this.queues.clear();
-    this.queues.addAll(pQueues);
+    ProtoUtils.replaceContents(this.queues, pQueues);
   }
 
   private synchronized void maybeInitBuilder() {

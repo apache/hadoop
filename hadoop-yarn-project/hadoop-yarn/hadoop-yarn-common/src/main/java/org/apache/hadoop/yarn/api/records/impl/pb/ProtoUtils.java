@@ -20,7 +20,9 @@ package org.apache.hadoop.yarn.api.records.impl.pb;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -109,6 +111,30 @@ public class ProtoUtils {
 
   public static final Interner<ByteString> BYTE_STRING_INTERNER =
       Interners.newWeakInterner();
+
+  /** Replace cached collection contents, including when the input is a backed view. */
+  public static <T> void replaceContents(Collection<T> target, Collection<T> values) {
+    if (target == values) {
+      return;
+    }
+    if (!target.isEmpty()) {
+      values = new ArrayList<>(values);
+      target.clear();
+    }
+    target.addAll(values);
+  }
+
+  /** Replace cached map contents, including when the input is a backed view. */
+  public static <K, V> void replaceContents(Map<K, V> target, Map<K, V> values) {
+    if (target == values) {
+      return;
+    }
+    if (!target.isEmpty()) {
+      values = new LinkedHashMap<>(values);
+      target.clear();
+    }
+    target.putAll(values);
+  }
 
   /*
    * ContainerState

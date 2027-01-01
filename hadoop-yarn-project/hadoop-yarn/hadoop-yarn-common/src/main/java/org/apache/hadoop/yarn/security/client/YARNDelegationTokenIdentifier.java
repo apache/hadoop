@@ -121,7 +121,7 @@ public abstract class YARNDelegationTokenIdentifier extends
     YARNDelegationTokenIdentifier policy = Records.newRecord(YARNDelegationTokenIdentifier.class);
     policy.setOwner(owner);
     policy.setRenewer(renewer);
-    policy.setRenewer(realUser);
+    policy.setRealUser(realUser);
     return policy;
   }
 }

@@ -89,11 +89,10 @@ public class ReservationDeleteRequestPBImpl extends ReservationDeleteRequest {
   @Override
   public void setReservationId(ReservationId reservationId) {
     maybeInitBuilder();
+    this.reservationId = reservationId;
     if (reservationId == null) {
       builder.clearReservationId();
-      return;
     }
-    this.reservationId = reservationId;
   }
 
   private ReservationIdPBImpl convertFromProtoFormat(ReservationIdProto p) {

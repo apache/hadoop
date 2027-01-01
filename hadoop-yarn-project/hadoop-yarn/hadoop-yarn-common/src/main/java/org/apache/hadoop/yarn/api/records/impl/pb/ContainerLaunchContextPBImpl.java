@@ -173,8 +173,7 @@ extends ContainerLaunchContext {
     if (commands == null)
       return;
     initCommands();
-    this.commands.clear();
-    this.commands.addAll(commands);
+    ProtoUtils.replaceContents(this.commands, commands);
   }
   
   private void addCommandsToProto() {
@@ -211,8 +210,7 @@ extends ContainerLaunchContext {
       return;
     checkLocalResources(localResources);
     initLocalResources();
-    this.localResources.clear();
-    this.localResources.putAll(localResources);
+    ProtoUtils.replaceContents(this.localResources, localResources);
   }
   
   private void checkLocalResources(Map<String, LocalResource> localResources) {
@@ -403,11 +401,13 @@ extends ContainerLaunchContext {
     if (env == null)
       return;
     initEnv();
-    this.environment.clear();
+    Map<String, String> replacement = new HashMap<>();
     for (Map.Entry<String, String> e : env.entrySet()) {
-      this.environment.put(StringInterner.weakIntern(e.getKey()),
+      replacement.put(StringInterner.weakIntern(e.getKey()),
           StringInterner.weakIntern(e.getValue()));
     }
+    this.environment.clear();
+    this.environment.putAll(replacement);
   }
   
   private void addEnvToProto() {
@@ -517,11 +517,13 @@ extends ContainerLaunchContext {
     if (appACLs == null)
       return;
     initApplicationACLs();
-    this.applicationACLS.clear();
+    Map<ApplicationAccessType, String> replacement = new HashMap<>();
     for (Map.Entry<ApplicationAccessType, String> e : appACLs.entrySet()) {
-      this.applicationACLS.put(e.getKey(),
+      replacement.put(e.getKey(),
           StringInterner.weakIntern(e.getValue()));
     }
+    this.applicationACLS.clear();
+    this.applicationACLS.putAll(replacement);
   }
 
   public ContainerRetryContext getContainerRetryContext() {

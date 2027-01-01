@@ -109,6 +109,7 @@ public class StrictPreemptionContractPBImpl extends StrictPreemptionContract {
   @Override
   public synchronized void setContainers(
       final Set<PreemptionContainer> containers) {
+    maybeInitBuilder();
     if (null == containers) {
       builder.clearContainer();
     }

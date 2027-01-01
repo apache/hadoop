@@ -115,6 +115,7 @@ public class RegisterNodeManagerResponsePBImpl
       builder.clearResource();
     }
     this.resource = resource;
+    rebuild = true;
   }
 
   @Override

@@ -91,11 +91,11 @@ public class RouterMasterKeyResponsePBImpl extends RouterMasterKeyResponse {
   @Override
   public void setRouterMasterKey(RouterMasterKey masterKey) {
     maybeInitBuilder();
+    this.routerMasterKey = masterKey;
     if (masterKey == null) {
       builder.clearRouterMasterKey();
       return;
     }
-    this.routerMasterKey = masterKey;
     builder.setRouterMasterKey(convertToProtoFormat(masterKey));
   }
 

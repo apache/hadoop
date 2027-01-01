@@ -21,6 +21,7 @@ package org.apache.hadoop.yarn.api.records;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.hadoop.yarn.api.records.impl.pb.ResourceUtilizationPBImpl;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -112,5 +113,21 @@ public class TestResourceUtilization {
     assertEquals(u1, u4);
     u1.subtractFrom(10, 0, 0.0f);
     assertEquals(u1, u3);
+  }
+
+  @Test
+  void testCustomResourceReplacementAndIndividualUpdates() {
+    ResourceUtilizationPBImpl usage = new ResourceUtilizationPBImpl();
+    usage.setCustomResources(Map.of("gpu", 1f));
+    usage.setCustomResources(Map.of("disk", 2f));
+    ResourceUtilizationPBImpl restored = new ResourceUtilizationPBImpl(usage.getProto());
+    assertEquals(Map.of("disk", 2f), restored.getCustomResources());
+    restored.setCustomResource("disk", 3f);
+    restored.addTo(0, 0, 0, "gpu", 4f);
+    ResourceUtilizationPBImpl updated = new ResourceUtilizationPBImpl(restored.getProto());
+    assertEquals(Map.of("disk", 3f, "gpu", 4f), updated.getCustomResources());
+    assertEquals(restored, updated);
+    assertEquals(restored.hashCode(), updated.hashCode());
+    assertNotEquals(usage, updated);
   }
 }

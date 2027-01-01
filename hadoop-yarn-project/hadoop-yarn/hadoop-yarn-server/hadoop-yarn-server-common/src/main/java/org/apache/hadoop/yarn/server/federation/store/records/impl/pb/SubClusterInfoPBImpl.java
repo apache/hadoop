@@ -102,11 +102,11 @@ public class SubClusterInfoPBImpl extends SubClusterInfo {
   @Override
   public void setSubClusterId(SubClusterId subClusterId) {
     maybeInitBuilder();
+    this.subClusterId = subClusterId;
     if (subClusterId == null) {
       builder.clearSubClusterId();
       return;
     }
-    this.subClusterId = subClusterId;
     builder.setSubClusterId(convertToProtoFormat(subClusterId));
   }
 
@@ -214,6 +214,7 @@ public class SubClusterInfoPBImpl extends SubClusterInfo {
 
   @Override
   public void setLastStartTime(long lastStartTime) {
+    maybeInitBuilder();
     Preconditions.checkNotNull(builder);
     builder.setLastStartTime(lastStartTime);
   }

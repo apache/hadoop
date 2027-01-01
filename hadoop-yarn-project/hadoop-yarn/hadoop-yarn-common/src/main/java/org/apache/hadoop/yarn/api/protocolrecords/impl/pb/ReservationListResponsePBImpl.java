@@ -81,11 +81,12 @@ public class ReservationListResponsePBImpl extends
   @Override
   public void setReservationAllocationState(List<ReservationAllocationState>
                                                       newReservations) {
+    maybeInitBuilder();
+    reservations = newReservations;
     if (newReservations == null) {
       builder.clearReservations();
       return;
     }
-    reservations = newReservations;
     mergeLocalToProto();
   }
 

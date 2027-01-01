@@ -174,8 +174,7 @@ public class UpdateApplicationTimeoutsRequestPBImpl
       return;
     }
     initApplicationTimeout();
-    this.applicationTimeouts.clear();
-    this.applicationTimeouts.putAll(appTimeouts);
+    ProtoUtils.replaceContents(this.applicationTimeouts, appTimeouts);
   }
 
   private void addApplicationTimeouts() {

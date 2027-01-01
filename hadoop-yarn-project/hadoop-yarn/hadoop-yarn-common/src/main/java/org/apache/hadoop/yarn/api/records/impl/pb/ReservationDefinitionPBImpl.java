@@ -53,6 +53,9 @@ public class ReservationDefinitionPBImpl extends ReservationDefinition {
   }
 
   private void mergeLocalToBuilder() {
+    if (this.priority != null) {
+      builder.setPriority(((PriorityPBImpl) this.priority).getProto());
+    }
     if (this.reservationReqs != null) {
       builder
           .setReservationRequests(convertToProtoFormat(this.reservationReqs));
@@ -127,11 +130,11 @@ public class ReservationDefinitionPBImpl extends ReservationDefinition {
 
   @Override
   public void setReservationRequests(ReservationRequests reservationRequests) {
+    maybeInitBuilder();
+    this.reservationReqs = reservationRequests;
     if (reservationRequests == null) {
       builder.clearReservationRequests();
-      return;
     }
-    this.reservationReqs = reservationRequests;
   }
 
   @Override
@@ -170,7 +173,7 @@ public class ReservationDefinitionPBImpl extends ReservationDefinition {
   public void setPriority(Priority priority) {
     maybeInitBuilder();
     if (priority == null) {
-      this.priority = Priority.UNDEFINED;
+      builder.clearPriority();
     }
     this.priority = priority;
   }

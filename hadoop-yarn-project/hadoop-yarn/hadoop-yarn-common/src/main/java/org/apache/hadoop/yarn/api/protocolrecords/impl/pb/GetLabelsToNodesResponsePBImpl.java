@@ -30,6 +30,7 @@ import org.apache.hadoop.classification.InterfaceAudience.Public;
 import org.apache.hadoop.classification.InterfaceStability.Evolving;
 import org.apache.hadoop.yarn.api.records.NodeId;
 import org.apache.hadoop.yarn.api.records.impl.pb.NodeIdPBImpl;
+import org.apache.hadoop.yarn.api.records.impl.pb.ProtoUtils;
 import org.apache.hadoop.yarn.proto.YarnProtos.NodeIdProto;
 import org.apache.hadoop.yarn.api.protocolrecords.GetLabelsToNodesResponse;
 import org.apache.hadoop.yarn.proto.YarnProtos.LabelsToNodeIdsProto;
@@ -69,10 +70,7 @@ public class GetLabelsToNodesResponsePBImpl extends
         NodeId node = new NodeIdPBImpl(n);
         setNodes.add(node);
       }
-      if (!setNodes.isEmpty()) {
-        this.labelsToNodes
-            .put(c.getNodeLabels(), setNodes);
-      }
+      this.labelsToNodes.put(c.getNodeLabels(), setNodes);
     }
   }
 
@@ -172,8 +170,7 @@ public class GetLabelsToNodesResponsePBImpl extends
   @Evolving
   public void setLabelsToNodes(Map<String, Set<NodeId>> map) {
     initLabelsToNodes();
-    labelsToNodes.clear();
-    labelsToNodes.putAll(map);
+    ProtoUtils.replaceContents(labelsToNodes, map);
   }
 
   @Override
