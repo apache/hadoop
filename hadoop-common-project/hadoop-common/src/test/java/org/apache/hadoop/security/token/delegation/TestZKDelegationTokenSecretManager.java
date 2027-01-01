@@ -52,6 +52,7 @@ import org.apache.hadoop.io.Text;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.token.SecretManager;
 import org.apache.hadoop.security.token.Token;
+import org.apache.hadoop.security.token.delegation.AbstractDelegationTokenSecretManager.DelegationTokenInformation;
 import org.apache.hadoop.security.token.delegation.web.DelegationTokenIdentifier;
 import org.apache.hadoop.security.token.delegation.web.DelegationTokenManager;
 import org.apache.hadoop.test.GenericTestUtils;
@@ -71,6 +72,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -361,6 +364,35 @@ public class TestZKDelegationTokenSecretManager {
       } finally {
         destroyIfNotNull(tm1, conf);
       }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testExpiredCacheEntryAfterPeerRenewal(boolean watcherEnabled) throws Exception {
+    Configuration conf = getSecretConf(zkServer.getConnectString());
+    conf.setBoolean(ZKDelegationTokenSecretManager.ZK_DTSM_TOKEN_WATCHER_ENABLED, watcherEnabled);
+    // Keep the remover from evicting the stale entry before verification.
+    conf.setLong(DelegationTokenManager.REMOVAL_SCAN_INTERVAL,
+        TimeUnit.MILLISECONDS.toSeconds(Long.MAX_VALUE));
+    Text kind = new Text("bla");
+    StartupHookSecretManager peer = new StartupHookSecretManager(conf, kind);
+    StartupHookSecretManager verifier = new StartupHookSecretManager(conf, kind);
+    try {
+      peer.startThreads();
+      DelegationTokenIdentifier id = new DelegationTokenIdentifier(
+          kind, new Text("owner"), new Text("renewer"), null);
+      Token<DelegationTokenIdentifier> token = new Token<>(id, peer);
+      long renewed = peer.renewToken(token, "renewer");
+
+      verifier.startThreads();
+      // Simulate a local cache that has not yet seen the renewal.
+      verifier.currentTokens.put(id, new DelegationTokenInformation(0, token.getPassword()));
+      verifier.verifyToken(id, token.getPassword());
+      assertEquals(renewed, verifier.getTokenInfoFromMemory(id).getRenewDate());
+    } finally {
+      verifier.stopThreads();
+      peer.stopThreads();
     }
   }
 
