@@ -45,6 +45,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TestDynamicInputFormat {
@@ -212,5 +215,53 @@ public class TestDynamicInputFormat {
     assertTrue(!firstContext.equals(thirdContext),
         "Contexts from different DynamicInputFormat " +
         "objects should be different.");
+  }
+
+  /**
+   * A missing chunk dir must fail the task, not silently copy nothing.
+   */
+  @Test
+  public void testAcquireFailsWhenChunkDirIsMissing() throws Exception {
+    FileSystem fs = cluster.getFileSystem();
+    Path metaDir = fs.makeQualified(
+        new Path("/tmp/testDynamicChunkDir/missing"));
+    fs.delete(metaDir, true);
+    Configuration configuration = newListingConfiguration(metaDir);
+    DynamicInputChunkContext<Text, CopyListingFileStatus> chunkContext =
+        new DynamicInputChunkContext<Text, CopyListingFileStatus>(configuration);
+    TaskAttemptContext taskAttemptContext =
+        new StubContext(configuration, null, 0).getContext();
+
+    assertFalse(fs.exists(new Path(metaDir, "chunkDir")));
+    IOException ioe = assertThrows(IOException.class,
+        () -> chunkContext.acquire(taskAttemptContext));
+    assertTrue(ioe.getMessage().contains("Chunk directory"),
+        "Unexpected exception: " + ioe);
+  }
+
+  /**
+   * An empty chunk dir is the normal end-of-work state.
+   */
+  @Test
+  public void testAcquireReturnsNullWhenChunkDirIsEmpty() throws Exception {
+    FileSystem fs = cluster.getFileSystem();
+    Path metaDir = fs.makeQualified(
+        new Path("/tmp/testDynamicChunkDir/empty"));
+    fs.delete(metaDir, true);
+    assertTrue(fs.mkdirs(new Path(metaDir, "chunkDir")));
+    Configuration configuration = newListingConfiguration(metaDir);
+    DynamicInputChunkContext<Text, CopyListingFileStatus> chunkContext =
+        new DynamicInputChunkContext<Text, CopyListingFileStatus>(configuration);
+    TaskAttemptContext taskAttemptContext =
+        new StubContext(configuration, null, 0).getContext();
+
+    assertNull(chunkContext.acquire(taskAttemptContext));
+  }
+
+  private static Configuration newListingConfiguration(Path metaDir) {
+    Configuration configuration = new Configuration();
+    configuration.set(DistCpConstants.CONF_LABEL_LISTING_FILE_PATH,
+        new Path(metaDir, "fileList.seq").toString());
+    return configuration;
   }
 }
