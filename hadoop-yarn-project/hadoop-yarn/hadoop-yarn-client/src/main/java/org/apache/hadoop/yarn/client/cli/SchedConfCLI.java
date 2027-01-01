@@ -33,20 +33,17 @@ import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Tool;
 import org.apache.hadoop.util.XMLUtils;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
-import org.apache.hadoop.yarn.webapp.dao.ConfInfo;
 import org.apache.hadoop.yarn.webapp.dao.QueueConfigInfo;
 import org.apache.hadoop.yarn.webapp.dao.SchedConfUpdateInfo;
 import org.apache.hadoop.yarn.webapp.util.WebAppUtils;
 import org.apache.hadoop.yarn.webapp.util.YarnWebServiceUtils;
 
-import javax.xml.bind.JAXBContext;
-import javax.xml.bind.Marshaller;
+import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.OutputKeys;
-import javax.xml.transform.Source;
 import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
-import javax.xml.transform.stream.StreamSource;
 import javax.ws.rs.client.Client;
 import javax.ws.rs.client.ClientBuilder;
 import javax.ws.rs.client.Entity;
@@ -55,7 +52,8 @@ import javax.ws.rs.client.WebTarget;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response.Status;
-import java.io.StringReader;
+
+import java.io.InputStream;
 import java.io.StringWriter;
 import java.io.IOException;
 import java.net.HttpURLConnection;
@@ -68,6 +66,7 @@ import java.util.Map;
 import org.glassfish.jersey.client.ClientConfig;
 import org.glassfish.jersey.client.ClientProperties;
 import org.glassfish.jersey.client.HttpUrlConnectorProvider;
+import org.w3c.dom.Element;
 
 /**
  * CLI for modifying scheduler configuration.
@@ -189,17 +188,26 @@ public class SchedConfCLI extends Configured implements Tool {
     }
   }
 
-  private static void prettyFormatWithIndent(String input, int indent)
-      throws Exception {
-    Source xmlInput = new StreamSource(new StringReader(input));
-    StringWriter sw = new StringWriter();
-    StreamResult xmlOutput = new StreamResult(sw);
+  private static void printSchedulerConf(Response response) throws Exception {
+    MediaType type = response.getMediaType();
+    if (type == null || !(MediaType.APPLICATION_XML_TYPE.isCompatible(type)
+        || MediaType.TEXT_XML_TYPE.isCompatible(type) || type.getSubtype().endsWith("+xml"))) {
+      throw new IOException("Unexpected scheduler configuration media type: " + type);
+    }
+    DocumentBuilderFactory factory = XMLUtils.newSecureDocumentBuilderFactory();
+    factory.setNamespaceAware(true);
+    InputStream input = response.readEntity(InputStream.class);
+    Element root = factory.newDocumentBuilder().parse(input).getDocumentElement();
+    if (!"configuration".equals(root.getNodeName()) || root.getNamespaceURI() != null) {
+      throw new IOException("Expected a scheduler configuration document");
+    }
+    StringWriter output = new StringWriter();
     TransformerFactory transformerFactory = XMLUtils.newSecureTransformerFactory();
-    transformerFactory.setAttribute("indent-number", indent);
+    transformerFactory.setAttribute("indent-number", 2);
     Transformer transformer = transformerFactory.newTransformer();
     transformer.setOutputProperty(OutputKeys.INDENT, "yes");
-    transformer.transform(xmlInput, xmlOutput);
-    System.out.println(xmlOutput.getWriter().toString());
+    transformer.transform(new DOMSource(root), new StreamResult(output));
+    System.out.println(output);
   }
 
   private WebTarget initializeWebResource(String webAppAddress) {
@@ -239,12 +247,7 @@ public class SchedConfCLI extends Configured implements Tool {
       response = builder.get(Response.class);
       if (response != null) {
         if (response.getStatus() == Status.OK.getStatusCode()) {
-          ConfInfo schedulerConf = response.readEntity(ConfInfo.class);
-          JAXBContext jaxbContext = JAXBContext.newInstance(ConfInfo.class);
-          Marshaller jaxbMarshaller = jaxbContext.createMarshaller();
-          StringWriter sw = new StringWriter();
-          jaxbMarshaller.marshal(schedulerConf, sw);
-          prettyFormatWithIndent(sw.toString(), 2);
+          printSchedulerConf(response);
           return 0;
         } else {
           System.err.println("Failed to get scheduler configuration: "
