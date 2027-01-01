@@ -102,7 +102,6 @@ public class SequenceFileAsBinaryInputFormat
     public synchronized boolean next(BytesWritable key, BytesWritable val)
         throws IOException {
       if (done) return false;
-      long pos = in.getPosition();
       boolean eof = -1 == in.nextRawKey(buffer);
       if (!eof) {
         key.set(buffer.getData(), 0, buffer.getLength());
@@ -112,7 +111,7 @@ public class SequenceFileAsBinaryInputFormat
         val.set(buffer.getData(), 0, buffer.getLength());
         buffer.reset();
       }
-      return !(done = (eof || (pos >= end && in.syncSeen())));
+      return !(done = (eof || in.syncSeenAtOrAfter(end)));
     }
 
     public long getPos() throws IOException {

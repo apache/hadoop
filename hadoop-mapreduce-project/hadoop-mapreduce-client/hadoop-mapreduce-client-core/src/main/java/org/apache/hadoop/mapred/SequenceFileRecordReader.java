@@ -78,12 +78,11 @@ public class SequenceFileRecordReader<K, V> implements RecordReader<K, V> {
     
   public synchronized boolean next(K key, V value) throws IOException {
     if (!more) return false;
-    long pos = in.getPosition();
     boolean remaining = (in.next(key) != null);
     if (remaining) {
       getCurrentValue(value);
     }
-    if (pos >= end && in.syncSeen()) {
+    if (in.syncSeenAtOrAfter(end)) {
       more = false;
     } else {
       more = remaining;
@@ -94,9 +93,8 @@ public class SequenceFileRecordReader<K, V> implements RecordReader<K, V> {
   protected synchronized boolean next(K key)
     throws IOException {
     if (!more) return false;
-    long pos = in.getPosition();
     boolean remaining = (in.next(key) != null);
-    if (pos >= end && in.syncSeen()) {
+    if (in.syncSeenAtOrAfter(end)) {
       more = false;
     } else {
       more = remaining;
