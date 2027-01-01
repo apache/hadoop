@@ -417,18 +417,23 @@ public class ClusterNodeTracker<N extends SchedulerNode> {
   public List<N> getNodesByResourceName(final String resourceName) {
     Preconditions.checkArgument(
         resourceName != null && !resourceName.isEmpty());
-    List<N> retNodes = new ArrayList<>();
-    if (ResourceRequest.ANY.equals(resourceName)) {
-      retNodes.addAll(getAllNodes());
-    } else if (nodeNameToNodeMap.containsKey(resourceName)) {
-      retNodes.add(nodeNameToNodeMap.get(resourceName));
-    } else if (nodesPerRack.containsKey(resourceName)) {
-      retNodes.addAll(nodesPerRack.get(resourceName));
-    } else {
-      LOG.info(
-          "Could not find a node matching given resourceName " + resourceName);
+    readLock.lock();
+    try {
+      List<N> retNodes = new ArrayList<>();
+      if (ResourceRequest.ANY.equals(resourceName)) {
+        retNodes.addAll(getAllNodes());
+      } else if (nodeNameToNodeMap.containsKey(resourceName)) {
+        retNodes.add(nodeNameToNodeMap.get(resourceName));
+      } else if (nodesPerRack.containsKey(resourceName)) {
+        retNodes.addAll(nodesPerRack.get(resourceName));
+      } else {
+        LOG.info(
+            "Could not find a node matching given resourceName " + resourceName);
+      }
+      return retNodes;
+    } finally {
+      readLock.unlock();
     }
-    return retNodes;
   }
 
   /**
@@ -442,20 +447,25 @@ public class ClusterNodeTracker<N extends SchedulerNode> {
   public List<NodeId> getNodeIdsByResourceName(final String resourceName) {
     Preconditions.checkArgument(
         resourceName != null && !resourceName.isEmpty());
-    List<NodeId> retNodes = new ArrayList<>();
-    if (ResourceRequest.ANY.equals(resourceName)) {
-      retNodes.addAll(getAllNodeIds());
-    } else if (nodeNameToNodeMap.containsKey(resourceName)) {
-      retNodes.add(nodeNameToNodeMap.get(resourceName).getNodeID());
-    } else if (nodesPerRack.containsKey(resourceName)) {
-      for (N node : nodesPerRack.get(resourceName)) {
-        retNodes.add(node.getNodeID());
+    readLock.lock();
+    try {
+      List<NodeId> retNodes = new ArrayList<>();
+      if (ResourceRequest.ANY.equals(resourceName)) {
+        retNodes.addAll(getAllNodeIds());
+      } else if (nodeNameToNodeMap.containsKey(resourceName)) {
+        retNodes.add(nodeNameToNodeMap.get(resourceName).getNodeID());
+      } else if (nodesPerRack.containsKey(resourceName)) {
+        for (N node : nodesPerRack.get(resourceName)) {
+          retNodes.add(node.getNodeID());
+        }
+      } else {
+        LOG.info(
+            "Could not find a node matching given resourceName " + resourceName);
       }
-    } else {
-      LOG.info(
-          "Could not find a node matching given resourceName " + resourceName);
+      return retNodes;
+    } finally {
+      readLock.unlock();
     }
-    return retNodes;
   }
 
   /**
