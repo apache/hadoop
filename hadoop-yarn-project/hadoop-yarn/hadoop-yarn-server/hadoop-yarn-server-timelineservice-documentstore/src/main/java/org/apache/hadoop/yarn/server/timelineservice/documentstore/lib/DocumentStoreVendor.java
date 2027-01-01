@@ -18,6 +18,8 @@
 
 package org.apache.hadoop.yarn.server.timelineservice.documentstore.lib;
 
+import java.util.Locale;
+
 /**
  * Represents the different vendors for DocumentStore.
  */
@@ -30,7 +32,7 @@ public enum DocumentStoreVendor {
   public static DocumentStoreVendor getStoreType(String storeTypeStr) {
     for (DocumentStoreVendor storeType : DocumentStoreVendor.values()) {
       if (storeType.name().equalsIgnoreCase(storeTypeStr)) {
-        return DocumentStoreVendor.valueOf(storeTypeStr.toUpperCase());
+        return DocumentStoreVendor.valueOf(storeTypeStr.toUpperCase(Locale.ROOT));
       }
     }
     throw new DocumentStoreNotSupportedException(
