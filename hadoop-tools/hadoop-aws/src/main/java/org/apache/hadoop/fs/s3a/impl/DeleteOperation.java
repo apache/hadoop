@@ -50,6 +50,7 @@ import static org.apache.hadoop.fs.s3a.impl.CallableSupplier.submit;
 
 /**
  * Implementation of the delete() operation.
+ * Some endpoints can delete a non-empty directory in one request.
  * This issues only one bulk delete at a time,
  * intending to update S3Guard after every request succeeded.
  * Now that S3Guard has been removed, it
@@ -118,6 +119,12 @@ public class DeleteOperation extends ExecutingStoreOperation<Boolean> {
   private final boolean dirOperationsPurgeUploads;
 
   /**
+   * When true, non-empty directories are deleted with a single request
+   * (for S3-compatible endpoints that support it).
+   */
+  private final boolean deleteNonEmptyDirectoryEnabled;
+
+  /**
    * Count of uploads aborted.
    */
   private Optional<Long> uploadsAborted = Optional.empty();
@@ -130,13 +137,15 @@ public class DeleteOperation extends ExecutingStoreOperation<Boolean> {
    * @param callbacks callback provider
    * @param pageSize size of delete pages
    * @param dirOperationsPurgeUploads Do directory operations purge pending uploads?
+   * @param deleteNonEmptyDirectoryEnabled delete a directory in one request
    */
   public DeleteOperation(final StoreContext context,
       final S3AFileStatus status,
       final boolean recursive,
       final OperationCallbacks callbacks,
       final int pageSize,
-      final boolean dirOperationsPurgeUploads) {
+      final boolean dirOperationsPurgeUploads,
+      final boolean deleteNonEmptyDirectoryEnabled) {
 
     super(context);
     this.status = status;
@@ -149,6 +158,7 @@ public class DeleteOperation extends ExecutingStoreOperation<Boolean> {
     executor = MoreExecutors.listeningDecorator(
         context.createThrottledExecutor(1));
     this.dirOperationsPurgeUploads = dirOperationsPurgeUploads;
+    this.deleteNonEmptyDirectoryEnabled = deleteNonEmptyDirectoryEnabled;
   }
 
   public long getFilesDeleted() {
@@ -221,12 +231,7 @@ public class DeleteOperation extends ExecutingStoreOperation<Boolean> {
       if (!recursive && status.isEmptyDirectory() == Tristate.FALSE) {
         throw new PathIsNotEmptyDirectoryException(path.toString());
       }
-      if (status.isEmptyDirectory() == Tristate.TRUE) {
-        LOG.debug("deleting empty directory {}", path);
-        deleteObjectAtPath(path, key, false);
-      } else {
-        deleteDirectoryTree(path, key);
-      }
+      deleteDirectoryTree(path, key);
 
     } else {
       // simple file.
@@ -240,8 +245,7 @@ public class DeleteOperation extends ExecutingStoreOperation<Boolean> {
   /**
    * Delete a directory tree.
    * <p>
-   * This is done by asking the filesystem for a list of all objects under
-   * the directory path.
+   * Bulk deletion starts by listing the objects under the directory path.
    * <p>
    * Once the first {@link #pageSize} worth of objects has been listed, a batch
    * delete is queued for execution in a separate thread; subsequent batches
@@ -260,8 +264,9 @@ public class DeleteOperation extends ExecutingStoreOperation<Boolean> {
     try (DurationInfo ignored =
              new DurationInfo(LOG, false, "deleting %s", dirKey)) {
 
+      final boolean empty = status.isEmptyDirectory() == Tristate.TRUE;
       final CompletableFuture<Long> abortUploads;
-      if (dirOperationsPurgeUploads) {
+      if (!empty && dirOperationsPurgeUploads) {
         final StoreContext sc = getStoreContext();
         final String key = dirKey;
         LOG.debug("All uploads under {} will be deleted", key);
@@ -271,27 +276,32 @@ public class DeleteOperation extends ExecutingStoreOperation<Boolean> {
         abortUploads = null;
       }
 
-      // init the lists of keys and paths to delete
-      resetDeleteList();
-      deleteFuture = null;
+      if (empty || deleteNonEmptyDirectoryEnabled) {
+        LOG.debug("Deleting directory {} in one request", path);
+        deleteObjectAtPath(path, dirKey, false);
+      } else {
+        // init the lists of keys and paths to delete
+        resetDeleteList();
+        deleteFuture = null;
 
-      // list files
-      LOG.debug("Getting objects for directory prefix {} to delete", dirKey);
-      final RemoteIterator<S3ALocatedFileStatus> locatedFiles =
-          callbacks.listFilesAndDirectoryMarkers(path, status,
-              true);
+        // list files
+        LOG.debug("Getting objects for directory prefix {} to delete", dirKey);
+        final RemoteIterator<S3ALocatedFileStatus> locatedFiles =
+            callbacks.listFilesAndDirectoryMarkers(path, status,
+                true);
 
-      // iterate through and delete. The next() call will block when a new S3
-      // page is required; this any active delete submitted to the executor
-      // will run in parallel with this.
-      while (locatedFiles.hasNext()) {
-        // get the next entry in the listing.
-        S3AFileStatus child = locatedFiles.next().toS3AFileStatus();
-        queueForDeletion(child);
+        // iterate through and delete. The next() call will block when a new S3
+        // page is required; this any active delete submitted to the executor
+        // will run in parallel with this.
+        while (locatedFiles.hasNext()) {
+          // get the next entry in the listing.
+          S3AFileStatus child = locatedFiles.next().toS3AFileStatus();
+          queueForDeletion(child);
+        }
+        LOG.debug("Deleting final batch of listed files");
+        submitNextBatch();
+        maybeAwaitCompletion(deleteFuture);
       }
-      LOG.debug("Deleting final batch of listed files");
-      submitNextBatch();
-      maybeAwaitCompletion(deleteFuture);
       uploadsAborted = waitForCompletionIgnoringExceptions(abortUploads);
     }
     LOG.debug("Delete \"{}\" completed; deleted {} objects and aborted {} uploads", path,
