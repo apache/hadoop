@@ -147,20 +147,30 @@ public class MagicS3GuardCommitter extends AbstractS3ACommitter {
     }
   }
 
+  @Override
+  protected void prepareTaskAttemptPath(TaskAttemptContext context)
+      throws IOException {
+    // Keyed uploads in in-memory mode need no directory marker in S3.
+    if (!isTrackMagicCommitsInMemoryEnabled(context.getConfiguration())) {
+      super.prepareTaskAttemptPath(context);
+    }
+  }
+
   /**
-   * Did this task write any files in the work directory?
-   * Probes for a task existing by looking to see if the attempt dir exists.
-   * This adds more HTTP requests to the call. It may be better just to
-   * return true and rely on the commit task doing the work.
-   * @param context the task's context
-   * @return true if the attempt path exists
-   * @throws IOException failure to list the path
+   * With in-memory tracking, skip committing tasks that wrote no uploads.
+   * Tasks using S3 tracking follow the normal commit path.
+   * @param context task attempt
+   * @return whether the task needs to commit
    */
   @Override
   public boolean needsTaskCommit(TaskAttemptContext context)
       throws IOException {
-    // return true as a dir was created here in setup;
-    return true;
+    if (!isTrackMagicCommitsInMemoryEnabled(context.getConfiguration())) {
+      return true;
+    }
+    List<SinglePendingCommit> commits = InMemoryMagicCommitTracker
+        .getTaskAttemptIdToMpuMetadata().get(context.getTaskAttemptID().toString());
+    return commits != null && !commits.isEmpty();
   }
 
   @Override
