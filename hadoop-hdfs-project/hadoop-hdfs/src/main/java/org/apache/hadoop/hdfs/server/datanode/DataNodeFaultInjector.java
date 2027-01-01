@@ -20,6 +20,7 @@ package org.apache.hadoop.hdfs.server.datanode;
 import org.apache.hadoop.classification.VisibleForTesting;
 
 import org.apache.hadoop.classification.InterfaceAudience;
+import org.apache.hadoop.hdfs.protocol.ExtendedBlock;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -70,6 +71,17 @@ public class DataNodeFaultInjector {
    * Used as a hook to delay sending the response of the last packet.
    */
   public void delayAckLastPacket() throws IOException {
+  }
+
+  /**
+   * Used as a hook to delay a client-write PacketResponder after it has
+   * finalized the replica in the dataset but before it reports the block
+   * to the NameNode.
+   * @param dn the DataNode the PacketResponder runs on.
+   * @param block the block held by the PacketResponder.
+   */
+  public void delayBeforeReportingFinalizedBlock(DataNode dn,
+      ExtendedBlock block) throws IOException {
   }
 
   /**

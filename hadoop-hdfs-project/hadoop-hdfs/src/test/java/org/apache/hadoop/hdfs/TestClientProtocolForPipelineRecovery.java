@@ -20,6 +20,7 @@ package org.apache.hadoop.hdfs;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -28,8 +29,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import org.apache.hadoop.conf.Configuration;
@@ -45,6 +49,7 @@ import org.apache.hadoop.hdfs.protocol.LocatedBlock;
 import org.apache.hadoop.hdfs.protocol.datatransfer.BlockConstructionStage;
 import org.apache.hadoop.hdfs.protocol.datatransfer.PipelineAck;
 import org.apache.hadoop.hdfs.protocolPB.DatanodeProtocolClientSideTranslatorPB;
+import org.apache.hadoop.hdfs.server.blockmanagement.BlockManager;
 import org.apache.hadoop.hdfs.server.blockmanagement.DatanodeDescriptor;
 import org.apache.hadoop.hdfs.server.common.HdfsServerConstants.BlockUCState;
 import org.apache.hadoop.hdfs.server.datanode.DataNode;
@@ -946,6 +951,113 @@ public class TestClientProtocolForPipelineRecovery {
         o.hflush();
       }
       assertNotEquals(lastDn, dfsO.getStreamer().getNodes()[2].getXferAddr(false));
+    } finally {
+      DataNodeFaultInjector.set(old);
+      cluster.shutdown();
+    }
+  }
+
+  /**
+   * Test for HDFS-13111. On the last datanode of the pipeline, the
+   * PacketResponder of the original pipeline finalizes the replica, then a
+   * pipeline close recovery bumps the replica to a new generation stamp and
+   * reports it. The PacketResponder must not report the stale generation
+   * stamp afterwards, otherwise the NameNode marks the good replica as
+   * corrupt.
+   */
+  @Test
+  @Timeout(value = 120)
+  public void testCloseRecoveryRaceWithPacketResponderFinalize()
+      throws Exception {
+    Configuration conf = new HdfsConfiguration();
+    conf.setBoolean(
+        BlockWrite.ReplaceDatanodeOnFailure.ENABLE_KEY, false);
+    MiniDFSCluster cluster =
+        new MiniDFSCluster.Builder(conf).numDataNodes(2).build();
+    DataNodeFaultInjector old = DataNodeFaultInjector.get();
+    try {
+      cluster.waitActive();
+      DistributedFileSystem fs = cluster.getFileSystem();
+      Path file = new Path("/testCloseRecoveryRace");
+      final FSDataOutputStream out = fs.create(file, (short) 2);
+      out.writeBytes("HDFS-13111");
+      // Flush to get the pipeline created.
+      out.hflush();
+      DFSOutputStream dfsOut = (DFSOutputStream) out.getWrappedStream();
+      final DatanodeInfo[] pipeline = dfsOut.getStreamer().getNodes();
+      assertEquals(2, pipeline.length);
+      final String headDn = pipeline[0].getXferAddr();
+      final String tailDn = pipeline[1].getXferAddr();
+      final long oldGS = dfsOut.getBlock().getGenerationStamp();
+
+      final CountDownLatch responderPaused = new CountDownLatch(1);
+      final CountDownLatch resumeResponder = new CountDownLatch(1);
+      final AtomicReference<Thread> responderThread = new AtomicReference<>();
+      DataNodeFaultInjector.set(new DataNodeFaultInjector() {
+        @Override
+        public void delayBeforeReportingFinalizedBlock(DataNode dn,
+            ExtendedBlock block) throws IOException {
+          if (!tailDn.equals(dn.getDatanodeId().getXferAddr())
+              || !responderThread.compareAndSet(null,
+                  Thread.currentThread())) {
+            return;
+          }
+          responderPaused.countDown();
+          try {
+            resumeResponder.await();
+          } catch (InterruptedException e) {
+            throw new IOException(e);
+          }
+        }
+      });
+
+      // Send the last packet. The tail PacketResponder finalizes the replica
+      // and then stops before reporting it, so the last packet is not acked.
+      final AtomicReference<Throwable> closeError = new AtomicReference<>();
+      Thread closer = new Thread(() -> {
+        try {
+          out.close();
+        } catch (Throwable t) {
+          closeError.set(t);
+        }
+      });
+      closer.start();
+      assertTrue(responderPaused.await(60, TimeUnit.SECONDS));
+
+      // Fail the head datanode to trigger a pipeline close recovery to the
+      // tail datanode, which bumps the finalized replica to a new GS.
+      cluster.stopDataNode(headDn);
+      closer.join(60000);
+      assertFalse(closer.isAlive());
+      if (closeError.get() != null) {
+        throw new AssertionError("close failed", closeError.get());
+      }
+
+      LocatedBlock lb = fs.getClient().getLocatedBlocks(file.toString(), 0)
+          .get(0);
+      ExtendedBlock blk = lb.getBlock();
+      assertTrue(blk.getGenerationStamp() > oldGS);
+
+      // Let the stale PacketResponder continue and report its block.
+      resumeResponder.countDown();
+      responderThread.get().join(60000);
+      assertFalse(responderThread.get().isAlive());
+
+      // Deliver the pending IBRs and let the NameNode process them.
+      DataNode tail = null;
+      for (DataNode dn : cluster.getDataNodes()) {
+        if (tailDn.equals(dn.getDatanodeId().getXferAddr())) {
+          tail = dn;
+        }
+      }
+      assertNotNull(tail);
+      DataNodeTestUtils.triggerDeletionReport(tail);
+      BlockManager bm = cluster.getNamesystem().getBlockManager();
+      bm.flushBlockOps();
+
+      assertEquals(0, bm.numCorruptReplicas(blk.getLocalBlock()),
+          "The good replica on the tail datanode must not be corrupt");
+      DFSTestUtil.readFile(fs, file);
     } finally {
       DataNodeFaultInjector.set(old);
       cluster.shutdown();
