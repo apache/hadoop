@@ -17,6 +17,8 @@
 */
 package org.apache.hadoop.yarn.server.nodemanager.containermanager.container;
 
+import static org.apache.hadoop.test.MetricsAsserts.assertCounter;
+import static org.apache.hadoop.test.MetricsAsserts.getMetrics;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -268,6 +270,8 @@ public class TestContainer {
       assertEquals(ContainerState.DONE, wc.c.getContainerState());
       assertEquals(failed + 1, metrics.getFailedContainers());
       assertEquals(running, metrics.getRunningContainers());
+      assertCounter("ContainerExecutionDurationNumOps", 2L,
+          getMetrics("NodeManagerMetrics"));
     }
     finally {
       if (wc != null) {
@@ -345,6 +349,8 @@ public class TestContainer {
       assertEquals(ContainerState.DONE, wc.c.getContainerState());
       assertEquals(completed + 1, metrics.getCompletedContainers());
       assertEquals(running, metrics.getRunningContainers());
+      assertCounter("ContainerExecutionDurationNumOps", 1L,
+          getMetrics("NodeManagerMetrics"));
 
       ContainerEventType e1 = wc.initStateToEvent.get(ContainerState.NEW);
       ContainerState s2 = wc.eventToFinalState.get(e1);
@@ -582,6 +588,8 @@ public class TestContainer {
       assertTrue(wc.c.cloneAndGetContainerStatus().getDiagnostics()
           .contains("KillRequest"));
       assertEquals(killed + 1, metrics.getKilledContainers());
+      assertCounter("ContainerExecutionDurationNumOps", 0L,
+          getMetrics("NodeManagerMetrics"));
       // check container metrics is generated.
       ContainerMetrics containerMetrics =
           ContainerMetrics.forContainer(wc.cId, 1, 5000);
