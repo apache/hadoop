@@ -18,14 +18,21 @@
 package org.apache.hadoop.mapreduce.util;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.hadoop.conf.ConfigRedactor;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.mapreduce.MRJobConfig;
+
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_SENSITIVE_CONFIG_KEYS;
 
 /**
  * A class that contains utility methods for MR Job configuration.
@@ -36,13 +43,36 @@ public final class MRJobConfUtil {
   public static final String REDACTION_REPLACEMENT_VAL = "*********(redacted)";
 
   /**
-   * Redact job configuration properties.
+   * Redact job configuration properties. A property is redacted if it is
+   * named in {@link MRJobConfig#MR_JOB_REDACTED_PROPERTIES} or if its key
+   * matches one of the patterns in
+   * {@code hadoop.security.sensitive-config-keys}.
    * @param conf the job configuration to redact
    */
   public static void redact(final Configuration conf) {
     for (String prop : conf.getTrimmedStringCollection(
         MRJobConfig.MR_JOB_REDACTED_PROPERTIES)) {
       conf.set(prop, REDACTION_REPLACEMENT_VAL);
+    }
+
+    // The pattern list is itself matched by the default patterns. It is kept
+    // intact so a conf that has already been redacted (e.g. the job conf the
+    // AM writes for the JHS) can be run through this method again with the
+    // same patterns instead of failing to compile the placeholder as a regex.
+    ConfigRedactor redactor = new ConfigRedactor(conf);
+    List<String> sensitiveKeys = new ArrayList<>();
+    for (Map.Entry<String, String> entry : conf) {
+      String key = entry.getKey();
+      if (HADOOP_SECURITY_SENSITIVE_CONFIG_KEYS.equals(key)) {
+        continue;
+      }
+      String value = entry.getValue();
+      if (!Objects.equals(value, redactor.redact(key, value))) {
+        sensitiveKeys.add(key);
+      }
+    }
+    for (String key : sensitiveKeys) {
+      conf.set(key, REDACTION_REPLACEMENT_VAL);
     }
   }
 

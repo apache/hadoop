@@ -74,6 +74,9 @@ public class TestBlocks {
     final String redactedProp = "Key for redaction";
     configuration.set(MRJobConfig.MR_JOB_REDACTED_PROPERTIES,
         redactedProp);
+    final String sensitiveProp = "fs.s3a.bucket.test-bucket.secret.key";
+    final String sensitiveValue = "Value that must not be rendered";
+    configuration.set(sensitiveProp, sensitiveValue);
     when(job.getConfFile()).thenReturn(path);
     when(job.loadConfFile()).thenReturn(configuration);
 
@@ -98,6 +101,8 @@ public class TestBlocks {
     assertTrue(data.toString().contains(redactedProp));
     assertTrue(data.toString().contains(
         MRJobConfUtil.REDACTION_REPLACEMENT_VAL));
+    assertTrue(data.toString().contains(sensitiveProp));
+    assertFalse(data.toString().contains(sensitiveValue));
   }
 
   /**
