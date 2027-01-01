@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.fs.sftp;
 
+import java.io.BufferedOutputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -27,6 +28,7 @@ import java.util.Vector;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.BufferedFSInputStream;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileStatus;
@@ -525,8 +527,8 @@ public class SFTPFileSystem extends FileSystem {
     } catch (SftpException e) {
       throw new IOException(e);
     }
-    return new FSDataInputStream(
-        new SFTPInputStream(channel, absolute, statistics)){
+    return new FSDataInputStream(new BufferedFSInputStream(
+        new SFTPInputStream(channel, absolute, statistics), bufferSize)){
       @Override
       public void close() throws IOException {
         try {
@@ -577,7 +579,8 @@ public class SFTPFileSystem extends FileSystem {
     } catch (SftpException e) {
       throw new IOException(e);
     }
-    FSDataOutputStream fos = new FSDataOutputStream(os, statistics) {
+    FSDataOutputStream fos = new FSDataOutputStream(
+        new BufferedOutputStream(os, bufferSize), statistics) {
       @Override
       public void close() throws IOException {
         super.close();
