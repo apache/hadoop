@@ -45,7 +45,6 @@
 **/org/apache/hadoop/yarn/server/nodemanager/containermanager/logaggregation/TestLogAggregationService.java
 
 # hadoop-hdfs-rbf
-**/org/apache/hadoop/hdfs/server/federation/router/TestRouterClientRejectOverload.java
 **/org/apache/hadoop/hdfs/server/federation/router/TestRouterNamenodeHeartbeat.java
 **/org/apache/hadoop/hdfs/server/federation/router/async/TestRouterAsyncRpcClient.java
 
