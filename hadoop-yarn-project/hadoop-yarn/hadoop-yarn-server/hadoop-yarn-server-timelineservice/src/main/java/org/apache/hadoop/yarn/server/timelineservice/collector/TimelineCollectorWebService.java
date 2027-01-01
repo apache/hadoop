@@ -55,6 +55,7 @@ import org.apache.hadoop.yarn.api.records.timelineservice.TimelineDomain;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntities;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntity;
 import org.apache.hadoop.yarn.api.records.timelineservice.TimelineEntityType;
+import org.apache.hadoop.yarn.api.records.timelineservice.TimelineWriteResponse;
 import org.apache.hadoop.yarn.api.records.timelineservice.UserEntity;
 import org.apache.hadoop.yarn.server.timelineservice.metrics.PerNodeAggTimelineCollectorMetrics;
 import org.apache.hadoop.yarn.webapp.ForbiddenException;
@@ -146,6 +147,12 @@ public class TimelineCollectorWebService {
    *     appId is not there or it cannot be parsed, HTTP 400 will be sent back.
    * @param entities timeline entities to be put.
    * @return a Response with appropriate HTTP status.
+   *
+   * Each entity in the batch is processed independently. Entities that are
+   * null or that lack an identifier or a type are skipped individually, and
+   * the valid entities in the batch are accepted. Skipped entities are
+   * reported in the response body as per-entity errors, they are never
+   * silently dropped, and they never turn the batch into an HTTP 500.
    */
   @PUT
   @Path("/entities")
@@ -182,16 +189,24 @@ public class TimelineCollectorWebService {
         throw new NotFoundException("Application: "+ appId + " is not found");
       }
 
+      ProcessedEntities processed = processTimelineEntities(entities, appId,
+          Boolean.valueOf(isSubAppEntities));
+      TimelineWriteResponse response = processed.getSkipped();
       if (isAsync) {
-        collector.putEntitiesAsync(processTimelineEntities(entities, appId,
-            Boolean.valueOf(isSubAppEntities)), callerUgi);
+        collector.putEntitiesAsync(processed.getEntities(), callerUgi);
       } else {
-        collector.putEntities(processTimelineEntities(entities, appId,
-            Boolean.valueOf(isSubAppEntities)), callerUgi);
+        TimelineWriteResponse writeResponse =
+            collector.putEntities(processed.getEntities(), callerUgi);
+        if (writeResponse != null) {
+          response.addErrors(writeResponse.getErrors());
+        }
       }
 
       succeeded = true;
-      return Response.ok().build();
+      if (response.getErrors().isEmpty()) {
+        return Response.ok().build();
+      }
+      return Response.ok(response).build();
     } catch (NotFoundException | ForbiddenException e) {
       throw new WebApplicationException(e,
           Response.Status.INTERNAL_SERVER_ERROR);
@@ -294,10 +309,24 @@ public class TimelineCollectorWebService {
   // The process may not be necessary according to the way we write the backend,
   // but let's keep it for now in case we need to use sub-classes APIs in the
   // future (e.g., aggregation).
-  private static TimelineEntities processTimelineEntities(
+  private static ProcessedEntities processTimelineEntities(
       TimelineEntities entities, String appId, boolean isSubAppWrite) {
-    TimelineEntities entitiesToReturn = new TimelineEntities();
+    ProcessedEntities processed = new ProcessedEntities();
+    if (entities == null || entities.getEntities() == null) {
+      return processed;
+    }
     for (TimelineEntity entity : entities.getEntities()) {
+      if (entity == null) {
+        processed.getSkipped().addError(
+            createSkippedEntityError(null, null));
+        continue;
+      }
+      if (entity.getId() == null || entity.getId().isEmpty()
+          || entity.getType() == null || entity.getType().isEmpty()) {
+        processed.getSkipped().addError(
+            createSkippedEntityError(entity.getId(), entity.getType()));
+        continue;
+      }
       TimelineEntityType type = null;
       try {
         type = TimelineEntityType.valueOf(entity.getType());
@@ -307,25 +336,26 @@ public class TimelineCollectorWebService {
       if (type != null) {
         switch (type) {
         case YARN_CLUSTER:
-          entitiesToReturn.addEntity(new ClusterEntity(entity));
+          processed.getEntities().addEntity(new ClusterEntity(entity));
           break;
         case YARN_FLOW_RUN:
-          entitiesToReturn.addEntity(new FlowRunEntity(entity));
+          processed.getEntities().addEntity(new FlowRunEntity(entity));
           break;
         case YARN_APPLICATION:
-          entitiesToReturn.addEntity(new ApplicationEntity(entity));
+          processed.getEntities().addEntity(new ApplicationEntity(entity));
           break;
         case YARN_APPLICATION_ATTEMPT:
-          entitiesToReturn.addEntity(new ApplicationAttemptEntity(entity));
+          processed.getEntities().addEntity(
+              new ApplicationAttemptEntity(entity));
           break;
         case YARN_CONTAINER:
-          entitiesToReturn.addEntity(new ContainerEntity(entity));
+          processed.getEntities().addEntity(new ContainerEntity(entity));
           break;
         case YARN_QUEUE:
-          entitiesToReturn.addEntity(new QueueEntity(entity));
+          processed.getEntities().addEntity(new QueueEntity(entity));
           break;
         case YARN_USER:
-          entitiesToReturn.addEntity(new UserEntity(entity));
+          processed.getEntities().addEntity(new UserEntity(entity));
           break;
         default:
           break;
@@ -334,12 +364,41 @@ public class TimelineCollectorWebService {
         if (isSubAppWrite) {
           SubApplicationEntity se = new SubApplicationEntity(entity);
           se.setApplicationId(appId);
-          entitiesToReturn.addEntity(se);
+          processed.getEntities().addEntity(se);
         } else {
-          entitiesToReturn.addEntity(entity);
+          processed.getEntities().addEntity(entity);
         }
       }
     }
-    return entitiesToReturn;
+    return processed;
+  }
+
+  private static TimelineWriteResponse.TimelineWriteError
+      createSkippedEntityError(String entityId, String entityType) {
+    TimelineWriteResponse.TimelineWriteError error =
+        new TimelineWriteResponse.TimelineWriteError();
+    error.setEntityId(entityId);
+    error.setEntityType(entityType);
+    error.setErrorCode(
+        TimelineWriteResponse.TimelineWriteError.INVALID_ENTITY);
+    return error;
+  }
+
+  /**
+   * Holds the outcome of processing a posted batch: the entities to hand to
+   * the collector, and the per-entity errors for the entities that were
+   * skipped because they were null or lacked an identifier or a type.
+   */
+  private static class ProcessedEntities {
+    private final TimelineEntities entities = new TimelineEntities();
+    private final TimelineWriteResponse skipped = new TimelineWriteResponse();
+
+    private TimelineEntities getEntities() {
+      return entities;
+    }
+
+    private TimelineWriteResponse getSkipped() {
+      return skipped;
+    }
   }
 }
