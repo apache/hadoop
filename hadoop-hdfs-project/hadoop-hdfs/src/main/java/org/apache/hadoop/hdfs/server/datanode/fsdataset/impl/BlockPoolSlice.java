@@ -116,6 +116,7 @@ public class BlockPoolSlice {
   private static final String REPLICA_CACHE_FILE = "replicas";
   private final long replicaCacheExpiry;
   private final File replicaCacheDir;
+  private final boolean preloadReplicaMetadataLength;
   private AtomicLong numOfBlocks = new AtomicLong();
   private final long cachedDfsUsedCheckTime;
   private final Timer timer;
@@ -178,6 +179,10 @@ public class BlockPoolSlice {
     this.maxDataLength = conf.getInt(
         CommonConfigurationKeys.IPC_MAXIMUM_DATA_LENGTH,
         CommonConfigurationKeys.IPC_MAXIMUM_DATA_LENGTH_DEFAULT);
+
+    this.preloadReplicaMetadataLength = conf.getBoolean(
+        DFSConfigKeys.DFS_DATANODE_REPLICA_METADATA_LENGTH_PRELOAD_ENABLED_KEY,
+        DFSConfigKeys.DFS_DATANODE_REPLICA_METADATA_LENGTH_PRELOAD_ENABLED_DEFAULT);
 
     this.timer = timer;
 
@@ -653,6 +658,10 @@ public class BlockPoolSlice {
           .setFsVolume(volume)
           .setDirectoryToUse(DatanodeUtil.idToBlockDir(finalizedDir, blockId))
           .build();
+      if (preloadReplicaMetadataLength
+          && dfsUsage instanceof ReplicaCachingGetSpaceUsed) {
+        newReplica.getMetadataLength();
+      }
     } else {
       File file = new File(rbwDir, block.getBlockName());
       boolean loadRwr = true;
