@@ -380,17 +380,6 @@ public interface CSQueue extends SchedulerQueue<CSQueue> {
       SchedulerApplicationAttempt application);
 
   /**
-   * When an outstanding resource is fulfilled or canceled, calling this will
-   * decrease pending resource in a queue.
-   *
-   * @param nodeLabel
-   *          asked by application
-   * @param resourceToDec
-   *          new resource asked
-   */
-  public void decPendingResource(String nodeLabel, Resource resourceToDec);
-
-  /**
    * Get valid Node Labels for this queue
    * @return valid node labels
    */
