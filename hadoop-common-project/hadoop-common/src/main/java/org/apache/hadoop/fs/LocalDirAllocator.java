@@ -97,6 +97,13 @@ public class LocalDirAllocator {
     }
   }
 
+  /**
+   * Create an allocator object with a specific disk validator.
+   * Checked allocations validate the requested parent. Read-write metrics are reported
+   * against the configured local directory.
+   * @param contextCfgItemName contextCfgItemName.
+   * @param diskValidator validator for local directories and requested parents.
+   */
   public LocalDirAllocator(String contextCfgItemName,
           DiskValidator diskValidator) {
     this.contextCfgItemName = contextCfgItemName;
@@ -371,7 +378,8 @@ public class LocalDirAllocator {
         //check whether we are able to create a directory here. If the disk
         //happens to be RDONLY we will fail
         try {
-          diskValidator.checkStatus(new File(file.getParent().toUri().getPath()));
+          File parent = new File(file.getParent().toUri().getPath());
+          diskValidator.checkStatus(parent, new File(dir.toUri().getPath()));
           return file;
         } catch (DiskErrorException d) {
           LOG.warn("Disk Error Exception: ", d);

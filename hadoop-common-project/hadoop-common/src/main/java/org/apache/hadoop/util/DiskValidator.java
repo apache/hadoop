@@ -38,4 +38,17 @@ public interface DiskValidator {
    * @throws DiskErrorException if any disk error
    */
   void checkStatus(File dir) throws DiskErrorException;
+
+  /**
+   * Create and check a candidate directory for a write allocation.
+   * Validators that track metrics should override this method and report
+   * against the local root. Wrappers should forward both arguments.
+   * @param dir directory to check
+   * @param localDir configured local directory for reporting metrics
+   * @throws DiskErrorException if the check fails
+   */
+  default void checkStatus(File dir, File localDir) throws DiskErrorException {
+    DiskChecker.checkDir(dir);
+    checkStatus(dir);
+  }
 }

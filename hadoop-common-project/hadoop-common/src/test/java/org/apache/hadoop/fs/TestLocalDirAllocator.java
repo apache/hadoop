@@ -23,10 +23,16 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.util.DiskChecker.DiskErrorException;
+import org.apache.hadoop.util.DiskValidator;
+import org.apache.hadoop.util.DiskValidatorFactory;
+import org.apache.hadoop.util.ReadWriteDiskValidator;
 import org.apache.hadoop.util.Shell;
 
 import org.assertj.core.api.Assertions;
@@ -41,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -688,6 +695,195 @@ public class TestLocalDirAllocator {
     dirAllocator.getLocalPathForWrite("file2", -1, conf);
   }
 
+  private static File localDirFile(String dir) {
+    return new File(new Path(dir).toUri().getPath()).getAbsoluteFile();
+  }
+
+  /** A DiskValidator that records every directory it is asked to check. */
+  private static final class RecordingDiskValidator implements DiskValidator {
+    private final List<File> checked = new CopyOnWriteArrayList<>();
+    private volatile File failUnder;
+
+    @Override
+    public void checkStatus(File dir) throws DiskErrorException {
+      File abs = dir.getAbsoluteFile();
+      checked.add(abs);
+      if (failUnder != null && abs.toPath().startsWith(failUnder.toPath())) {
+        throw new DiskErrorException("Injected failure for " + abs);
+      }
+    }
+  }
+
+  /**
+   * Test for YARN-11906: with ReadWriteDiskValidator, getLocalPathForWrite
+   * must create the missing parent directories, as it does with the default
+   * BasicDiskValidator, instead of rejecting every local directory.
+   */
+  @Timeout(value = 30)
+  @MethodSource("params")
+  @ParameterizedTest
+  public void testReadWriteValidatorCreatesMissingParent(String paramRoot, String paramPrefix)
+      throws Exception {
+    initTestLocalDirAllocator(paramRoot, paramPrefix);
+    String dir0 = buildBufferDir(root, 0);
+    String dir1 = buildBufferDir(root, 1);
+    String rwContext = CONTEXT + ".rw.parent";
+    try {
+      conf.set(rwContext, dir0 + "," + dir1);
+      LocalDirAllocator rwAllocator = new LocalDirAllocator(rwContext,
+          DiskValidatorFactory.getInstance(ReadWriteDiskValidator.NAME));
+      Path p1 = rwAllocator.getLocalPathForWrite("app_1/container_1/x", conf);
+      assertTrue(localFs.getFileStatus(p1.getParent()).isDirectory());
+      Path p2 = rwAllocator.getLocalPathForWrite("app_1/container_2/x",
+          SMALL_FILE_SIZE, conf);
+      assertTrue(localFs.getFileStatus(p2.getParent()).isDirectory());
+    } finally {
+      LocalDirAllocator.removeContext(rwContext);
+      conf.unset(rwContext);
+      rmBufferDirs();
+    }
+  }
+
+  /** Validators implementing only checkStatus(File) still see the requested parent. */
+  @Timeout(value = 30)
+  @MethodSource("params")
+  @ParameterizedTest
+  public void testValidatorChecksRequestedParent(String paramRoot, String paramPrefix)
+      throws Exception {
+    initTestLocalDirAllocator(paramRoot, paramPrefix);
+    String dir = buildBufferDir(root, 2);
+    String context = CONTEXT + ".recording";
+    RecordingDiskValidator validator = new RecordingDiskValidator();
+    try {
+      conf.set(context, dir);
+      LocalDirAllocator allocator = new LocalDirAllocator(context, validator);
+      allocator.getLocalPathForWrite("app_2/container_1/x", conf);
+      allocator.getLocalPathForWrite("unchecked/x", SMALL_FILE_SIZE, conf, false);
+      assertFalse(new File(localDirFile(dir), "unchecked").exists());
+      assertEquals(Arrays.asList(localDirFile(dir),
+          new File(localDirFile(dir), "app_2/container_1")), validator.checked);
+    } finally {
+      LocalDirAllocator.removeContext(context);
+      conf.unset(context);
+      rmBufferDirs();
+    }
+  }
+
+  /**
+   * Test for YARN-11908 with the real ReadWriteDiskValidator: a metrics
+   * source is registered for the local directory, and none for the
+   * per-request parent directories.
+   */
+  @Timeout(value = 30)
+  @MethodSource("params")
+  @ParameterizedTest
+  public void testReadWriteValidatorMetricsPerLocalDir(String paramRoot, String paramPrefix)
+      throws Exception {
+    initTestLocalDirAllocator(paramRoot, paramPrefix);
+    String dir0 = buildBufferDir(root, 4);
+    String rwContext = CONTEXT + ".rw.metrics";
+    String sourcePrefix = "ReadWriteDiskValidatorMetrics,dir=";
+    try {
+      conf.set(rwContext, dir0);
+      LocalDirAllocator rwAllocator = new LocalDirAllocator(rwContext,
+          DiskValidatorFactory.getInstance(ReadWriteDiskValidator.NAME));
+      Path p = null;
+      for (int i = 0; i < 10; i++) {
+        p = rwAllocator.getLocalPathForWrite(
+            "app_3/container_" + i + "/x", conf);
+        String parent = new File(p.getParent().toUri().getPath()).toString();
+        assertNull(
+            DefaultMetricsSystem.instance().getSource(sourcePrefix + parent),
+            "Metrics source registered for " + parent);
+      }
+      // Metrics use the same local directory name that
+      // confChanged and the NodeManager disk checker use.
+      String localDir =
+          new File(p.getParent().getParent().getParent().toUri().getPath())
+              .toString();
+      assertNotNull(
+          DefaultMetricsSystem.instance().getSource(sourcePrefix + localDir),
+          "No metrics source for local dir " + localDir);
+    } finally {
+      LocalDirAllocator.removeContext(rwContext);
+      conf.unset(rwContext);
+      rmBufferDirs();
+    }
+  }
+
+  /**
+   * A local directory whose configured DiskValidator starts failing after the
+   * context was built must be skipped by getLocalPathForWrite.
+   */
+  @Timeout(value = 30)
+  @MethodSource("params")
+  @ParameterizedTest
+  public void testFailingValidatorSkipsLocalDir(String paramRoot, String paramPrefix)
+      throws Exception {
+    initTestLocalDirAllocator(paramRoot, paramPrefix);
+    String dir0 = buildBufferDir(root, 5);
+    String dir1 = buildBufferDir(root, 6);
+    String context = CONTEXT + ".failing";
+    RecordingDiskValidator validator = new RecordingDiskValidator();
+    try {
+      conf.set(context, dir0 + "," + dir1);
+      LocalDirAllocator allocator = new LocalDirAllocator(context, validator);
+      // build the context with both directories healthy
+      allocator.getLocalPathForWrite("warmup/x", conf);
+      validator.failUnder = localDirFile(dir0);
+      java.nio.file.Path good = localDirFile(dir1).toPath();
+      for (int i = 0; i < 10; i++) {
+        Path p1 = allocator.getLocalPathForWrite("p" + i + "/x", conf);
+        Path p2 = allocator.getLocalPathForWrite("q" + i + "/x",
+            SMALL_FILE_SIZE, conf);
+        for (Path p : new Path[] {p1, p2}) {
+          assertTrue(new File(p.toUri().getPath()).getAbsoluteFile()
+              .toPath().startsWith(good), p + " is not under " + good);
+        }
+      }
+    } finally {
+      LocalDirAllocator.removeContext(context);
+      conf.unset(context);
+      rmBufferDirs();
+    }
+  }
+
+  /**
+   * A local directory where the requested parent is a regular file must be
+   * skipped, even if the local directory itself passes the validation.
+   */
+  @Timeout(value = 30)
+  @MethodSource("params")
+  @ParameterizedTest
+  public void testParentIsRegularFileSkipsLocalDir(String paramRoot, String paramPrefix)
+      throws Exception {
+    initTestLocalDirAllocator(paramRoot, paramPrefix);
+    String dir0 = buildBufferDir(root, 7);
+    String dir1 = buildBufferDir(root, 8);
+    String rwContext = CONTEXT + ".rw.file";
+    try {
+      conf.set(rwContext, dir0 + "," + dir1);
+      LocalDirAllocator rwAllocator = new LocalDirAllocator(rwContext,
+          DiskValidatorFactory.getInstance(ReadWriteDiskValidator.NAME));
+      // build the context, which creates both local directories
+      rwAllocator.getLocalPathForWrite("warmup/x", conf);
+      assertTrue(new File(localDirFile(dir0), "blocked").createNewFile());
+      java.nio.file.Path good = localDirFile(dir1).toPath();
+      for (int i = 0; i < 10; i++) {
+        Path p1 = rwAllocator.getLocalPathForWrite("blocked/x", conf);
+        Path p2 = rwAllocator.getLocalPathForWrite("blocked/y",
+            SMALL_FILE_SIZE, conf);
+        for (Path p : new Path[] {p1, p2}) {
+          assertTrue(new File(p.toUri().getPath()).getAbsoluteFile()
+              .toPath().startsWith(good), p + " is not under " + good);
+        }
+      }
+    } finally {
+      LocalDirAllocator.removeContext(rwContext);
+      conf.unset(rwContext);
+      rmBufferDirs();
+    }
+  }
 
 }
 
