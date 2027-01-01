@@ -17,6 +17,7 @@
  */
 package org.apache.hadoop.mapreduce.lib.jobcontrol;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -25,6 +26,42 @@ import org.apache.hadoop.conf.Configuration;
 import org.junit.jupiter.api.Test;
 
 public class TestJobControl {
+
+  @Test
+  public void testSharedDependencyIsNotACycle() throws IOException {
+    JobControl control = new JobControl("shared");
+    ControlledJob left = completedJob(control, 1);
+    ControlledJob shared = completedJob(control, 2);
+    ControlledJob right = completedJob(control, 3);
+    ControlledJob root = completedJob(control, 4);
+    left.addDependingJob(shared);
+    right.addDependingJob(shared);
+    shared.addDependingJob(root);
+    control.addJob(left);
+    control.addJob(shared);
+    control.addJob(right);
+    control.addJob(root);
+
+    control.run();
+    assertEquals(4, control.getSuccessfulJobList().size());
+  }
+
+  private static ControlledJob completedJob(JobControl control, int hash) throws IOException {
+    return new ControlledJob(new Configuration()) {
+      // Make the shared job precede the second consumer if queued prematurely.
+      @Override
+      public int hashCode() {
+        return hash;
+      }
+
+      @Override
+      State checkState() {
+        // End the run after the first pass without submitting real jobs.
+        control.stop();
+        return State.SUCCESS;
+      }
+    };
+  }
 
   /*
    * Tests for the circular dependency between the jobs in job control. If there
