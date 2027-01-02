@@ -137,6 +137,24 @@ public class LevelDBCacheTimelineStore extends KeyValueBasedTimelineStore {
     super.serviceStop();
   }
 
+  @Override
+  public long evictOldStartTimes(long minStartTime) throws IOException {
+    // LevelDBCacheTimelineStore does not support eviction of old start times
+    return 0;
+  }
+
+  @Override
+  public long evictOldOwners(long minTimestamp) throws IOException {
+    // LevelDBCacheTimelineStore does not support eviction of old owners
+    return 0;
+  }
+
+  @Override
+  public long evictOldDomains(long minTimestamp) throws IOException {
+    // LevelDBCacheTimelineStore does not support eviction of old domains
+    return 0;
+  }
+
   /**
    * A specialized hash map storage that uses LevelDB for storing entity id to
    * entity mappings.
@@ -326,3 +344,6 @@ public class LevelDBCacheTimelineStore extends KeyValueBasedTimelineStore {
     }
   }
 }
+
+
+

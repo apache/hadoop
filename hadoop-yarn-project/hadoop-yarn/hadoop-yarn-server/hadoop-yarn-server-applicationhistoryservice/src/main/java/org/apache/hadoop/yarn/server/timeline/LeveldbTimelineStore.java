@@ -1822,5 +1822,23 @@ public class LeveldbTimelineStore extends AbstractService
     } else {
       return domain;
     }
-  }    
+  }
+
+  @Override
+  public long evictOldStartTimes(long minStartTime) throws IOException {
+    // LeveldbTimelineStore does not support eviction of old start times
+    return 0;
+  }
+
+  @Override
+  public long evictOldOwners(long minTimestamp) throws IOException {
+    // LeveldbTimelineStore does not support eviction of old owners
+    return 0;
+  }
+
+  @Override
+  public long evictOldDomains(long minTimestamp) throws IOException {
+    // LeveldbTimelineStore does not support eviction of old domains
+    return 0;
+  }
 }

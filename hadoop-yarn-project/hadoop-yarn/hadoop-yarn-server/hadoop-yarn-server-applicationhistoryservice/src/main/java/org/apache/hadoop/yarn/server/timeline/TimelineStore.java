@@ -18,6 +18,8 @@
 
 package org.apache.hadoop.yarn.server.timeline;
 
+import java.io.IOException;
+
 import org.apache.hadoop.classification.InterfaceAudience.Private;
 import org.apache.hadoop.classification.InterfaceStability.Unstable;
 import org.apache.hadoop.service.Service;
@@ -38,5 +40,38 @@ public interface TimelineStore extends
   enum SystemFilter {
     ENTITY_OWNER
   }
+
+  /**
+   * Evicts domain entries older than the specified timestamp.
+   *
+   * @param minTimestamp the minimum timestamp for domain entries to keep
+   * @return the number of evicted domain entries
+   * @throws IOException if an I/O error occurs
+   */
+  @Private
+  @Unstable
+  long evictOldDomains(long minTimestamp) throws IOException;
+
+  /**
+   * Evicts owner lookup entries older than the specified timestamp.
+   *
+   * @param minTimestamp the minimum timestamp for owner entries to keep
+   * @return the number of evicted owner entries
+   * @throws IOException if an I/O error occurs
+   */
+  @Private
+  @Unstable
+  long evictOldOwners(long minTimestamp) throws IOException;
+
+  /**
+   * Evicts start time entries older than the specified timestamp.
+   *
+   * @param minStartTime the minimum start time to keep
+   * @return the number of evicted start time entries
+   * @throws IOException if an I/O error occurs
+   */
+  @Private
+  @Unstable
+  long evictOldStartTimes(long minStartTime) throws IOException;
 
 }
