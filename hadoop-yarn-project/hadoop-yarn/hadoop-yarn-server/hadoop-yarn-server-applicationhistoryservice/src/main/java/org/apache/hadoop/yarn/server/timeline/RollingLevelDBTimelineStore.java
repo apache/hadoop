@@ -1499,7 +1499,7 @@ public class RollingLevelDBTimelineStore extends AbstractService implements
   }
 
   @VisibleForTesting
-    public long evictOldStartTimes(long minStartTime) throws IOException {
+  public long evictOldStartTimes(long minStartTime) throws IOException {
     LOG.info("Searching for start times to evict earlier than " + minStartTime);
 
     long batchSize = 0;
