@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,6 +34,7 @@ import javax.xml.bind.JAXBException;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.ha.HAServiceProtocol;
+import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.test.GenericTestUtils;
 import org.apache.hadoop.test.LambdaTestUtils;
 import org.apache.hadoop.util.Time;
@@ -202,14 +204,15 @@ public class TestFederationRMStateStoreService {
         stateStore.getSubCluster(request).getSubClusterInfo();
     assertEquals(state, response.getState());
     assertTrue(response.getLastHeartBeat() >= lastHearbeatTS);
-    String expectedAddress =
-        (response.getClientRMServiceAddress().split(":"))[0];
+    InetAddress expectedAddress =
+        NetUtils.createSocketAddr(response.getClientRMServiceAddress()).getAddress();
+    assertNotNull(expectedAddress, response.getClientRMServiceAddress());
     assertEquals(expectedAddress,
-        (response.getAMRMServiceAddress().split(":"))[0]);
+        NetUtils.createSocketAddr(response.getAMRMServiceAddress()).getAddress());
     assertEquals(expectedAddress,
-        (response.getRMAdminServiceAddress().split(":"))[0]);
+        NetUtils.createSocketAddr(response.getRMAdminServiceAddress()).getAddress());
     assertEquals(expectedAddress,
-        (response.getRMWebServiceAddress().split(":"))[0]);
+        NetUtils.createSocketAddr(response.getRMWebServiceAddress()).getAddress());
     lastHearbeatTS = response.getLastHeartBeat();
     return response.getCapability();
   }
