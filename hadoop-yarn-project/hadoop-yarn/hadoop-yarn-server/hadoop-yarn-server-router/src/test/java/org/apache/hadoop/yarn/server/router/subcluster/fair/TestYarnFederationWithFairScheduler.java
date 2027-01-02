@@ -129,9 +129,9 @@ public class TestYarnFederationWithFairScheduler {
       throws IOException, InterruptedException, YarnException, TimeoutException {
     testFederationSubCluster = new TestFederationSubCluster();
     testFederationSubCluster.startFederationSubCluster(2182,
-        "38032,38030,38031,38088,38033,SC-1,127.0.0.1:2182,fair-scheduler",
-        "48032,48030,48031,48088,48033,SC-2,127.0.0.1:2182,fair-scheduler",
-        "28050,28052,28089,127.0.0.1:2182");
+        "38032,38030,38031,38088,38033,SC-1,%s,fair-scheduler",
+        "48032,48030,48031,48088,48033,SC-2,%s,fair-scheduler",
+        "28050,28052,28089,%s");
     subClusters = Sets.newHashSet();
     subClusters.add("SC-1");
     subClusters.add("SC-2");

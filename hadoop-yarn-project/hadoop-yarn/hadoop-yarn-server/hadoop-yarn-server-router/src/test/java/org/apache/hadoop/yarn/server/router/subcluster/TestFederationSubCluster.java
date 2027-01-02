@@ -17,11 +17,11 @@
  */
 package org.apache.hadoop.yarn.server.router.subcluster;
 
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.framework.state.ConnectionState;
 import org.apache.curator.retry.RetryNTimes;
+import org.apache.curator.test.InstanceSpec;
 import org.apache.curator.test.TestingServer;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.CommonConfigurationKeys;
@@ -35,7 +35,6 @@ import org.apache.hadoop.yarn.exceptions.YarnException;
 import org.apache.hadoop.yarn.server.federation.store.FederationStateStore;
 import org.apache.hadoop.yarn.server.federation.store.records.GetSubClustersInfoRequest;
 import org.apache.hadoop.yarn.server.federation.store.records.GetSubClustersInfoResponse;
-import org.apache.hadoop.yarn.server.federation.store.records.SubClusterInfo;
 import org.apache.hadoop.yarn.server.federation.utils.FederationStateStoreFacade;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.ApplicationSubmissionContextInfo;
 import org.apache.hadoop.yarn.server.resourcemanager.webapp.dao.NewApplication;
@@ -58,9 +57,10 @@ import javax.ws.rs.core.Response;
 import java.io.File;
 import java.io.IOException;
 import java.security.PrivilegedExceptionAction;
+import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.ArrayList;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -88,15 +88,18 @@ public class TestFederationSubCluster {
       "org.apache.hadoop.yarn.server.federation.store.impl.ZookeeperFederationStateStore";
   private static String userName = "test";
 
-  public void startFederationSubCluster(int zkPort, String sc1Param,
-      String sc2Param, String routerParam) throws IOException, InterruptedException,
+  public void startFederationSubCluster(int zkPort, String sc1Template,
+      String sc2Template, String routerTemplate) throws IOException, InterruptedException,
       YarnException, TimeoutException {
 
     // Step1. Initialize ZK's service.
+    final String connectString;
     try {
-      curatorTestingServer = new TestingServer(zkPort);
-      curatorTestingServer.start();
-      String connectString = curatorTestingServer.getConnectString();
+      // Curator cannot parse the IPv6 wildcard address returned by embedded ZooKeeper.
+      InstanceSpec spec = new InstanceSpec(null, zkPort, -1, -1, true, -1, -1, -1,
+          Map.of("clientPortAddress", "localhost"), "localhost");
+      curatorTestingServer = new TestingServer(spec, true);
+      connectString = curatorTestingServer.getConnectString();
       curatorFramework = CuratorFrameworkFactory.builder()
           .connectString(connectString)
           .retryPolicy(new RetryNTimes(200, 200))
@@ -118,6 +121,7 @@ public class TestFederationSubCluster {
     String baseName = TestFederationSubCluster.class.getSimpleName();
 
     // Step3. Initialize subCluster SC-1
+    String sc1Param = sc1Template.formatted(connectString);
     String sc1WebAddress = getSCWebAddress(sc1Param);
     File rmOutput = new File(baseDir, baseName + "-" + Time.now() + "-rm.log");
     rmOutput.createNewFile();
@@ -127,6 +131,7 @@ public class TestFederationSubCluster {
     waitWebAppRunning(sc1WebAddress, RM_WEB_SERVICE_PATH);
 
     // Step4. Initialize subCluster SC-2
+    String sc2Param = sc2Template.formatted(connectString);
     String sc2WebAddress = getSCWebAddress(sc2Param);
     File rmOutput2 = new File(baseDir, baseName + "-" + Time.now() + "-rm.log");
     rmOutput2.createNewFile();
@@ -136,10 +141,10 @@ public class TestFederationSubCluster {
     waitWebAppRunning(sc2WebAddress, RM_WEB_SERVICE_PATH);
 
     // Step5. Confirm that subClusters have been registered to ZK.
-    String zkAddress = getZkAddress(zkPort);
-    verifyRegistration(zkAddress);
+    verifyRegistration(connectString);
 
     // Step6. Initialize router
+    String routerParam = routerTemplate.formatted(connectString);
     String routerWebAddress = getRouterWebAddress(routerParam);
     File routerOutput = new File(baseDir, baseName + "-" + Time.now() + "-router.log");
     routerOutput.createNewFile();
@@ -155,10 +160,6 @@ public class TestFederationSubCluster {
   private String getRouterWebAddress(String routerParam) {
     String[] routerParams = routerParam.split(",");
     return "http://localhost:" + routerParams[2];
-  }
-
-  private String getZkAddress(int port) {
-    return "localhost:" + port;
   }
 
   public void stop() throws Exception {
@@ -203,10 +204,8 @@ public class TestFederationSubCluster {
     GenericTestUtils.waitFor(() -> {
       try {
         GetSubClustersInfoResponse response = stateStore.getSubClusters(request);
-        List<SubClusterInfo> subClusters = response.getSubClusters();
-        if (CollectionUtils.isNotEmpty(subClusters)) {
-          return true;
-        }
+        // Both subclusters must send their first heartbeat before the router starts.
+        return response.getSubClusters().size() == 2;
       } catch (Exception e) {
       }
       return false;

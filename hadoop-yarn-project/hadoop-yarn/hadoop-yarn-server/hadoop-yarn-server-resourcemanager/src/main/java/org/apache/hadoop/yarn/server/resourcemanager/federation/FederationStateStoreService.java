@@ -228,8 +228,8 @@ public class FederationStateStoreService extends AbstractService
   // Return a client accessible string representation of the service address.
   private String getServiceAddress(InetSocketAddress address) {
     InetSocketAddress socketAddress = NetUtils.getConnectAddress(address);
-    return socketAddress.getAddress().getHostAddress() + ":"
-        + socketAddress.getPort();
+    return NetUtils.getHostPortString(socketAddress.getAddress().getHostAddress(),
+        socketAddress.getPort());
   }
 
   private void registerAndInitializeHeartbeat() {
